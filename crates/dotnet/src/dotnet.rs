@@ -2,6 +2,7 @@ mod endpoint_search;
 mod endpoints;
 mod launch;
 mod launch_settings;
+mod leave_try;
 mod project;
 mod route_template;
 mod solution;
@@ -28,6 +29,7 @@ pub use launch::{
     working_directory,
 };
 pub use launch_settings::{LaunchProfile, parse_launch_settings};
+pub use leave_try::leaves_try_with_finally;
 pub use project::{
     ItemAction, ItemKind, PackageReference, ProjectFile, ProjectItem, nested_project_directories,
 };
