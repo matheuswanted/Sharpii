@@ -1058,4 +1058,58 @@ mod tests {
             ]
         );
     }
+
+    // TEST stage additions (W7 round 2).
+
+    #[test]
+    fn the_real_compiler_counts_columns_in_utf16_units() {
+        // Real: `dotnet build U.csproj -nologo -v q -tl:off --no-incremental` on a file whose
+        // line 3 has `"ñ😀é"` (the emoji is two UTF-16 units, four UTF-8 bytes) before `missing`
+        // and line 4 has `"日本語"` (three units, nine bytes) before `absent`. Source:
+        // /Users/matheussantos/Projects/zed-dotnet-plan/reports/W7-test-round2/utf/build.log
+        let report = build_report(
+            parse_build_output(&lines(include_str!("../fixtures/build.utf16.log"))),
+            "/unused",
+        );
+
+        assert_eq!((report.errors, report.warnings), (2, 2));
+        let columns: Vec<_> = report.files[0]
+            .diagnostics
+            .iter()
+            .map(|diagnostic| {
+                diagnostic
+                    .position
+                    .map(|position| (diagnostic.code.as_str(), position.line, position.column))
+            })
+            .collect();
+        // UTF-16 columns: 1-based 32 on line 3 (31 code points, 35 bytes before it) and 31 on line 4.
+        assert_eq!(
+            columns,
+            vec![
+                Some(("CS0414", 3, 12)),
+                Some(("CS0103", 3, 32)),
+                Some(("CS0414", 4, 12)),
+                Some(("CS0103", 4, 31)),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_relative_path_with_dot_segments_is_joined_without_normalising_it() {
+        // SYNTHETIC: MSBuild prints `../Shared/Util.cs` for a linked file of a project.
+        let report = build_report(
+            vec![parse("../Shared/Util.cs(1,1): warning CS0001: m")],
+            "/work/App",
+        );
+        assert_eq!(report.files[0].path, "/work/App/../Shared/Util.cs");
+    }
+
+    #[test]
+    fn a_diagnostic_code_with_a_lowercase_prefix_and_a_dash_free_suffix_parses() {
+        // SYNTHETIC: analyzer packages print codes such as `xUnit1031`, `CA1822`, `AD0001`.
+        for code in ["xUnit1031", "CA1822", "AD0001", "RCS1163", "ASP0019"] {
+            let diagnostic = parse(&format!("/p/a.cs(1,1): warning {code}: m [/p/a.csproj]"));
+            assert_eq!(diagnostic.code, code);
+        }
+    }
 }

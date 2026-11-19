@@ -11,6 +11,7 @@ use dotnet::{
     build_problems_arguments, build_report, build_summary, effective_solution, find_solution_files,
     is_dotnet_directory, is_project_file, nearest_project, parse_build_output,
 };
+use fs::MTime;
 use futures::StreamExt as _;
 use gpui::{
     Action as _, App, AppContext as _, Context, Entity, InteractiveElement as _, Subscription,
@@ -175,6 +176,10 @@ pub(crate) struct BuildProblems {
     /// Absolute path -> what the build diagnostics hold for it right now (after the duplicates of
     /// the language server were retired). Only paths with at least one diagnostic.
     published: HashMap<PathBuf, Vec<lsp::Diagnostic>>,
+    /// The modification time each file had when the build that produced `published` began. A
+    /// rescan of the worktree reports every entry as updated, so only a file whose time differs
+    /// from this one has really changed.
+    stamps: HashMap<PathBuf, MTime>,
     _subscription: Subscription,
 }
 
@@ -185,6 +190,8 @@ enum BuildState {
         cancelled: bool,
         /// Paths edited or changed on disk since the build started: the build read an older file.
         changed: HashSet<PathBuf>,
+        /// `stamps` as of the start of this build.
+        baseline: HashMap<PathBuf, MTime>,
         _task: Task<()>,
     },
 }
@@ -203,6 +210,7 @@ impl BuildProblems {
             has_dotnet_root,
             state: BuildState::Idle,
             published: HashMap::default(),
+            stamps: HashMap::default(),
             _subscription: subscription,
         }
     }
@@ -259,12 +267,37 @@ impl BuildProblems {
         let Some(worktree) = self.project.read(cx).worktree_for_id(worktree_id, cx) else {
             return;
         };
-        let paths: Vec<PathBuf> = changes
-            .iter()
-            .filter(|(_, _, change)| !matches!(change, PathChange::Loaded))
-            .map(|(path, _, _)| worktree.read(cx).absolutize(path))
-            .collect();
-        self.record_changed(paths, cx);
+        let worktree = worktree.read(cx);
+        let baseline = match &self.state {
+            BuildState::Running { baseline, .. } => Some(baseline),
+            BuildState::Idle => None,
+        };
+        let mut since_publish = Vec::new();
+        let mut since_start = Vec::new();
+        for (path, _, change) in changes.iter() {
+            let current = match change {
+                PathChange::Loaded => continue,
+                PathChange::Removed | PathChange::Added => None,
+                PathChange::Updated | PathChange::AddedOrUpdated => {
+                    match worktree.entry_for_path(path) {
+                        Some(entry) if entry.is_ignored || !entry.is_file() => continue,
+                        Some(entry) => entry.mtime,
+                        None => None,
+                    }
+                }
+            };
+            let absolute = worktree.absolutize(path);
+            let unchanged = |known: &HashMap<PathBuf, MTime>| {
+                current.is_some() && known.get(&absolute).copied() == current
+            };
+            if baseline.is_some_and(|baseline| !unchanged(baseline)) {
+                since_start.push(absolute.clone());
+            }
+            if !unchanged(&self.stamps) {
+                since_publish.push(absolute);
+            }
+        }
+        self.record_changed(since_publish, since_start, cx);
     }
 
     /// The event carries no buffer, so every open buffer with unsaved edits is looked at.
@@ -285,17 +318,22 @@ impl BuildProblems {
                 Some(buffer.file()?.as_local()?.abs_path(cx))
             })
             .collect();
-        self.record_changed(paths, cx);
+        self.record_changed(paths.clone(), paths, cx);
     }
 
-    /// The previous build's diagnostics of these files go at once, also while a new build runs: the
-    /// build's own result describes the files as it read them, so `changed` keeps it from being
-    /// published for them.
-    fn record_changed(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+    /// The previous build's diagnostics of `since_publish` go at once, also while a new build runs:
+    /// the build's own result describes the files as it read them, so `changed` keeps it from being
+    /// published for `since_start`.
+    fn record_changed(
+        &mut self,
+        since_publish: Vec<PathBuf>,
+        since_start: Vec<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
         if let BuildState::Running { changed, .. } = &mut self.state {
-            changed.extend(paths.iter().cloned());
+            changed.extend(since_start);
         }
-        self.drop_files(paths, cx);
+        self.drop_files(since_publish, cx);
     }
 
     /// Another language server reported on a path the build also reports: the build's copy of the
@@ -398,6 +436,7 @@ impl BuildProblems {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
+        let baseline = self.current_stamps(cx);
         let weak_problems = cx.weak_entity();
         show_toast(
             &self.workspace,
@@ -457,8 +496,23 @@ impl BuildProblems {
             kill: None,
             cancelled: false,
             changed: HashSet::default(),
+            baseline,
             _task: task,
         };
+    }
+
+    /// The modification time of every listed file, which is what the build is about to read.
+    fn current_stamps(&self, cx: &App) -> HashMap<PathBuf, MTime> {
+        let mut stamps = HashMap::default();
+        for worktree in self.project.read(cx).visible_worktrees(cx) {
+            let snapshot = worktree.read(cx).snapshot();
+            for entry in snapshot.files(false, 0) {
+                if let Some(mtime) = entry.mtime {
+                    stamps.insert(snapshot.absolutize(&entry.path), mtime);
+                }
+            }
+        }
+        stamps
     }
 
     fn is_cancelled(&self) -> bool {
@@ -517,7 +571,10 @@ impl BuildProblems {
         cx: &mut Context<Self>,
     ) {
         let BuildState::Running {
-            cancelled, changed, ..
+            cancelled,
+            changed,
+            baseline,
+            ..
         } = std::mem::replace(&mut self.state, BuildState::Idle)
         else {
             return;
@@ -533,6 +590,9 @@ impl BuildProblems {
         let directory = target.parent().unwrap_or(target).to_string_lossy();
         let report = build_report(parse_build_output(&lines), &directory);
         let outcome = self.publish(&report, exit_code, &changed, cx);
+        if !outcome.kept_previous {
+            self.stamps = baseline;
+        }
         log::info!(
             "dotnet build problems: {} errors, {} warnings, {} hidden, {} files, exit {:?}",
             outcome.errors,

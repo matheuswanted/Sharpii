@@ -1,0 +1,15 @@
+/Users/matheussantos/Projects/zed-dotnet-plan/reports/W7-test-round2/utf/U.cs(3,32): error CS0103: The name 'missing' does not exist in the current context [/Users/matheussantos/Projects/zed-dotnet-plan/reports/W7-test-round2/utf/U.csproj]
+/Users/matheussantos/Projects/zed-dotnet-plan/reports/W7-test-round2/utf/U.cs(4,31): error CS0103: The name 'absent' does not exist in the current context [/Users/matheussantos/Projects/zed-dotnet-plan/reports/W7-test-round2/utf/U.csproj]
+/Users/matheussantos/Projects/zed-dotnet-plan/reports/W7-test-round2/utf/U.cs(4,12): warning CS0414: The field 'U.t' is assigned but its value is never used [/Users/matheussantos/Projects/zed-dotnet-plan/reports/W7-test-round2/utf/U.csproj]
+/Users/matheussantos/Projects/zed-dotnet-plan/reports/W7-test-round2/utf/U.cs(3,12): warning CS0414: The field 'U.s' is assigned but its value is never used [/Users/matheussantos/Projects/zed-dotnet-plan/reports/W7-test-round2/utf/U.csproj]
+
+Build FAILED.
+
+/Users/matheussantos/Projects/zed-dotnet-plan/reports/W7-test-round2/utf/U.cs(4,12): warning CS0414: The field 'U.t' is assigned but its value is never used [/Users/matheussantos/Projects/zed-dotnet-plan/reports/W7-test-round2/utf/U.csproj]
+/Users/matheussantos/Projects/zed-dotnet-plan/reports/W7-test-round2/utf/U.cs(3,12): warning CS0414: The field 'U.s' is assigned but its value is never used [/Users/matheussantos/Projects/zed-dotnet-plan/reports/W7-test-round2/utf/U.csproj]
+/Users/matheussantos/Projects/zed-dotnet-plan/reports/W7-test-round2/utf/U.cs(3,32): error CS0103: The name 'missing' does not exist in the current context [/Users/matheussantos/Projects/zed-dotnet-plan/reports/W7-test-round2/utf/U.csproj]
+/Users/matheussantos/Projects/zed-dotnet-plan/reports/W7-test-round2/utf/U.cs(4,31): error CS0103: The name 'absent' does not exist in the current context [/Users/matheussantos/Projects/zed-dotnet-plan/reports/W7-test-round2/utf/U.csproj]
+    2 Warning(s)
+    2 Error(s)
+
+Time Elapsed 00:00:00.10
