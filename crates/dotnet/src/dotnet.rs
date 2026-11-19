@@ -1,3 +1,4 @@
+mod endpoint_search;
 mod endpoints;
 mod launch;
 mod launch_settings;
@@ -16,6 +17,10 @@ mod test_tree;
 mod trx;
 mod xml;
 
+pub use endpoint_search::{
+    Alignment, EndpointQuery, IndexedEndpoint, MAX_SOURCE_BYTES, MatchRank, UrlMatch, browse,
+    is_dotnet_directory, is_endpoint_source, is_project_file, match_urls, scan_source,
+};
 pub use endpoints::{Endpoint, extract_endpoints};
 pub use launch::{
     DebugLaunch, LaunchEntry, LaunchSelection, RunnableProject, build_arguments, debug_blocker,

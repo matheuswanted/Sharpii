@@ -634,3 +634,114 @@ fn real_repo_endpoints_are_the_routes_aspnet_registers() {
     registered.sort();
     assert_eq!(found, registered);
 }
+
+// source: what ASP.NET Core registers (`EndpointDataSource` of the built assemblies) for the
+// frozen test target, copied from zed-dotnet-plan/design/fixtures/W5/ground-truth.target-endpoints.tsv.
+// Columns: verb, route, controller class, action, file, first body line (not comparable).
+const TARGET_GROUND_TRUTH: &str = include_str!("../fixtures/endpoints.target.ground-truth.tsv");
+
+fn collect_relative_files(
+    root: &std::path::Path,
+    directory: &std::path::Path,
+    files: &mut Vec<String>,
+) {
+    let Ok(entries) = fs::read_dir(directory) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_relative_files(root, &path, files);
+        } else if let Ok(relative) = path.strip_prefix(root) {
+            files.push(relative.to_string_lossy().replace('\\', "/"));
+        }
+    }
+}
+
+/// Counts `Http(Get|Post|Put|Delete|Patch|Head|Options)` followed by a character that cannot
+/// continue an identifier, without a regex.
+fn count_http_verb_attributes(text: &str) -> usize {
+    let mut count = 0;
+    for verb in ["Get", "Post", "Put", "Delete", "Patch", "Head", "Options"] {
+        let needle = format!("Http{verb}");
+        let mut from = 0;
+        while let Some(found) = text[from..].find(&needle) {
+            let end = from + found + needle.len();
+            let continues = text[end..]
+                .chars()
+                .next()
+                .is_some_and(|character| character.is_alphanumeric() || character == '_');
+            let preceded = text[..from + found]
+                .chars()
+                .next_back()
+                .is_some_and(|character| character.is_alphanumeric() || character == '_');
+            if !continues && !preceded {
+                count += 1;
+            }
+            from = end;
+        }
+    }
+    count
+}
+
+#[test]
+#[ignore = "reads a .NET working tree: set VS_CORE_API_ROOT"]
+fn real_repo_index_reproduces_the_aspnet_endpoints() {
+    let root = std::env::var("VS_CORE_API_ROOT")
+        .expect("VS_CORE_API_ROOT must name a .NET working tree such as zed-dotnet-target");
+    let root = std::path::Path::new(&root);
+    let mut relative = Vec::new();
+    collect_relative_files(root, root, &mut relative);
+    relative.retain(|path| is_endpoint_source(path));
+    assert!(
+        !relative.is_empty(),
+        "no .cs files under {}",
+        root.display()
+    );
+
+    let mut scanned = Vec::new();
+    let mut occurrences = 0;
+    for path in &relative {
+        let Ok(text) = fs::read_to_string(root.join(path)) else {
+            continue;
+        };
+        occurrences += count_http_verb_attributes(&text);
+        for endpoint in scan_source(&text) {
+            scanned.push((
+                endpoint.verb,
+                endpoint.route_template.to_ascii_lowercase(),
+                path.clone(),
+                endpoint.action,
+            ));
+        }
+    }
+    scanned.sort();
+
+    let mut registered: Vec<(String, String, String, String)> = TARGET_GROUND_TRUTH
+        .lines()
+        .map(|line| {
+            let fields: Vec<&str> = line.split('\t').collect();
+            (
+                fields[0].to_string(),
+                fields[1].to_ascii_lowercase(),
+                fields[4].to_string(),
+                fields[3].to_string(),
+            )
+        })
+        .collect();
+    registered.sort();
+    println!(
+        "scanned {} endpoints in {} files, {} Http* attributes",
+        scanned.len(),
+        relative.len(),
+        occurrences
+    );
+    assert_eq!(scanned.len(), 417);
+    assert_eq!(scanned, registered);
+
+    // One attribute more than the grep count: ServiceCategoriesController.cs
+    // (VendorSmart.Core.Administration/Endpoints) has two class-level [Route] attributes, so its
+    // one [HttpGet] is two endpoints, as ASP.NET registers it.
+    assert_eq!(occurrences, 416);
+    assert_eq!(scanned.len(), occurrences + 1);
+}
