@@ -317,7 +317,7 @@ pub fn visible_rows(
             && if filter.is_empty() {
                 expanded.contains(&key)
             } else {
-                any_match
+                any_match || expanded.contains(&key)
             };
         rows.push(ExplorerRow {
             depth: 0,
@@ -334,7 +334,8 @@ pub fn visible_rows(
                 tests.tree(),
                 1,
                 expanded,
-                &filter,
+                // A project that matched by its name only shows its whole tree once opened.
+                if any_match { &filter } else { "" },
                 &mut rows,
             );
         }
@@ -727,6 +728,23 @@ mod tests {
         let rows = visible_rows(&views(&tests, "Zzproj.Name"), &HashSet::new(), "zzproj");
         assert_eq!(rows.len(), 1);
         assert!(!rows[0].expanded);
+    }
+
+    #[test]
+    fn a_project_that_matched_by_its_name_opens_with_its_chevron() {
+        let tests = project(UNIT_LIST);
+        let key = TestRowKey::Project("UnitTest/UnitTest.csproj".into());
+        let alone = visible_rows(&views(&tests, "Zzproj.Name"), &HashSet::new(), "zzproj");
+        assert_eq!(alone.len(), 1);
+        assert!(alone[0].expandable && !alone[0].expanded);
+        let opened = visible_rows(
+            &views(&tests, "Zzproj.Name"),
+            &HashSet::from([key]),
+            "zzproj",
+        );
+        assert!(opened[0].expanded);
+        assert!(opened.len() > 1, "the namespaces of the project show");
+        assert_eq!(opened[1].depth, 1);
     }
 
     #[test]
