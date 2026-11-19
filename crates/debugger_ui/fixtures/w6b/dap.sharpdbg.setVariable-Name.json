@@ -1,0 +1,9 @@
+{
+ "success": true,
+ "message": null,
+ "body": {
+  "value": "\"Zed\"",
+  "type": "string",
+  "variablesReference": 0
+ }
+}

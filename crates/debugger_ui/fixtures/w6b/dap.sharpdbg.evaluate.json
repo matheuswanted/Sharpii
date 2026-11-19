@@ -1,0 +1,106 @@
+{
+ "good-watch": {
+  "expression": "order.Id",
+  "context": "watch",
+  "success": true,
+  "message": null,
+  "body": {
+   "result": "9",
+   "type": "int",
+   "variablesReference": 0
+  }
+ },
+ "object-watch": {
+  "expression": "order.Buyer",
+  "context": "watch",
+  "success": true,
+  "message": null,
+  "body": {
+   "result": "{DebugVarsApp.Person}",
+   "type": "DebugVarsApp.Person",
+   "variablesReference": 26
+  }
+ },
+ "expr-watch": {
+  "expression": "count + 1",
+  "context": "watch",
+  "success": true,
+  "message": null,
+  "body": {
+   "result": "3",
+   "type": "int",
+   "variablesReference": 0
+  }
+ },
+ "bad-member-watch": {
+  "expression": "order.Nope",
+  "context": "watch",
+  "success": true,
+  "message": null,
+  "body": {
+   "result": "error: 'Order' does not contain a definition for 'Nope' and no accessible extension method 'Nope' accepting a first argument of type 'Order' could be found (are you missing a using directive or an assembly reference?)",
+   "presentationHint": {
+    "attributes": [
+     "failedEvaluation"
+    ]
+   },
+   "variablesReference": 0
+  }
+ },
+ "bad-name-watch": {
+  "expression": "nothere",
+  "context": "watch",
+  "success": true,
+  "message": null,
+  "body": {
+   "result": "error: The name 'nothere' does not exist in the current context",
+   "presentationHint": {
+    "attributes": [
+     "failedEvaluation"
+    ]
+   },
+   "variablesReference": 0
+  }
+ },
+ "syntax-watch": {
+  "expression": "order.",
+  "context": "watch",
+  "success": true,
+  "message": null,
+  "body": {
+   "result": "error: Identifier expected",
+   "presentationHint": {
+    "attributes": [
+     "failedEvaluation"
+    ]
+   },
+   "variablesReference": 0
+  }
+ },
+ "hover": {
+  "expression": "order.Buyer.Name",
+  "context": "hover",
+  "success": true,
+  "message": null,
+  "body": {
+   "result": "\"Ada\"",
+   "type": "string",
+   "variablesReference": 0
+  }
+ },
+ "repl-bad": {
+  "expression": "nothere",
+  "context": "repl",
+  "success": true,
+  "message": null,
+  "body": {
+   "result": "error: The name 'nothere' does not exist in the current context",
+   "presentationHint": {
+    "attributes": [
+     "failedEvaluation"
+    ]
+   },
+   "variablesReference": 0
+  }
+ }
+}

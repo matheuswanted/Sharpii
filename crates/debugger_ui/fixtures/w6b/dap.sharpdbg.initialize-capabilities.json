@@ -1,0 +1,27 @@
+{
+ "supportsConfigurationDoneRequest": true,
+ "supportsFunctionBreakpoints": true,
+ "supportsConditionalBreakpoints": true,
+ "supportsHitConditionalBreakpoints": true,
+ "supportsEvaluateForHovers": true,
+ "exceptionBreakpointFilters": [
+  {
+   "filter": "all",
+   "label": "All Exceptions",
+   "default": false
+  },
+  {
+   "filter": "user-unhandled",
+   "label": "User-Unhandled Exceptions",
+   "default": true
+  }
+ ],
+ "supportsStepBack": false,
+ "supportsSetVariable": true,
+ "supportsRestartFrame": false,
+ "supportsGotoTargetsRequest": true,
+ "supportsStepInTargetsRequest": false,
+ "supportsExceptionInfoRequest": true,
+ "supportsTerminateRequest": true,
+ "supportsExceptionFilterOptions": true
+}

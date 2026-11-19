@@ -1,10 +1,16 @@
 use crate::session::running::{RunningState, memory_view::MemoryView};
 
 use super::stack_frame_list::{StackFrameList, StackFrameListEvent};
+// dotnet-fork:
+use super::variable_pins::{self, TogglePin, VisibleRows};
+// dotnet-fork:
+use super::watches::{self, EditWatchExpression};
 use dap::{
     ScopePresentationHint, StackFrameId, VariablePresentationHint, VariablePresentationHintKind,
     VariableReference,
 };
+// dotnet-fork:
+use dotnet::{Pins, is_bare_type_name, is_pinnable_member, type_suffix};
 use editor::Editor;
 use gpui::{
     Action, AnyElement, ClickEvent, ClipboardItem, Context, DismissEvent, Empty, Entity,
@@ -19,8 +25,15 @@ use project::debugger::{
     session::{Session, SessionEvent, Watcher},
 };
 use std::{collections::HashMap, ops::Range, sync::Arc};
-use ui::{ContextMenu, ListItem, ScrollAxes, ScrollableHandle, Tooltip, WithScrollbar, prelude::*};
-use util::{debug_panic, maybe};
+// dotnet-fork:
+use ui::{
+    ContextMenu, Divider, ListItem, ScrollAxes, ScrollableHandle, Tooltip, WithScrollbar,
+    prelude::*,
+};
+// dotnet-fork:
+use util::{ResultExt as _, debug_panic, maybe};
+// dotnet-fork:
+use workspace::Workspace;
 
 static INDENT_STEP_SIZE: Pixels = px(10.0);
 
@@ -139,6 +152,9 @@ impl DapEntry {
 struct ListEntry {
     entry: DapEntry,
     path: EntryPath,
+    // dotnet-fork:
+    /// The DAP `type` of the object this entry is a member of, when it has one.
+    parent_type: Option<SharedString>,
 }
 
 impl ListEntry {
@@ -167,6 +183,11 @@ impl ListEntry {
         SharedString::from(id).into()
     }
 
+    // dotnet-fork:
+    fn item_type_id(&self) -> ElementId {
+        ElementId::NamedChild(Arc::new(self.item_value_id()), "type".into())
+    }
+
     fn item_value_id(&self) -> ElementId {
         use std::fmt::Write;
         let mut id = match &self.entry {
@@ -187,6 +208,14 @@ struct VariableColor {
     value: Option<Hsla>,
 }
 
+// dotnet-fork:
+#[derive(Default)]
+struct RowDisplay {
+    summary: Option<String>,
+    suffix: Option<String>,
+    pinned: bool,
+}
+
 pub struct VariableList {
     entries: Vec<ListEntry>,
     max_width_index: Option<usize>,
@@ -201,6 +230,24 @@ pub struct VariableList {
     disabled: bool,
     memory_view: Entity<MemoryView>,
     weak_running: WeakEntity<RunningState>,
+    // dotnet-fork:
+    pins: Pins,
+    // dotnet-fork:
+    /// Writes of the pins that have not landed in the store yet; while there are any, `pins` is newer than the store.
+    pin_writes: usize,
+    // dotnet-fork:
+    workspace: WeakEntity<Workspace>,
+    // dotnet-fork:
+    watch_input: Entity<Editor>,
+    // dotnet-fork:
+    /// The expression of the watch being edited, and its editor.
+    edited_watch: Option<(SharedString, Entity<Editor>)>,
+    // dotnet-fork:
+    /// Saved watches waiting for the first stack frame, the first moment they can be evaluated.
+    pending_watches: Vec<SharedString>,
+    // dotnet-fork:
+    /// The watch list last written to the store, to write only changes.
+    saved_watches: Vec<SharedString>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -210,6 +257,8 @@ impl VariableList {
         stack_frame_list: Entity<StackFrameList>,
         memory_view: Entity<MemoryView>,
         weak_running: WeakEntity<RunningState>,
+        // dotnet-fork:
+        workspace: WeakEntity<Workspace>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -221,13 +270,24 @@ impl VariableList {
                 SessionEvent::HistoricSnapshotSelected => {
                     this.selection.take();
                     this.edited_path.take();
+                    // dotnet-fork:
+                    this.edited_watch.take();
                     this.selected_stack_frame_id.take();
                     this.build_entries(cx);
                 }
                 SessionEvent::Stopped(_) => {
                     this.selection.take();
                     this.edited_path.take();
+                    // dotnet-fork:
+                    this.edited_watch.take();
                     this.selected_stack_frame_id.take();
+                    // dotnet-fork:
+                    // Another session of the project may have changed the pins.
+                    if this.pin_writes == 0
+                        && let Some(pins) = variable_pins::load_pins(&this.workspace, cx)
+                    {
+                        this.pins = pins;
+                    }
                 }
                 SessionEvent::Variables | SessionEvent::Watchers => {
                     this.build_entries(cx);
@@ -236,11 +296,19 @@ impl VariableList {
             }),
             cx.on_focus_out(&focus_handle, window, |this, _, _, cx| {
                 this.edited_path.take();
+                // dotnet-fork:
+                this.edited_watch.take();
                 cx.notify();
             }),
         ];
 
         let list_state = UniformListScrollHandle::default();
+        // dotnet-fork:
+        let pins = variable_pins::load_pins(&workspace, cx).unwrap_or_default();
+        // dotnet-fork:
+        let pending_watches = watches::load_watches(&workspace, cx);
+        // dotnet-fork:
+        let watch_input = watches::create_watch_input(window, cx);
 
         Self {
             list_handle: list_state,
@@ -257,6 +325,15 @@ impl VariableList {
             entry_states: Default::default(),
             weak_running,
             memory_view,
+            // dotnet-fork:
+            pins,
+            // dotnet-fork:
+            pin_writes: 0,
+            workspace,
+            watch_input,
+            edited_watch: None,
+            saved_watches: pending_watches.clone(),
+            pending_watches,
         }
     }
 
@@ -309,6 +386,8 @@ impl VariableList {
                     scope.variables_reference,
                     EntryPath::for_scope(&scope.name),
                     DapEntry::Scope(scope),
+                    // dotnet-fork:
+                    None::<SharedString>,
                 )
             })
             .collect::<Vec<_>>();
@@ -317,12 +396,17 @@ impl VariableList {
         stack.extend(
             watches
                 .into_values()
+                // dotnet-fork:
+                // The stack is popped from the end: reversed, watches are listed in the order they were added.
+                .rev()
                 .map(|watcher| {
                     (
                         watcher.variables_reference,
                         watcher.variables_reference,
                         EntryPath::for_watcher(watcher.expression.clone()),
                         DapEntry::Watcher(watcher),
+                        // dotnet-fork:
+                        None::<SharedString>,
                     )
                 })
                 .collect::<Vec<_>>(),
@@ -330,7 +414,14 @@ impl VariableList {
 
         let scopes_count = stack.len();
 
-        while let Some((container_reference, variables_reference, mut path, dap_kind)) = stack.pop()
+        // dotnet-fork:
+        while let Some((
+            container_reference,
+            variables_reference,
+            mut path,
+            dap_kind,
+            parent_type,
+        )) = stack.pop()
         {
             match &dap_kind {
                 DapEntry::Watcher(watcher) => path = path.with_child(watcher.expression.clone()),
@@ -360,21 +451,46 @@ impl VariableList {
                     has_children: variables_reference != 0,
                 });
 
+            // dotnet-fork:
+            let own_type: Option<SharedString> = match &dap_kind {
+                DapEntry::Variable(dap) => dap.type_.clone(),
+                DapEntry::Watcher(watcher) => watcher.type_.as_ref().map(ToString::to_string),
+                DapEntry::Scope(_) => None,
+            }
+            .filter(|type_name| !type_name.is_empty())
+            .map(Into::into);
+
             entries.push(ListEntry {
                 entry: dap_kind,
                 path: path.clone(),
+                // dotnet-fork:
+                parent_type,
             });
 
             if var_state.is_expanded {
                 let children = self
                     .session
                     .update(cx, |session, cx| session.variables(variables_reference, cx));
+                // dotnet-fork:
+                let order = {
+                    let names: Vec<&str> =
+                        children.iter().map(|child| child.name.as_str()).collect();
+                    self.pins.order(own_type.as_deref(), &names)
+                };
+                let mut children: Vec<Option<dap::Variable>> =
+                    children.into_iter().map(Some).collect();
+                let children: Vec<dap::Variable> = order
+                    .into_iter()
+                    .filter_map(|index| children.get_mut(index)?.take())
+                    .collect();
                 stack.extend(children.into_iter().rev().map(|child| {
                     (
                         variables_reference,
                         child.variables_reference,
                         path.with_child(child.name.clone().into()),
                         DapEntry::Variable(child),
+                        // dotnet-fork:
+                        own_type.clone(),
                     )
                 }));
             }
@@ -401,6 +517,9 @@ impl VariableList {
             })
             .position_max_by(|left, right| left.total_cmp(right));
 
+        // dotnet-fork:
+        self.serialize_watches(cx);
+
         cx.notify();
     }
 
@@ -413,8 +532,18 @@ impl VariableList {
         match event {
             StackFrameListEvent::SelectedStackFrameChanged(stack_frame_id) => {
                 self.selected_stack_frame_id = Some(*stack_frame_id);
+                // dotnet-fork:
+                let pending_watches = std::mem::take(&mut self.pending_watches);
                 self.session.update(cx, |session, cx| {
                     session.refresh_watchers(*stack_frame_id, cx);
+                    // dotnet-fork:
+                    for expression in pending_watches {
+                        if !session.watchers().contains_key(&expression) {
+                            session
+                                .add_watcher(expression, *stack_frame_id, cx)
+                                .detach_and_log_err(cx);
+                        }
+                    }
                 });
                 self.build_entries(cx);
             }
@@ -532,11 +661,39 @@ impl VariableList {
 
     fn cancel(&mut self, _: &menu::Cancel, window: &mut Window, cx: &mut Context<Self>) {
         self.edited_path.take();
+        // dotnet-fork:
+        self.edited_watch.take();
         self.focus_handle.focus(window, cx);
         cx.notify();
     }
 
-    fn confirm(&mut self, _: &menu::Confirm, _window: &mut Window, cx: &mut Context<Self>) {
+    // dotnet-fork:
+    fn confirm(&mut self, _: &menu::Confirm, window: &mut Window, cx: &mut Context<Self>) {
+        // dotnet-fork:
+        if let Some((old_expression, editor)) = self.edited_watch.take() {
+            self.focus_handle.focus(window, cx);
+            let expression = editor.read(cx).text(cx).trim().to_string();
+            let Some(stack_frame_id) = self.selected_stack_frame_id else {
+                return;
+            };
+            if expression.is_empty() {
+                return;
+            }
+            self.session
+                .update(cx, |session, cx| {
+                    session.replace_watcher(&old_expression, expression.into(), stack_frame_id, cx)
+                })
+                .detach_and_log_err(cx);
+            self.build_entries(cx);
+            return;
+        }
+
+        // dotnet-fork:
+        if self.watch_input.focus_handle(cx).is_focused(window) {
+            self.add_watch_from_input(window, cx);
+            return;
+        }
+
         if let Some((var_path, editor)) = self.edited_path.take() {
             let Some(state) = self.entry_states.get(&var_path) else {
                 return;
@@ -676,6 +833,14 @@ impl VariableList {
                         .unwrap_or_default(),
                 )
             });
+        // dotnet-fork:
+        let pin_label = Self::pin_target(&entry).map(|(parent_type, name)| {
+            if self.pins.is_pinned(parent_type, name) {
+                "Unpin"
+            } else {
+                "Pin to Top"
+            }
+        });
         let can_toggle_data_breakpoint = entry
             .as_variable()
             .filter(|_| supports_data_breakpoints)
@@ -716,6 +881,10 @@ impl VariableList {
                                 menu.action("Go To Memory", GoToMemory.boxed_clone())
                             })
                             .action("Watch Variable", AddWatch.boxed_clone())
+                            // dotnet-fork:
+                            .when_some(pin_label, |menu, label| {
+                                menu.action(label, TogglePin.boxed_clone())
+                            })
                             .when_some(can_toggle_data_breakpoint, |mut menu, data_info| {
                                 menu = menu.separator();
                                 if let Some(access_types) = data_info.access_types {
@@ -753,6 +922,8 @@ impl VariableList {
                             .when(supports_set_variable, |menu| {
                                 menu.action("Edit Value", EditVariable.boxed_clone())
                             })
+                            // dotnet-fork:
+                            .action("Edit Expression", EditWatchExpression.boxed_clone())
                             .action("Remove Watch", RemoveWatch.boxed_clone())
                     })
                     .context(focus_handle.clone())
@@ -991,6 +1162,239 @@ impl VariableList {
         self.build_entries(cx);
     }
 
+    // dotnet-fork:
+    /// The type of the object `entry` is a member of and its own name, when the member can be pinned:
+    /// rows of a scope (locals), of an object without a type, and `[0]` style rows cannot.
+    fn pin_target(entry: &ListEntry) -> Option<(&str, &str)> {
+        let variable = entry.as_variable()?;
+        let parent_type = entry.parent_type.as_deref()?;
+        is_pinnable_member(&variable.name).then_some((parent_type, variable.name.as_str()))
+    }
+
+    // dotnet-fork:
+    fn selected_entry(&self) -> Option<&ListEntry> {
+        let selection = self.selection.as_ref()?;
+        self.entries.iter().find(|entry| &entry.path == selection)
+    }
+
+    // dotnet-fork:
+    fn toggle_pin(&mut self, _: &TogglePin, _: &mut Window, cx: &mut Context<Self>) {
+        let Some((parent_type, name)) = self
+            .selected_entry()
+            .and_then(Self::pin_target)
+            .map(|(parent_type, name)| (parent_type.to_string(), name.to_string()))
+        else {
+            return;
+        };
+
+        // Read the store again so a pin made by another session of the project is not lost, unless a write
+        // of ours is still running: the store would give back the list from before it.
+        let mut pins = if self.pin_writes == 0 {
+            variable_pins::load_pins(&self.workspace, cx).unwrap_or_else(|| self.pins.clone())
+        } else {
+            self.pins.clone()
+        };
+        pins.toggle(&parent_type, &name);
+        self.write_pins(&pins, cx);
+        self.pins = pins;
+        self.build_entries(cx);
+    }
+
+    // dotnet-fork:
+    fn write_pins(&mut self, pins: &Pins, cx: &mut Context<Self>) {
+        let write = variable_pins::save_pins(&self.workspace, pins, cx);
+        self.pin_writes += 1;
+        cx.spawn(async move |this, cx| {
+            write.await.log_err();
+            this.update(cx, |this, _| this.pin_writes -= 1).log_err();
+        })
+        .detach();
+    }
+
+    // dotnet-fork:
+    pub(crate) fn clear_pins(&mut self, cx: &mut Context<Self>) {
+        self.pins.clear();
+        self.build_entries(cx);
+    }
+
+    // dotnet-fork:
+    fn edit_watch_expression(
+        &mut self,
+        _: &EditWatchExpression,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(expression) = self
+            .selected_entry()
+            .and_then(ListEntry::as_watcher)
+            .map(|watcher| watcher.expression.clone())
+        else {
+            return;
+        };
+        self.start_watch_edit(expression, window, cx);
+    }
+
+    // dotnet-fork:
+    fn start_watch_edit(
+        &mut self,
+        expression: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let editor = Self::create_variable_editor(&expression, window, cx);
+        self.edited_watch = Some((expression, editor));
+        cx.notify();
+    }
+
+    // dotnet-fork:
+    fn add_watch_from_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(stack_frame_id) = self.selected_stack_frame_id else {
+            return;
+        };
+        let expression = self.watch_input.read(cx).text(cx).trim().to_string();
+        if expression.is_empty() {
+            return;
+        }
+        self.watch_input
+            .update(cx, |editor, cx| editor.clear(window, cx));
+        self.session
+            .update(cx, |session, cx| {
+                session.add_watcher(expression.into(), stack_frame_id, cx)
+            })
+            .detach_and_log_err(cx);
+    }
+
+    // dotnet-fork:
+    /// Writes the watch list to the store when it changed.
+    fn serialize_watches(&mut self, cx: &mut Context<Self>) {
+        let expressions: Vec<SharedString> =
+            self.session.read(cx).watchers().keys().cloned().collect();
+        if expressions == self.saved_watches {
+            return;
+        }
+        watches::save_watches(&self.workspace, &expressions, cx);
+        self.saved_watches = expressions;
+    }
+
+    // dotnet-fork:
+    /// The type and children reference of a collapsed object row whose value says nothing beyond its
+    /// type and whose type has pinned members: such a row gets a summary of the pinned values.
+    fn summary_target<'a>(
+        &self,
+        entry: &'a ListEntry,
+        state: EntryState,
+    ) -> Option<(&'a str, VariableReference)> {
+        let (value, type_name, reference) = match &entry.entry {
+            DapEntry::Variable(variable) => (
+                variable.value.as_str(),
+                variable.type_.as_deref()?,
+                variable.variables_reference,
+            ),
+            DapEntry::Watcher(watcher) if watcher.error.is_none() => (
+                watcher.value.as_ref(),
+                watcher.type_.as_deref()?,
+                watcher.variables_reference,
+            ),
+            _ => return None,
+        };
+        let wanted = reference != 0
+            && !state.is_expanded
+            && !type_name.is_empty()
+            && self.pins.has_pins_for(type_name)
+            && is_bare_type_name(value, type_name);
+        wanted.then_some((type_name, reference))
+    }
+
+    // dotnet-fork:
+    /// Asks the adapter for the children of the visible rows that need a pinned summary: one `variables`
+    /// request per row, answered from the session's cache when it already has them.
+    pub(super) fn fetch_pinned_summaries(&mut self, rows: Range<usize>, cx: &mut Context<Self>) {
+        if self.pins.is_empty() {
+            return;
+        }
+        let references: Vec<VariableReference> = rows
+            .filter_map(|ix| {
+                let entry = self.entries.get(ix)?;
+                let state = *self.entry_states.get(&entry.path)?;
+                self.summary_target(entry, state)
+                    .map(|(_, reference)| reference)
+            })
+            .collect();
+        if references.is_empty() {
+            return;
+        }
+        self.session.update(cx, |session, cx| {
+            for reference in references {
+                session.variables(reference, cx);
+            }
+        });
+    }
+
+    // dotnet-fork:
+    /// What the row shows besides the stock text: a pinned summary instead of the value, the type
+    /// suffix and the pin mark. Read from the session's cache only: it never asks the adapter.
+    fn row_display(&self, entry: &ListEntry, state: EntryState, cx: &App) -> RowDisplay {
+        let (value, type_name) = match &entry.entry {
+            DapEntry::Variable(variable) => (variable.value.as_str(), variable.type_.as_deref()),
+            DapEntry::Watcher(watcher) if watcher.error.is_none() => {
+                (watcher.value.as_ref(), watcher.type_.as_deref())
+            }
+            _ => return RowDisplay::default(),
+        };
+        let summary = self
+            .summary_target(entry, state)
+            .and_then(|(type_name, reference)| {
+                let children = self.session.read(cx).cached_variables(reference)?;
+                let members: Vec<(&str, &str)> = children
+                    .iter()
+                    .map(|child| (child.name.as_str(), child.value.as_str()))
+                    .collect();
+                self.pins.summary(type_name, &members)
+            });
+        let pinned = Self::pin_target(entry)
+            .is_some_and(|(parent_type, name)| self.pins.is_pinned(parent_type, name));
+        RowDisplay {
+            summary,
+            suffix: type_suffix(value, type_name),
+            pinned,
+        }
+    }
+
+    // dotnet-fork:
+    fn render_type_suffix(entry: &ListEntry, suffix: String) -> AnyElement {
+        h_flex()
+            .id(entry.item_type_id())
+            .flex_none()
+            .max_w(gpui::relative(0.3))
+            .min_w_0()
+            .tooltip(Tooltip::text(suffix.clone()))
+            .child(
+                Label::new(suffix)
+                    .single_line()
+                    .truncate()
+                    .size(LabelSize::Small)
+                    .color(Color::Muted),
+            )
+            .into_any_element()
+    }
+
+    // dotnet-fork:
+    fn render_watch_input(&self, cx: &Context<Self>) -> impl IntoElement {
+        v_flex().child(Divider::horizontal()).child(
+            h_flex()
+                .p_1()
+                .gap_1()
+                .bg(cx.theme().colors().editor_background)
+                .child(
+                    div()
+                        .px_1()
+                        .flex_1()
+                        .min_w_0()
+                        .child(self.watch_input.clone()),
+                ),
+        )
+    }
+
     #[track_caller]
     #[cfg(test)]
     pub(crate) fn assert_visual_entries(&self, expected: Vec<&str>) {
@@ -1067,6 +1471,129 @@ impl VariableList {
             })
             .cloned()
             .collect()
+    }
+
+    // dotnet-fork:
+    /// For each row: name, the value as shown (summary or value), the type suffix and the pin mark.
+    #[cfg(test)]
+    pub(crate) fn row_displays(&self, cx: &App) -> Vec<(String, String, Option<String>, bool)> {
+        self.entries
+            .iter()
+            .filter_map(|entry| {
+                let state = *self.entry_states.get(&entry.path)?;
+                let display = self.row_display(entry, state, cx);
+                let value = match &entry.entry {
+                    DapEntry::Variable(variable) => variable.value.clone(),
+                    DapEntry::Watcher(watcher) => {
+                        watcher.error.as_ref().unwrap_or(&watcher.value).to_string()
+                    }
+                    DapEntry::Scope(_) => String::new(),
+                };
+                Some((
+                    entry.entry.name().to_string(),
+                    display.summary.unwrap_or(value),
+                    display.suffix,
+                    display.pinned,
+                ))
+            })
+            .collect()
+    }
+
+    // dotnet-fork:
+    /// Watch rows as listed: expression, value, error.
+    #[cfg(test)]
+    pub(crate) fn watcher_rows(&self) -> Vec<(String, String, Option<String>)> {
+        self.entries
+            .iter()
+            .filter_map(|entry| entry.as_watcher())
+            .map(|watcher| {
+                (
+                    watcher.expression.to_string(),
+                    watcher.value.to_string(),
+                    watcher.error.as_ref().map(ToString::to_string),
+                )
+            })
+            .collect()
+    }
+
+    // dotnet-fork:
+    /// Selects the `occurrence`-th row (from the top, from zero) called `name`.
+    #[cfg(test)]
+    pub(crate) fn select_named(&mut self, name: &str, occurrence: usize, cx: &mut Context<Self>) {
+        self.selection = self
+            .entries
+            .iter()
+            .filter(|entry| entry.entry.name() == name)
+            .nth(occurrence)
+            .map(|entry| entry.path.clone());
+        cx.notify();
+    }
+
+    // dotnet-fork:
+    #[cfg(test)]
+    pub(crate) fn can_pin_selected(&self) -> bool {
+        self.selected_entry().and_then(Self::pin_target).is_some()
+    }
+
+    // dotnet-fork:
+    #[cfg(test)]
+    pub(crate) fn pins(&self) -> &Pins {
+        &self.pins
+    }
+
+    // dotnet-fork:
+    #[cfg(test)]
+    pub(crate) fn set_pins(&mut self, pins: Pins, cx: &mut Context<Self>) {
+        self.pins = pins;
+        self.build_entries(cx);
+    }
+
+    // dotnet-fork:
+    /// The text of the inline value editor, when one is open.
+    #[cfg(test)]
+    pub(crate) fn edited_text(&self, cx: &App) -> Option<String> {
+        let (_, editor) = self.edited_path.as_ref()?;
+        Some(editor.read(cx).text(cx))
+    }
+
+    // dotnet-fork:
+    #[cfg(test)]
+    pub(crate) fn set_edited_text(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((_, editor)) = &self.edited_path {
+            editor.update(cx, |editor, cx| editor.set_text(text, window, cx));
+        }
+    }
+
+    // dotnet-fork:
+    /// Types `text` into the editor of the watch being edited.
+    #[cfg(test)]
+    pub(crate) fn set_edited_watch_text(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((_, editor)) = &self.edited_watch {
+            editor.update(cx, |editor, cx| editor.set_text(text, window, cx));
+        }
+    }
+
+    // dotnet-fork:
+    #[cfg(test)]
+    pub(crate) fn watch_input(&self) -> &Entity<Editor> {
+        &self.watch_input
+    }
+
+    // dotnet-fork:
+    #[cfg(test)]
+    pub(crate) fn scroll_to(&self, ix: usize) {
+        self.list_handle
+            .scroll_to_item(ix, gpui::ScrollStrategy::Top);
     }
 
     fn create_variable_editor(default: &str, window: &mut Window, cx: &mut App) -> Entity<Editor> {
@@ -1167,11 +1694,25 @@ impl VariableList {
         entry: &ListEntry,
         variable_color: &VariableColor,
         value: String,
+        // dotnet-fork:
+        summary: Option<String>,
+        // dotnet-fork:
+        has_type_suffix: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if !value.is_empty() {
+        // dotnet-fork:
+        let shown = summary.unwrap_or_else(|| value.clone());
+        if !shown.is_empty() {
             div()
-                .w_full()
+                // dotnet-fork:
+                // A type suffix next to the value needs the value to shrink; rows without one keep the stock layout.
+                .map(|this| {
+                    if has_type_suffix {
+                        this.min_w_0()
+                    } else {
+                        this.w_full()
+                    }
+                })
                 .id(entry.item_value_id())
                 .map(|this| {
                     if let Some((_, editor)) = self
@@ -1221,7 +1762,8 @@ impl VariableList {
                                             .flex_shrink_0(),
                                     )
                                     .child(
-                                        Label::new(value.clone())
+                                        // dotnet-fork:
+                                        Label::new(shown.clone())
                                             .single_line()
                                             .truncate()
                                             .size(LabelSize::Small)
@@ -1232,7 +1774,8 @@ impl VariableList {
                                             .flex_1(),
                                     ),
                             )
-                            .tooltip(Tooltip::text(value))
+                            // dotnet-fork:
+                            .tooltip(Tooltip::text(shown))
                     }
                 })
                 .into_any_element()
@@ -1294,8 +1837,15 @@ impl VariableList {
             return div().into_any_element();
         };
 
-        let variable_color =
+        // dotnet-fork:
+        let mut variable_color =
             self.variable_color(watcher.presentation_hint.as_ref(), &watcher.value, None, cx);
+        // dotnet-fork:
+        if watcher.error.is_some() && !self.disabled {
+            variable_color.value = Some(cx.theme().status().error);
+        }
+        // dotnet-fork:
+        let display = self.row_display(entry, state, cx);
 
         let is_selected = self
             .selection
@@ -1381,21 +1931,26 @@ impl VariableList {
                         .gap_1()
                         .text_ui_sm(cx)
                         .w_full()
-                        .child(
-                            Label::new(&Self::center_truncate_string(
-                                watcher.expression.as_ref(),
-                                watcher_len,
-                            ))
-                            .when_some(variable_color.name, |this, color| {
-                                this.color(Color::from(color))
-                            }),
-                        )
+                        // dotnet-fork:
+                        .child(self.render_watcher_name(
+                            watcher,
+                            Self::center_truncate_string(watcher.expression.as_ref(), watcher_len),
+                            &variable_color,
+                            cx,
+                        ))
                         .child(self.render_variable_value(
                             entry,
                             &variable_color,
-                            watcher.value.to_string(),
+                            // dotnet-fork:
+                            watcher.error.as_ref().unwrap_or(&watcher.value).to_string(),
+                            display.summary,
+                            display.suffix.is_some(),
                             cx,
-                        )),
+                        ))
+                        // dotnet-fork:
+                        .when_some(display.suffix, |row, suffix| {
+                            row.child(Self::render_type_suffix(entry, suffix))
+                        }),
                 )
                 .end_slot(
                     IconButton::new(
@@ -1418,6 +1973,48 @@ impl VariableList {
                 ),
             )
             .into_any()
+    }
+
+    // dotnet-fork:
+    /// The expression of a watch, or its editor while the expression is being edited. A double click
+    /// starts the edit.
+    fn render_watcher_name(
+        &self,
+        watcher: &Watcher,
+        label: String,
+        variable_color: &VariableColor,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if let Some((_, editor)) = self
+            .edited_watch
+            .as_ref()
+            .filter(|(expression, _)| *expression == watcher.expression)
+        {
+            return div()
+                .min_w_32()
+                .px_2()
+                .child(editor.clone())
+                .into_any_element();
+        }
+        let expression = watcher.expression.clone();
+        div()
+            .id(SharedString::from(format!(
+                "watcher-{}-expression",
+                watcher.expression
+            )))
+            .when(!self.disabled, |this| {
+                this.on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
+                    if click.click_count() >= 2 {
+                        this.start_watch_edit(expression.clone(), window, cx);
+                    }
+                }))
+            })
+            .child(
+                Label::new(label).when_some(variable_color.name, |this, color| {
+                    this.color(Color::from(color))
+                }),
+            )
+            .into_any_element()
     }
 
     fn render_scope(
@@ -1513,6 +2110,8 @@ impl VariableList {
         );
 
         let var_ref = dap.variables_reference;
+        // dotnet-fork:
+        let display = self.row_display(variable, state, cx);
         let colors = get_entry_color(cx);
         let is_selected = self
             .selection
@@ -1592,12 +2191,27 @@ impl VariableList {
                                 this.color(Color::from(color))
                             }),
                         )
+                        // dotnet-fork:
+                        .when(display.pinned, |row| {
+                            row.child(
+                                Icon::new(IconName::Pin)
+                                    .size(IconSize::XSmall)
+                                    .color(Color::Muted),
+                            )
+                        })
                         .child(self.render_variable_value(
                             variable,
                             &variable_color,
                             dap.value.clone(),
+                            // dotnet-fork:
+                            display.summary,
+                            display.suffix.is_some(),
                             cx,
-                        )),
+                        ))
+                        // dotnet-fork:
+                        .when_some(display.suffix, |row, suffix| {
+                            row.child(Self::render_type_suffix(variable, suffix))
+                        }),
                 ),
             )
             .into_any()
@@ -1633,6 +2247,9 @@ impl Render for VariableList {
             .on_action(cx.listener(Self::remove_watcher))
             .on_action(cx.listener(Self::toggle_data_breakpoint))
             .on_action(cx.listener(Self::jump_to_variable_memory))
+            // dotnet-fork:
+            .on_action(cx.listener(Self::toggle_pin))
+            .on_action(cx.listener(Self::edit_watch_expression))
             .child(
                 uniform_list(
                     "variable-list",
@@ -1645,10 +2262,16 @@ impl Render for VariableList {
                 .with_width_from_item(self.max_width_index)
                 .with_sizing_behavior(gpui::ListSizingBehavior::Auto)
                 .with_horizontal_sizing_behavior(gpui::ListHorizontalSizingBehavior::Unconstrained)
+                // dotnet-fork:
+                .with_decoration(VisibleRows(cx.weak_entity()))
                 .gap_1_5()
                 .size_full()
                 .flex_grow_1(),
             )
+            // dotnet-fork:
+            .when(!self.disabled, |this| {
+                this.child(self.render_watch_input(cx))
+            })
             .children(self.open_context_menu.as_ref().map(|(menu, position, _)| {
                 deferred(
                     anchored()

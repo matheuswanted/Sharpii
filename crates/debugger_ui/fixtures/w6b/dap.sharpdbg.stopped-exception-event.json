@@ -1,0 +1,10 @@
+{
+ "seq": 17,
+ "type": "event",
+ "event": "stopped",
+ "body": {
+  "reason": "exception",
+  "threadId": 60841909,
+  "allThreadsStopped": true
+ }
+}

@@ -1,10 +1,16 @@
 pub(crate) mod breakpoint_list;
 pub(crate) mod console;
+// dotnet-fork:
+pub(crate) mod exception_banner;
 pub(crate) mod loaded_source_list;
 pub(crate) mod memory_view;
 pub(crate) mod module_list;
 pub mod stack_frame_list;
 pub mod variable_list;
+// dotnet-fork:
+pub(crate) mod variable_pins;
+// dotnet-fork:
+pub(crate) mod watches;
 use std::{
     any::Any,
     path::PathBuf,
@@ -30,6 +36,8 @@ use dap::{
     client::SessionId,
     debugger_settings::DebuggerSettings,
 };
+// dotnet-fork:
+use exception_banner::ExceptionBanner;
 use futures::{SinkExt, channel::mpsc};
 use gpui::{
     Action as _, AnyView, App, AppContext, Axis, Entity, EntityId, EventEmitter, FocusHandle,
@@ -91,6 +99,8 @@ pub struct RunningState {
     pub(crate) scenario: Option<DebugScenario>,
     pub(crate) scenario_context: Option<DebugScenarioContext>,
     memory_view: Entity<MemoryView>,
+    // dotnet-fork:
+    exception_banner: Entity<ExceptionBanner>,
 }
 
 impl RunningState {
@@ -146,6 +156,8 @@ impl Render for RunningState {
             .size_full()
             .key_context("DebugSessionItem")
             .track_focus(&self.focus_handle(cx))
+            // dotnet-fork:
+            .child(self.exception_banner.clone())
             .child(h_flex().flex_1().child(pane))
     }
 }
@@ -871,10 +883,14 @@ impl RunningState {
                 stack_frame_list.clone(),
                 memory_view.clone(),
                 weak_state.clone(),
+                // dotnet-fork:
+                workspace.clone(),
                 window,
                 cx,
             )
         });
+        // dotnet-fork:
+        let exception_banner = cx.new(|cx| ExceptionBanner::new(session.clone(), cx));
 
         let module_list = cx.new(|cx| ModuleList::new(session.clone(), workspace.clone(), cx));
 
@@ -1040,6 +1056,8 @@ impl RunningState {
             _schedule_serialize: None,
             scenario: None,
             scenario_context: None,
+            // dotnet-fork:
+            exception_banner,
         }
     }
 
@@ -1729,9 +1747,15 @@ impl RunningState {
         });
     }
 
-    #[cfg(test)]
+    // dotnet-fork:
     pub(crate) fn variable_list(&self) -> &Entity<VariableList> {
         &self.variable_list
+    }
+
+    // dotnet-fork:
+    #[cfg(test)]
+    pub(crate) fn exception_banner(&self) -> &Entity<ExceptionBanner> {
+        &self.exception_banner
     }
 
     #[cfg(test)]
