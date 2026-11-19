@@ -1434,6 +1434,122 @@ mod tests {
         assert!(elapsed.as_millis() < 500, "{elapsed:?}");
     }
 
+    // TEST-STAGE (W2 round 1) adversarial additions. All inputs are synthetic.
+
+    fn adversarial_rows(slnx: &str, files: &[&str], expand_all: bool) -> Vec<SolutionRow> {
+        let solution = solution("Adversarial.slnx", slnx);
+        let texts: Vec<(String, &str)> = solution
+            .projects()
+            .iter()
+            .map(|project| (project.path.clone(), SYNTHETIC_SDK_CSPROJ))
+            .collect();
+        let texts: Vec<(&str, &str)> = texts
+            .iter()
+            .map(|(path, text)| (path.as_str(), *text))
+            .collect();
+        let project_files = parse_projects(&solution, &texts);
+        let entries = tree_entries(files);
+        let rows = rows_with(
+            &solution,
+            &project_files,
+            &entries,
+            ProjectFilesMode::ProjectFiles,
+            if expand_all {
+                &everything
+            } else {
+                &folders_only
+            },
+        );
+        // Invariants every layout must keep, whatever the input.
+        let mut seen = std::collections::HashSet::new();
+        for (index, row) in rows.iter().enumerate() {
+            if let RowKey::Entry { path } | RowKey::SolutionFile { path } = &row.key
+                && row.state != RowState::Missing
+            {
+                assert!(
+                    seen.insert(path.clone()),
+                    "repeated path {path}: {:#?}",
+                    describe(&rows)
+                );
+            }
+            if index > 0 {
+                assert!(
+                    row.depth <= rows[index - 1].depth + 1,
+                    "{:#?}",
+                    describe(&rows)
+                );
+            }
+        }
+        rows
+    }
+
+    #[test]
+    fn windows_separators_in_project_paths_resolve_to_the_disk_entries() {
+        let rows = adversarial_rows(
+            "<Solution><Project Path=\"src\\App\\App.csproj\" /></Solution>",
+            &["src/App/App.csproj", "src/App/Program.cs"],
+            true,
+        );
+        assert!(
+            rows.iter()
+                .any(|row| row.key == entry_key("src/App/Program.cs")),
+            "{:#?}",
+            describe(&rows)
+        );
+        assert!(rows.iter().all(|row| row.state != RowState::Missing));
+    }
+
+    #[test]
+    fn the_same_project_listed_twice_does_not_repeat_its_files() {
+        let rows = adversarial_rows(
+            "<Solution><Project Path=\"A/A.csproj\" /><Project Path=\"A/A.csproj\" /></Solution>",
+            &["A/A.csproj", "A/x.cs"],
+            true,
+        );
+        let x_rows = rows
+            .iter()
+            .filter(|row| row.key == entry_key("A/x.cs"))
+            .count();
+        assert_eq!(x_rows, 1, "{:#?}", describe(&rows));
+    }
+
+    #[test]
+    fn dot_and_dotdot_segments_in_project_paths_do_not_panic_or_duplicate() {
+        let rows = adversarial_rows(
+            "<Solution><Project Path=\"./A/./A.csproj\" /><Project Path=\"A/../B/B.csproj\" /><Project Path=\"../Out/O.csproj\" /></Solution>",
+            &["A/A.csproj", "A/x.cs", "B/B.csproj", "B/y.cs"],
+            true,
+        );
+        assert!(!rows.is_empty());
+    }
+
+    #[test]
+    fn an_empty_or_odd_folder_name_is_an_error_or_rows_never_a_panic() {
+        // W0 refuses a Folder without a name (an `Err`, which the panel turns into the stock-tree fallback).
+        let empty_name =
+            "<Solution><Folder Name=\"\"><Project Path=\"A/A.csproj\" /></Folder></Solution>";
+        assert!(Solution::parse("Odd.slnx", empty_name).is_err());
+        let odd = "<Solution><Folder Name=\"/\" /><Folder Name=\"//x//\"><File Path=\"\" /></Folder></Solution>";
+        if Solution::parse("Odd.slnx", odd).is_ok() {
+            let _ = adversarial_rows(odd, &["A/A.csproj"], true);
+        }
+    }
+
+    #[test]
+    fn a_project_directory_that_is_a_file_is_not_treated_as_a_directory() {
+        // `A` exists as a FILE; the csproj path claims it as a directory.
+        let rows = adversarial_rows(
+            "<Solution><Project Path=\"A/A.csproj\" /></Solution>",
+            &["A"],
+            true,
+        );
+        assert!(
+            rows.iter().all(|row| row.key != entry_key("A")),
+            "{:#?}",
+            describe(&rows)
+        );
+    }
+
     #[test]
     fn empty_inputs_do_not_panic() {
         // synthetic

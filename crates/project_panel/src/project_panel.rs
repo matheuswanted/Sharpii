@@ -5005,11 +5005,17 @@ impl ProjectPanel {
 
                         // dotnet-fork:
                         if let Some(request) = solution_requests.remove(&worktree_id) {
+                            // No stored set yet means the root is expanded, as stock seeds it.
                             let expanded = new_state
                                 .expanded_dir_ids
                                 .get(&worktree_id)
                                 .cloned()
-                                .unwrap_or_default();
+                                .unwrap_or_else(|| {
+                                    worktree_snapshot
+                                        .root_entry()
+                                        .map(|entry| vec![entry.id])
+                                        .unwrap_or_default()
+                                });
                             let sort = |entries: &mut Vec<GitEntry>| {
                                 par_sort_worktree_entries(entries, sort_mode, sort_order)
                             };
@@ -5444,16 +5450,36 @@ impl ProjectPanel {
             })
             .take(row_count)
         {
-            let is_expanded = self
-                .state
-                .expanded_dir_ids
-                .get(&worktree_id)
-                .is_some_and(|entries| entries.binary_search(&entry.id).is_ok());
-            let (chevron, icon) = Self::entry_icons(entry, is_expanded, cx);
-            for path in chevron.into_iter().chain(icon) {
+            // dotnet-fork:
+            for path in self.entry_icon_paths(worktree_id, entry, cx) {
                 Icon::from_path(path).preload(cx);
             }
         }
+    }
+
+    /// The chevron and icon files a row draws. Solution rows included: their icons differ from
+    /// the stock ones and an extension icon theme loads its files asynchronously, so a row
+    /// whose file was never preloaded paints an empty slot on the first frames.
+    // dotnet-fork:
+    fn entry_icon_paths(
+        &self,
+        worktree_id: WorktreeId,
+        entry: &Entry,
+        cx: &App,
+    ) -> Vec<SharedString> {
+        let is_expanded = self
+            .state
+            .expanded_dir_ids
+            .get(&worktree_id)
+            .is_some_and(|entries| entries.binary_search(&entry.id).is_ok());
+        let (chevron, icon) = self.solution_icons(
+            self.state.solution.row(entry.id),
+            worktree_id,
+            is_expanded,
+            Self::entry_icons(entry, is_expanded, cx),
+            cx,
+        );
+        chevron.into_iter().chain(icon).collect()
     }
 
     fn expand_entry(
