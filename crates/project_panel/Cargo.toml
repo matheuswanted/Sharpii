@@ -19,6 +19,8 @@ doctest = false
 [dependencies]
 anyhow.workspace = true
 collections.workspace = true
+# dotnet-fork:
+dotnet_ui.workspace = true
 editor.workspace = true
 file_icons.workspace = true
 futures.workspace = true
@@ -54,6 +56,7 @@ svg_preview.workspace = true
 [dev-dependencies]
 client = { workspace = true, features = ["test-support"] }
 criterion.workspace = true
+db = { workspace = true, features = ["test-support"] }
 editor = { workspace = true, features = ["test-support"] }
 git_ui = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
