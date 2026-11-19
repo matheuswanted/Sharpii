@@ -1,14 +1,20 @@
-use std::{path::PathBuf, process::Stdio, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::Arc,
+};
 
 use anyhow::{Context as _, Result};
 use collections::HashMap;
 use futures::{
     AsyncBufReadExt as _, FutureExt as _, StreamExt as _,
     channel::mpsc::{self, UnboundedReceiver, UnboundedSender},
+    future::Shared,
     io::BufReader,
     stream,
 };
-use gpui::{App, AppContext as _, Global};
+use gpui::{App, AppContext as _, Entity, Global, Task};
+use project::Project;
 use util::ResultExt as _;
 
 /// One `dotnet` process: its arguments, its directory, and the environment it runs in.
@@ -19,6 +25,23 @@ pub struct DotnetInvocation {
     /// The project's shell environment (it holds the `PATH` that finds `dotnet`) plus anything the
     /// run adds, such as `VSTEST_HOST_DEBUG=1`.
     pub environment: HashMap<String, String>,
+}
+
+/// The shell environment of the directory that holds `project_file`: the `PATH` that finds
+/// `dotnet` when Zed was not started from a terminal.
+pub(crate) fn project_environment(
+    project: &Entity<Project>,
+    project_file: &Path,
+    cx: &mut App,
+) -> Shared<Task<HashMap<String, String>>> {
+    let directory = project_file.parent().unwrap_or(project_file);
+    let task = project.update(cx, |project, cx| {
+        project.environment().update(cx, |environment, cx| {
+            environment.directory_environment(directory.into(), cx)
+        })
+    });
+    cx.background_spawn(async move { task.await.unwrap_or_default().into_iter().collect() })
+        .shared()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
