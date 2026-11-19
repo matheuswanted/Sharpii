@@ -119,6 +119,52 @@ impl RouteTemplate {
         constraints_hold(&checks)
     }
 
+    /// Number of segments (0 for the empty template).
+    pub fn segment_count(&self) -> usize {
+        self.segments.len()
+    }
+
+    /// Parameters across all segments; a catch-all counts as one.
+    pub fn parameter_count(&self) -> usize {
+        self.segments
+            .iter()
+            .flatten()
+            .filter(|part| matches!(part, Part::Parameter(_)))
+            .count()
+    }
+
+    /// Whether any segment holds literal text (`api`, `file.` in `file.{ext}`).
+    pub fn has_literal(&self) -> bool {
+        self.segments
+            .iter()
+            .flatten()
+            .any(|part| matches!(part, Part::Literal(_)))
+    }
+
+    /// The same template with every constraint removed (`{id:guid}` becomes `{id}`). Optional
+    /// marks, defaults and catch-alls stay.
+    pub fn without_constraints(&self) -> RouteTemplate {
+        let mut template = self.clone();
+        for part in template.segments.iter_mut().flatten() {
+            if let Part::Parameter(parameter) = part {
+                parameter.constraints = Vec::new();
+            }
+        }
+        template
+    }
+
+    /// The template without its first `count` segments, `None` when no segment is left. A tail of
+    /// a valid template is valid, so nothing is validated again.
+    pub fn without_leading_segments(&self, count: usize) -> Option<RouteTemplate> {
+        let segments = self.segments.get(count..)?;
+        if segments.is_empty() {
+            return None;
+        }
+        Some(RouteTemplate {
+            segments: segments.to_vec(),
+        })
+    }
+
     /// A URL path that matches the template.
     pub fn sample_url(&self) -> String {
         let segments: Vec<String> = self
@@ -1106,5 +1152,54 @@ mod tests {
         assert!(route.matches(&long_path));
         let wide = "x/".repeat(50_000);
         assert!(!template("a/b").matches(&wide));
+    }
+
+    #[test]
+    fn route_template_without_constraints_accepts_the_wrong_value() {
+        // synthetic
+        let checked = template("api/{id:guid}");
+        assert!(!checked.matches("/api/12345"));
+        assert!(checked.without_constraints().matches("/api/12345"));
+
+        let optional = template("a/{id?}").without_constraints();
+        assert!(optional.matches("/a"));
+        assert!(optional.matches("/a/5"));
+        let default = template("a/{id:int=5}").without_constraints();
+        assert!(default.matches("/a"));
+        assert!(default.matches("/a/text"));
+        let catch_all = template("a/{*path}").without_constraints();
+        assert!(catch_all.matches("/a/b/c"));
+        assert!(!catch_all.matches("/b/c"));
+    }
+
+    #[test]
+    fn route_template_without_leading_segments_drops_from_the_front() {
+        // synthetic
+        let route = template("api/v1/{id}/x");
+
+        assert!(
+            route
+                .without_leading_segments(1)
+                .unwrap()
+                .matches("/v1/5/x")
+        );
+        assert!(route.without_leading_segments(3).unwrap().matches("/x"));
+        assert!(route.without_leading_segments(4).is_none());
+        assert!(route.without_leading_segments(9).is_none());
+        assert!(template("").without_leading_segments(1).is_none());
+    }
+
+    #[test]
+    fn route_template_counts() {
+        // synthetic
+        assert_eq!(template("").segment_count(), 0);
+        assert_eq!(template("api/v1/{id}").segment_count(), 3);
+        assert_eq!(template("{a}/x/{*b}").parameter_count(), 2);
+        assert_eq!(template("f.{ext}/{a}-{b}").parameter_count(), 3);
+        assert_eq!(template("api/x").parameter_count(), 0);
+        assert!(!template("{a}").has_literal());
+        assert!(!template("").has_literal());
+        assert!(template("f.{ext}").has_literal());
+        assert!(template("{a}/list").has_literal());
     }
 }
