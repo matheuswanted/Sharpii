@@ -45,7 +45,7 @@ use worktree::Snapshot;
 use crate::{
     launch_profiles::{FileStamp, fingerprint},
     solution_view::stored_solution_file,
-    test_lens::{DEBUG_ADAPTER, attach_scenario},
+    test_lens::{attach_scenario, debug_adapter},
     test_runner::{DotnetInvocation, ProcessEvent, TestLauncher},
 };
 
@@ -732,11 +732,9 @@ impl TestPanel {
         let Some(launcher) = cx.try_global::<TestLauncher>().cloned() else {
             return self.show_error(NOT_SET_UP.to_string(), cx);
         };
-        if debug && DapRegistry::global(cx).adapter(DEBUG_ADAPTER).is_none() {
-            return self.show_error(
-                format!("The {DEBUG_ADAPTER} debug adapter is not installed"),
-                cx,
-            );
+        let adapter = debug_adapter(cx);
+        if debug && DapRegistry::global(cx).adapter(adapter).is_none() {
+            return self.show_error(format!("The {adapter} debug adapter is not installed"), cx);
         }
         let mut steps = Vec::new();
         let mut planned = Vec::new();
@@ -802,6 +800,7 @@ impl TestPanel {
                     path,
                     absolute,
                     debug,
+                    adapter,
                 };
                 result = project_run.run(filters, environment, cx).await;
                 let cancelled = this
@@ -1255,6 +1254,7 @@ struct ProjectRun {
     path: String,
     absolute: PathBuf,
     debug: bool,
+    adapter: &'static str,
 }
 
 impl ProjectRun {
@@ -1329,6 +1329,7 @@ impl ProjectRun {
                             }
                             attached.push(process_id);
                             start_attach_session(
+                                self.adapter,
                                 &self.workspace,
                                 self.worktree_id,
                                 &self.path,
@@ -1380,13 +1381,14 @@ impl ProjectRun {
 }
 
 fn start_attach_session(
+    adapter: &'static str,
     workspace: &WeakEntity<Workspace>,
     worktree_id: WorktreeId,
     project: &str,
     process_id: u32,
     cx: &mut AsyncWindowContext,
 ) -> Result<()> {
-    let scenario = attach_scenario(project, process_id);
+    let scenario = attach_scenario(adapter, project, process_id);
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.start_debug_session(
             scenario,

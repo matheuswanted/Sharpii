@@ -21,7 +21,7 @@ use util::{ResultExt as _, rel_path::RelPath};
 use workspace::{Toast, Workspace, notifications::NotificationId};
 use worktree::Snapshot;
 
-use crate::test_lens::{DEBUG_ADAPTER, quote_arguments, task_shell_kind};
+use crate::test_lens::{debug_adapter, quote_arguments, task_shell_kind};
 
 const STORE_NAMESPACE: &str = "dotnet_launch_profile";
 const LAUNCH_SETTINGS_PATH: &str = "Properties/launchSettings.json";
@@ -211,11 +211,9 @@ impl LaunchProfiles {
     }
 
     pub fn debug(&mut self, worktree_id: WorktreeId, window: &mut Window, cx: &mut Context<Self>) {
-        if DapRegistry::global(cx).adapter(DEBUG_ADAPTER).is_none() {
-            self.show_error(
-                format!("The {DEBUG_ADAPTER} debug adapter is not installed"),
-                cx,
-            );
+        let adapter = debug_adapter(cx);
+        if DapRegistry::global(cx).adapter(adapter).is_none() {
+            self.show_error(format!("The {adapter} debug adapter is not installed"), cx);
             return;
         }
         self.start_debug_scenario(worktree_id, window, cx);
@@ -228,7 +226,7 @@ impl LaunchProfiles {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match self.debug_scenario(worktree_id) {
+        match self.debug_scenario(debug_adapter(cx), worktree_id) {
             Ok(scenario) => {
                 self.workspace
                     .update(cx, |workspace, cx| {
@@ -317,7 +315,11 @@ impl LaunchProfiles {
         Ok((source_kind, resolved))
     }
 
-    fn debug_scenario(&self, worktree_id: WorktreeId) -> Result<DebugScenario> {
+    fn debug_scenario(
+        &self,
+        adapter: &'static str,
+        worktree_id: WorktreeId,
+    ) -> Result<DebugScenario> {
         let (project, entry, project_file) = self.selection(worktree_id)?;
         let project_directory = parent_directory(&project_file)?;
         let launch = dotnet::debug_launch(project, entry, &project_directory, &|name| {
@@ -359,7 +361,7 @@ impl LaunchProfiles {
             "env": environment,
         });
         Ok(DebugScenario {
-            adapter: SharedString::new_static(DEBUG_ADAPTER),
+            adapter: SharedString::new_static(adapter),
             label: format!("Debug {}", label(project, entry)).into(),
             build: Some(BuildTaskDefinition::Template {
                 task_template: build_template,
@@ -1396,6 +1398,37 @@ mod tests {
         assert!(error_toast_shown(&harness, cx));
     }
 
+    async fn adapter_of_a_debug_scenario(
+        cx: &mut TestAppContext,
+        selected: Option<settings::DotnetDebugAdapter>,
+    ) -> String {
+        let (harness, cx) = setup(cx, real_tree()).await;
+        refresh(&harness, "VendorSmart.Core.Api.slnx", cx);
+        if let Some(adapter) = selected {
+            cx.update(|_, cx| crate::test_support::select_dotnet_adapter(adapter, cx));
+        }
+
+        debug_scenario_started(&harness, cx);
+
+        let scenarios = harness.scenarios.borrow();
+        assert_eq!(scenarios.len(), 1);
+        scenarios[0].adapter.to_string()
+    }
+
+    #[gpui::test]
+    async fn debug_uses_sharpdbg_by_default(cx: &mut TestAppContext) {
+        assert_eq!(adapter_of_a_debug_scenario(cx, None).await, "sharpdbg");
+    }
+
+    #[gpui::test]
+    async fn debug_uses_netcoredbg_when_the_setting_selects_it(cx: &mut TestAppContext) {
+        let selected = Some(settings::DotnetDebugAdapter::Netcoredbg);
+        assert_eq!(
+            adapter_of_a_debug_scenario(cx, selected).await,
+            "netcoredbg"
+        );
+    }
+
     #[gpui::test]
     async fn debug_builds_the_scenario_with_a_build_template_and_a_launch_config(
         cx: &mut TestAppContext,
@@ -1408,7 +1441,7 @@ mod tests {
         let scenarios = harness.scenarios.borrow();
         assert_eq!(scenarios.len(), 1);
         let scenario = &scenarios[0];
-        assert_eq!(scenario.adapter.as_ref(), "netcoredbg");
+        assert_eq!(scenario.adapter.as_ref(), "sharpdbg");
         assert_eq!(
             scenario.label.as_ref(),
             "Debug VendorCoreApi › VendorCoreApi"

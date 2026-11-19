@@ -5,7 +5,7 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, anyhow};
-use dap::DapRegistry;
+use dap::{DapRegistry, debugger_settings::DebuggerSettings};
 use dotnet::{
     SourcePosition, SourceSymbol, SourceSymbolKind, TestTarget, nearest_project, process_ids,
     test_arguments, test_target_at,
@@ -14,6 +14,7 @@ use editor::ClientCommandRequest;
 use gpui::{App, AsyncWindowContext, Entity, SharedString, Window};
 use language::{Buffer, SymbolKind};
 use project::{DocumentSymbol, TaskSourceKind, WorktreeId};
+use settings::{DotnetDebugAdapter, Settings as _};
 use task::{DebugScenario, SaveStrategy, ShellKind, TaskContext, TaskTemplate};
 use terminal::{TaskStatus, Terminal};
 use terminal_view::terminal_panel::TerminalPanel;
@@ -21,7 +22,24 @@ use util::get_system_shell;
 use workspace::{Toast, Workspace, notifications::NotificationId};
 
 const TEST_COMMAND: &str = "dotnet.test.run";
-pub(crate) const DEBUG_ADAPTER: &str = "netcoredbg";
+
+/// The debug adapter that the test lens, the launch profiles and the Tests panel start. The one
+/// place the setting is read.
+pub(crate) fn debug_adapter(cx: &App) -> &'static str {
+    match DebuggerSettings::get_global(cx).dotnet_adapter {
+        DotnetDebugAdapter::Sharpdbg => "sharpdbg",
+        DotnetDebugAdapter::Netcoredbg => "netcoredbg",
+    }
+}
+/// `debug_adapter`, if the debug adapter registry has it.
+fn installed_debug_adapter(cx: &mut App) -> Result<&'static str> {
+    let adapter = debug_adapter(cx);
+    if DapRegistry::global(cx).adapter(adapter).is_none() {
+        return Err(anyhow!("The {adapter} debug adapter is not installed"));
+    }
+    Ok(adapter)
+}
+
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
 const SESSION_ENDED_GRACE: Duration = Duration::from_secs(1);
 const RECENT_LINES: usize = 100;
@@ -110,13 +128,7 @@ async fn run_or_debug(
         return Ok(());
     }
 
-    let adapter_installed =
-        cx.update(|_, cx| DapRegistry::global(cx).adapter(DEBUG_ADAPTER).is_some())?;
-    if !adapter_installed {
-        return Err(anyhow!(
-            "The {DEBUG_ADAPTER} debug adapter is not installed"
-        ));
-    }
+    let adapter = cx.update(|_, cx| installed_debug_adapter(cx))??;
     Workspace::save_for_task(&workspace.downgrade(), SaveStrategy::All, cx).await;
     let terminal_panel = workspace
         .read_with(cx, |workspace, cx| workspace.panel::<TerminalPanel>(cx))
@@ -127,6 +139,7 @@ async fn run_or_debug(
         })?
         .await?;
     attach_to_test_hosts(
+        adapter,
         &terminal,
         workspace,
         &target.short_name(),
@@ -225,6 +238,7 @@ fn test_task_template(
 /// the terminal's text until the task ends and starts one attach session per id. If every session
 /// it started has ended while the task still runs, the host is left waiting: that is reported.
 async fn attach_to_test_hosts(
+    adapter: &'static str,
     terminal: &gpui::WeakEntity<Terminal>,
     workspace: &Entity<Workspace>,
     label: &str,
@@ -250,7 +264,7 @@ async fn attach_to_test_hosts(
                 continue;
             }
             attached.push(process_id);
-            let scenario = attach_scenario(label, process_id);
+            let scenario = attach_scenario(adapter, label, process_id);
             let buffer = buffer.clone();
             workspace.update_in(cx, |workspace, window, cx| {
                 workspace.start_debug_session(
@@ -288,10 +302,14 @@ async fn attach_to_test_hosts(
     Ok(())
 }
 
-/// Attaches `DEBUG_ADAPTER` to a running test host.
-pub(crate) fn attach_scenario(label: &str, process_id: u32) -> DebugScenario {
+/// Attaches `adapter` to a running test host.
+pub(crate) fn attach_scenario(
+    adapter: &'static str,
+    label: &str,
+    process_id: u32,
+) -> DebugScenario {
     DebugScenario {
-        adapter: SharedString::new_static(DEBUG_ADAPTER),
+        adapter: SharedString::new_static(adapter),
         label: format!("{label} (pid {process_id})").into(),
         build: None,
         config: serde_json::json!({ "request": "attach", "processId": process_id }),
@@ -379,7 +397,8 @@ mod tests {
 
     use super::*;
     use crate::test_support::{
-        RecordingDebuggerProvider, RecordingTerminalProvider, argv_through_shell,
+        AdapterStandIn, RecordingDebuggerProvider, RecordingTerminalProvider, argv_through_shell,
+        select_dotnet_adapter,
     };
 
     // Real: Roslyn LS 5.14 answers for VendorSmart.Core.Api.UnitTest/Utils/PhoneNumberUtilsTest.cs
@@ -900,6 +919,49 @@ mod tests {
         assert!(toast_shown(&harness, cx));
     }
 
+    fn install_both_adapters(cx: &mut VisualTestContext) {
+        cx.update(|_, cx| {
+            DapRegistry::global(cx).add_adapter(Arc::new(AdapterStandIn("sharpdbg")));
+            DapRegistry::global(cx).add_adapter(Arc::new(AdapterStandIn("netcoredbg")));
+        });
+    }
+
+    #[gpui::test]
+    async fn debug_uses_sharpdbg_by_default(cx: &mut TestAppContext) {
+        let (_harness, cx) = setup(cx, "Tests/Utils/PhoneNumberUtilsTest.cs", PHONE_SYMBOLS).await;
+        install_both_adapters(cx);
+
+        let adapter = cx.update(|_, cx| installed_debug_adapter(cx));
+
+        assert_eq!(adapter.expect("an adapter is installed"), "sharpdbg");
+    }
+
+    #[gpui::test]
+    async fn debug_uses_netcoredbg_when_the_setting_selects_it(cx: &mut TestAppContext) {
+        let (_harness, cx) = setup(cx, "Tests/Utils/PhoneNumberUtilsTest.cs", PHONE_SYMBOLS).await;
+        install_both_adapters(cx);
+        cx.update(|_, cx| select_dotnet_adapter(DotnetDebugAdapter::Netcoredbg, cx));
+
+        let adapter = cx.update(|_, cx| installed_debug_adapter(cx));
+
+        assert_eq!(adapter.expect("an adapter is installed"), "netcoredbg");
+    }
+
+    #[gpui::test]
+    async fn the_selected_adapter_must_be_installed(cx: &mut TestAppContext) {
+        let (_harness, cx) = setup(cx, "Tests/Utils/PhoneNumberUtilsTest.cs", PHONE_SYMBOLS).await;
+        cx.update(|_, cx| {
+            DapRegistry::global(cx).add_adapter(Arc::new(AdapterStandIn("netcoredbg")))
+        });
+
+        let error = cx.update(|_, cx| installed_debug_adapter(cx));
+
+        let message = error
+            .expect_err("sharpdbg is selected and missing")
+            .to_string();
+        assert!(message.contains("sharpdbg"), "{message}");
+    }
+
     #[gpui::test]
     async fn attach_to_test_hosts_starts_one_session_per_process_id(cx: &mut TestAppContext) {
         let (harness, cx) = setup(cx, "Tests/Utils/PhoneNumberUtilsTest.cs", PHONE_SYMBOLS).await;
@@ -937,6 +999,7 @@ mod tests {
         let attaching = cx.update(|window, cx| {
             window.spawn(cx, async move |cx| {
                 attach_to_test_hosts(
+                    "sharpdbg",
                     &weak_terminal,
                     &workspace,
                     "PhoneNumberUtilsTest.Test",
@@ -956,7 +1019,7 @@ mod tests {
         assert!(
             scenarios
                 .iter()
-                .all(|scenario| scenario.adapter == DEBUG_ADAPTER)
+                .all(|scenario| scenario.adapter == "sharpdbg")
         );
         assert_eq!(
             scenarios[0].config,
@@ -1110,8 +1173,16 @@ mod tests {
 
         let attaching = cx.update(|window, cx| {
             window.spawn(cx, async move |cx| {
-                attach_to_test_hosts(&weak_terminal, &workspace, "T.M", &buffer, worktree_id, cx)
-                    .await
+                attach_to_test_hosts(
+                    "sharpdbg",
+                    &weak_terminal,
+                    &workspace,
+                    "T.M",
+                    &buffer,
+                    worktree_id,
+                    cx,
+                )
+                .await
             })
         });
         let result = attaching.await;
