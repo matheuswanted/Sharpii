@@ -678,6 +678,22 @@ pub struct DebuggerSettingsContent {
     ///
     /// Default: 300
     pub default_height: Option<PixelSetting>,
+    // dotnet-fork:
+    /// The debug adapter that Debug on a test, a launch profile or the Tests panel starts for .NET.
+    ///
+    /// Default: sharpdbg
+    pub dotnet_adapter: Option<DotnetDebugAdapter>,
+}
+
+// dotnet-fork:
+#[derive(
+    Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema, MergeFrom,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum DotnetDebugAdapter {
+    #[default]
+    Sharpdbg,
+    Netcoredbg,
 }
 
 /// The granularity of one 'step' in the stepping requests `next`, `stepIn`, `stepOut`, and `stepBack`.

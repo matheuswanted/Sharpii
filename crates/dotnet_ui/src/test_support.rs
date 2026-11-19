@@ -1,12 +1,55 @@
 use std::{cell::RefCell, process::ExitStatus, rc::Rc};
 
-use anyhow::Result;
-use gpui::{App, Context, Entity, Task, VisualTestContext, Window};
+use std::{path::PathBuf, sync::Arc};
+
+use anyhow::{Result, bail};
+use collections::HashMap;
+use gpui::{App, BorrowAppContext as _, Context, Entity, Task, VisualTestContext, Window};
 use language::Buffer;
 use project::WorktreeId;
 use task::{DebugScenario, SharedTaskContext, Shell, SpawnInTerminal};
 use terminal_view::terminal_panel::prepare_task_for_spawn;
 use workspace::{DebuggerProvider, TerminalProvider, Workspace, notifications::NotificationId};
+
+/// A debug adapter registered under `name`, so the launchers find one in the registry. The recording
+/// debugger provider never starts a session, so none of its methods runs.
+pub(crate) struct AdapterStandIn(pub &'static str);
+
+#[async_trait::async_trait(?Send)]
+impl dap::adapters::DebugAdapter for AdapterStandIn {
+    fn name(&self) -> dap::adapters::DebugAdapterName {
+        dap::adapters::DebugAdapterName(self.0.into())
+    }
+
+    async fn config_from_zed_format(&self, _: task::ZedDebugConfig) -> Result<DebugScenario> {
+        bail!("not used")
+    }
+
+    async fn get_binary(
+        &self,
+        _: &Arc<dyn dap::adapters::DapDelegate>,
+        _: &dap::adapters::DebugTaskDefinition,
+        _: Option<PathBuf>,
+        _: Option<Vec<String>>,
+        _: Option<HashMap<String, String>>,
+        _: &mut gpui::AsyncApp,
+    ) -> Result<dap::adapters::DebugAdapterBinary> {
+        bail!("not used")
+    }
+
+    fn dap_schema(&self) -> serde_json::Value {
+        serde_json::Value::Null
+    }
+}
+
+/// Makes the setting `debugger.dotnet_adapter` select `adapter`.
+pub(crate) fn select_dotnet_adapter(adapter: settings::DotnetDebugAdapter, cx: &mut App) {
+    cx.update_global::<settings::SettingsStore, _>(|store, cx| {
+        store.update_user_settings(cx, |content| {
+            content.debugger.get_or_insert_default().dotnet_adapter = Some(adapter);
+        });
+    });
+}
 
 pub(crate) struct RecordingTerminalProvider(pub Rc<RefCell<Vec<SpawnInTerminal>>>);
 

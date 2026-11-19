@@ -3049,6 +3049,8 @@
     "log_dap_communications": true,
     "format_dap_log_messages": true,
     "button": true,
+    // dotnet-fork: "sharpdbg" or "netcoredbg"
+    "dotnet_adapter": "sharpdbg",
   },
   // Configures any number of settings profiles that are temporarily applied
   // when selected from `settings profile selector: toggle`.

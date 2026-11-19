@@ -39,6 +39,11 @@ pub struct DebuggerSettings {
     ///
     /// Default: 300
     pub default_height: gpui::Pixels,
+    // dotnet-fork:
+    /// The debug adapter for .NET launchers.
+    ///
+    /// Default: sharpdbg
+    pub dotnet_adapter: settings::DotnetDebugAdapter,
 }
 
 impl Settings for DebuggerSettings {
@@ -56,6 +61,8 @@ impl Settings for DebuggerSettings {
             dock: content.dock.unwrap(),
             default_width: content.default_width.unwrap().into_gpui(),
             default_height: content.default_height.unwrap().into_gpui(),
+            // dotnet-fork:
+            dotnet_adapter: content.dotnet_adapter.unwrap(),
         }
     }
 }

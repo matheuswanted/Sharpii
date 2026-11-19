@@ -21,42 +21,11 @@ use super::*;
 use crate::{
     solution_view::{SolutionChoice, SolutionView},
     test_runner::{ProcessLauncher, RunningProcess},
-    test_support::RecordingDebuggerProvider,
+    test_support::{AdapterStandIn, RecordingDebuggerProvider, select_dotnet_adapter},
 };
 
 // Real: zed-dotnet-target/VendorSmart.Core.Api.UnitTest/Utils/PhoneNumberUtilsTest.cs
 const PHONE_SOURCE: &str = include_str!("../../dotnet/fixtures/source.PhoneNumberUtilsTest.cs");
-
-/// A debug adapter registered under the name the panel asks for, so `start_run` finds one. The
-/// recording debugger provider never starts a session, so none of its methods runs.
-struct NetcoredbgStandIn;
-
-#[async_trait::async_trait(?Send)]
-impl dap::adapters::DebugAdapter for NetcoredbgStandIn {
-    fn name(&self) -> dap::adapters::DebugAdapterName {
-        dap::adapters::DebugAdapterName(DEBUG_ADAPTER.into())
-    }
-
-    async fn config_from_zed_format(&self, _: task::ZedDebugConfig) -> Result<DebugScenario> {
-        bail!("not used")
-    }
-
-    async fn get_binary(
-        &self,
-        _: &Arc<dyn dap::adapters::DapDelegate>,
-        _: &dap::adapters::DebugTaskDefinition,
-        _: Option<PathBuf>,
-        _: Option<Vec<String>>,
-        _: Option<HashMap<String, String>>,
-        _: &mut gpui::AsyncApp,
-    ) -> Result<dap::adapters::DebugAdapterBinary> {
-        bail!("not used")
-    }
-
-    fn dap_schema(&self) -> serde_json::Value {
-        serde_json::Value::Null
-    }
-}
 
 // Real: `dotnet test VendorSmart.Core.Api.UnitTest --list-tests --no-build` and the console
 // output of `... --filter FullyQualifiedName~...PhoneNumberUtilsTest.` with its TRX, in
@@ -933,7 +902,7 @@ async fn debug_sets_the_host_debug_variable_and_attaches_once_per_process_id(
     cx: &mut TestAppContext,
 ) {
     cx.update(|cx| {
-        dap::DapRegistry::global(cx).add_adapter(Arc::new(NetcoredbgStandIn));
+        dap::DapRegistry::global(cx).add_adapter(Arc::new(AdapterStandIn("sharpdbg")));
     });
     let run = Script {
         lines: vec![
@@ -965,17 +934,60 @@ async fn debug_sets_the_host_debug_variable_and_attaches_once_per_process_id(
     );
     let scenarios = harness.scenarios.borrow();
     assert_eq!(scenarios.len(), 1);
-    assert_eq!(scenarios[0].adapter.as_ref(), "netcoredbg");
+    assert_eq!(scenarios[0].adapter.as_ref(), "sharpdbg");
     assert_eq!(
         scenarios[0].config,
         serde_json::json!({ "request": "attach", "processId": 77965 })
     );
 }
 
+/// The adapter of the session that a Debug run starts, with both adapters installed so that only
+/// the setting can decide.
+async fn adapter_of_a_debug_run(
+    cx: &mut TestAppContext,
+    selected: Option<settings::DotnetDebugAdapter>,
+) -> String {
+    let run = Script {
+        lines: vec!["Process Id: 4242, Name: dotnet".to_string()],
+        ..Script::default()
+    };
+    let (harness, cx) = setup_open(
+        cx,
+        vec![
+            Script::printing(UNIT_LIST),
+            run,
+            Script::printing(UNIT_LIST),
+        ],
+    )
+    .await;
+    cx.update(|_, cx| {
+        dap::DapRegistry::global(cx).add_adapter(Arc::new(AdapterStandIn("sharpdbg")));
+        dap::DapRegistry::global(cx).add_adapter(Arc::new(AdapterStandIn("netcoredbg")));
+        if let Some(adapter) = selected {
+            select_dotnet_adapter(adapter, cx);
+        }
+    });
+    harness.run_selection(&phone_class(), true, cx);
+    let scenarios = harness.scenarios.borrow();
+    assert_eq!(scenarios.len(), 1);
+    scenarios[0].adapter.to_string()
+}
+
+#[gpui::test]
+async fn debug_uses_sharpdbg_by_default(cx: &mut TestAppContext) {
+    assert_eq!(adapter_of_a_debug_run(cx, None).await, "sharpdbg");
+}
+
+#[gpui::test]
+async fn debug_uses_netcoredbg_when_the_setting_selects_it(cx: &mut TestAppContext) {
+    let selected = Some(settings::DotnetDebugAdapter::Netcoredbg);
+    assert_eq!(adapter_of_a_debug_run(cx, selected).await, "netcoredbg");
+}
+
 #[gpui::test]
 async fn debug_starts_the_attach_session_with_the_solutions_worktree(cx: &mut TestAppContext) {
     cx.update(|cx| {
-        dap::DapRegistry::global(cx).add_adapter(Arc::new(NetcoredbgStandIn));
+        dap::DapRegistry::global(cx).add_adapter(Arc::new(AdapterStandIn("sharpdbg")));
     });
     let run = Script {
         lines: vec!["Process Id: 4242, Name: dotnet".to_string()],
@@ -1008,7 +1020,7 @@ async fn debug_starts_the_attach_session_with_the_solutions_worktree(cx: &mut Te
     harness.run_selection(&phone_class(), true, cx);
     assert_eq!(
         *harness.scenarios.borrow(),
-        [attach_scenario(TEST_PROJECT_PATH, 4242)]
+        [attach_scenario("sharpdbg", TEST_PROJECT_PATH, 4242)]
     );
     assert_eq!(*harness.worktree_ids.borrow(), [solution_worktree]);
 }
@@ -1024,7 +1036,7 @@ async fn debug_without_the_adapter_shows_a_toast_and_launches_nothing(cx: &mut T
     assert!(!harness.is_running(cx));
     assert_eq!(harness.launch_count(), 1, "only the listing ran");
     let error = harness.last_error(cx).expect("an error toast");
-    assert!(error.contains("netcoredbg"), "{error}");
+    assert!(error.contains("sharpdbg"), "{error}");
 }
 
 #[gpui::test]
