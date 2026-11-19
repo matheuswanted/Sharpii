@@ -756,4 +756,112 @@ mod tests {
             assert_eq!(matched, owned, "class {class}");
         }
     }
+
+    // Real: Roslyn LS 5.14 `textDocument/codeLens` (tests code lens on) and `textDocument/documentSymbol`
+    // for all 89 test files of VendorSmart.Core.Api.UnitTest that have a lens, reduced to
+    // {path, lenses: [{title, line, character}], symbols: namespace/type/method nodes only}.
+    // Source: zed-dotnet-plan/reports/W1-scrutiny/out/dump.json (dump_lenses.py on the target).
+    const UNIT_CORPUS: &str =
+        include_str!("../fixtures/real-corpus.UnitTest.lenses-and-symbols.json");
+
+    // The 89 real unit test files against `dotnet test --list-tests` of the same
+    // project. Every Run Test lens must resolve to exactly one listed test name, every listed
+    // qualified test must have a lens, and Run/Debug and Run All/Debug All must agree.
+    #[test]
+    fn real_unit_corpus_lenses_resolve_to_exactly_the_listed_tests() {
+        let corpus: serde_json_lenient::Value =
+            serde_json_lenient::from_str(UNIT_CORPUS).expect("fixture is JSON");
+        let files = corpus.as_array().expect("array of files");
+        assert_eq!(files.len(), 89);
+
+        let mut method_names: HashSet<String> = HashSet::new();
+        let mut run_lenses = 0;
+        let mut class_lenses = 0;
+        for file in files {
+            let path = file["path"].as_str().expect("path");
+            let symbols = symbols_from_lsp_json(&file["symbols"].to_string());
+            for lens in file["lenses"].as_array().expect("lenses") {
+                let title = lens["title"].as_str().expect("title");
+                let position = SourcePosition {
+                    line: lens["line"].as_u64().expect("line") as u32,
+                    character: lens["character"].as_u64().expect("character") as u32,
+                };
+                let target = test_target_at(&symbols, position)
+                    .unwrap_or_else(|| panic!("{path}: no target for {title} at {position:?}"));
+                match title {
+                    "Run Test" | "Debug Test" => {
+                        assert!(
+                            matches!(target, TestTarget::Method { .. }),
+                            "{path}: {title} is {target:?}"
+                        );
+                        if title == "Run Test" {
+                            run_lenses += 1;
+                            method_names.insert(target.fully_qualified_name().to_string());
+                        }
+                    }
+                    "Run All Tests" | "Debug All Tests" => {
+                        assert!(
+                            matches!(target, TestTarget::Class { .. }),
+                            "{path}: {title} is {target:?}"
+                        );
+                        if title == "Run All Tests" {
+                            class_lenses += 1;
+                        }
+                    }
+                    other => panic!("{path}: unexpected lens {other}"),
+                }
+            }
+        }
+        assert_eq!(run_lenses, 837);
+        assert_eq!(class_lenses, 89);
+        assert_eq!(method_names.len(), 837, "no two lenses name the same test");
+
+        let listed: HashSet<String> = parse_list_tests(UNIT_TEST_LIST)
+            .expect("fixture lists tests")
+            .iter()
+            .filter(|test| test.qualified && !test.class.is_empty())
+            .map(|test| {
+                let mut name = test.namespace.join(".");
+                if !name.is_empty() {
+                    name.push('.');
+                }
+                format!("{name}{}.{}", test.class, test.method)
+            })
+            .collect();
+        let mut only_lens: Vec<&String> = method_names.difference(&listed).collect();
+        let mut only_list: Vec<&String> = listed.difference(&method_names).collect();
+        only_lens.sort();
+        only_list.sort();
+        assert_eq!(
+            (only_lens, only_list),
+            (Vec::<&String>::new(), Vec::<&String>::new())
+        );
+    }
+
+    // Every real class filter and method filter is one argv entry with no
+    // character that `dotnet test --filter` treats as an operator, apart from the ones the filter
+    // itself adds (`=`, `~`, `|`), so no escaping is silently dropped for the real names.
+    #[test]
+    fn real_unit_corpus_filters_hold_only_the_operators_the_filter_adds() {
+        let corpus: serde_json_lenient::Value =
+            serde_json_lenient::from_str(UNIT_CORPUS).expect("fixture is JSON");
+        for file in corpus.as_array().expect("array") {
+            let symbols = symbols_from_lsp_json(&file["symbols"].to_string());
+            for lens in file["lenses"].as_array().expect("lenses") {
+                let position = SourcePosition {
+                    line: lens["line"].as_u64().expect("line") as u32,
+                    character: lens["character"].as_u64().expect("character") as u32,
+                };
+                let target = test_target_at(&symbols, position).expect("a target");
+                let name = target.fully_qualified_name();
+                assert!(
+                    name.chars()
+                        .all(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '+' | '`')),
+                    "{name}"
+                );
+                let filter = target.filter();
+                assert!(filter.contains(name), "{filter} keeps {name} unescaped");
+            }
+        }
+    }
 }
