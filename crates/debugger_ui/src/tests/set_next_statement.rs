@@ -17,7 +17,7 @@ use project::{FakeFs, Project};
 use serde_json::json;
 use std::sync::{Arc, Mutex};
 use util::{path, rel_path::rel_path};
-use workspace::MultiWorkspace;
+use workspace::{MultiWorkspace, notifications::simple_message_notification::MessageNotification};
 
 // Synthetic: the shape of research/debugger/apps/GotoApp/Program.cs `Guarded`.
 const SOURCE: &str = "class Program
@@ -237,6 +237,28 @@ async fn open_stopped_window(
     )
 }
 
+/// The text of the one notification the action left in the workspace.
+fn toast_text(harness: &Harness, cx: &VisualTestContext) -> Option<String> {
+    let workspace = harness
+        .workspace
+        .read_with(cx, |multi, _| multi.workspace().clone())
+        .unwrap();
+    workspace.read_with(cx, |workspace, cx| {
+        assert!(workspace.has_notification(&error_notification_id()));
+        let views = workspace.notification_views();
+        assert_eq!(views.len(), 1);
+        let notification = views
+            .into_iter()
+            .next()?
+            .downcast::<MessageNotification>()
+            .ok()?;
+        notification
+            .read(cx)
+            .copied_text()
+            .map(|text| text.to_string())
+    })
+}
+
 fn target(id: u64, line: u64) -> GotoTarget {
     GotoTarget {
         id,
@@ -321,7 +343,8 @@ async fn adapter_error_is_shown_as_a_toast(executor: BackgroundExecutor, cx: &mu
     let error = ErrorResponse {
         error: Some(dap::Message {
             id: 0,
-            format: "Cannot move the next statement there: into a catch block".into(),
+            // The adapter's sentence, copied from design/proof/W6a/dap.goto-test.stdout.txt.
+            format: "Failed to set the next statement: Cannot move the next statement there: into a catch block".into(),
             variables: None,
             send_telemetry: None,
             show_user: None,
@@ -334,13 +357,12 @@ async fn adapter_error_is_shown_as_a_toast(executor: BackgroundExecutor, cx: &mu
     cx.dispatch_action(SetNextStatement);
     cx.run_until_parked();
 
-    let workspace = harness
-        .workspace
-        .read_with(&cx, |multi, _| multi.workspace().clone())
-        .unwrap();
-    assert!(workspace.read_with(&cx, |workspace, _| {
-        workspace.has_notification(&error_notification_id())
-    }));
+    assert_eq!(
+        toast_text(&harness, &cx).as_deref(),
+        Some(
+            "Failed to set the next statement: Cannot move the next statement there: into a catch block"
+        )
+    );
 }
 
 #[gpui::test]
@@ -352,13 +374,53 @@ async fn no_target_on_the_line_is_a_toast_and_sends_no_goto(
     cx.dispatch_action(SetNextStatement);
     cx.run_until_parked();
     assert!(harness.calls.lock().unwrap().gotos.is_empty());
-    let workspace = harness
-        .workspace
-        .read_with(&cx, |multi, _| multi.workspace().clone())
-        .unwrap();
-    assert!(workspace.read_with(&cx, |workspace, _| {
-        workspace.has_notification(&error_notification_id())
-    }));
+    assert_eq!(
+        toast_text(&harness, &cx).as_deref(),
+        Some("There is no statement to move to on line 7")
+    );
+}
+
+fn error_response(message: &str) -> ErrorResponse {
+    ErrorResponse {
+        error: Some(dap::Message {
+            id: 0,
+            format: message.into(),
+            variables: None,
+            send_telemetry: None,
+            show_user: None,
+            url: None,
+            url_label: None,
+        }),
+    }
+}
+
+#[gpui::test]
+async fn a_goto_targets_error_shows_the_adapters_reason_not_the_no_statement_text(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    // The adapter's sentences, copied from design/proof/W6a/logs (goto_test.py `other` and `throw`),
+    // with the client's "Request failed: " prefix as the DAP client adds it.
+    for reason in [
+        "Failed to get goto targets: The target is in a different method than the one the thread is executing",
+        "Failed to get goto targets: Cannot move the next statement: not allowed while an exception is being handled",
+    ] {
+        let (harness, mut cx) =
+            stopped_session(executor.clone(), cx, true, vec![target(7, 7)], Ok(()), 7).await;
+        harness.client.on_request::<GotoTargets, _>({
+            let calls = harness.calls.clone();
+            move |_, arguments| {
+                calls.lock().unwrap().targets_lines.push(arguments.line);
+                Err(error_response(reason))
+            }
+        });
+        cx.dispatch_action(SetNextStatement);
+        cx.run_until_parked();
+
+        assert_eq!(harness.calls.lock().unwrap().targets_lines, [7]);
+        assert!(harness.calls.lock().unwrap().gotos.is_empty());
+        assert_eq!(toast_text(&harness, &cx).as_deref(), Some(reason));
+    }
 }
 
 #[gpui::test]
@@ -532,4 +594,475 @@ fn adapter_message_drops_the_clients_prefix() {
         crate::set_next_statement::adapter_message(error).to_string(),
         "Failed to set the next statement: Cannot move the next statement there: into a catch block"
     );
+}
+
+// Added by the Test stage (W6a round 1).
+#[gpui::test]
+async fn choosing_move_without_remembering_asks_again_the_next_time(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    let (harness, mut cx) = stopped_session(
+        executor,
+        cx,
+        true,
+        vec![target(9, AFTER_TRY_LINE)],
+        Ok(()),
+        AFTER_TRY_LINE as u32,
+    )
+    .await;
+    cx.dispatch_action(SetNextStatement);
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Set Next Statement");
+    cx.run_until_parked();
+    assert_eq!(harness.calls.lock().unwrap().gotos, [(1, 9)]);
+
+    cx.dispatch_action(SetNextStatement);
+    cx.run_until_parked();
+    assert!(
+        cx.has_pending_prompt(),
+        "the first button does not remember"
+    );
+    assert_eq!(harness.calls.lock().unwrap().gotos.len(), 1);
+}
+
+#[gpui::test]
+async fn moving_back_before_the_try_block_asks_too(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    // Line 5 of SOURCE is `int g = 0;`, above the `try`; the thread is on line 8, inside it.
+    let (harness, mut cx) =
+        stopped_session(executor, cx, true, vec![target(3, 5)], Ok(()), 5).await;
+    cx.dispatch_action(SetNextStatement);
+    cx.run_until_parked();
+
+    assert!(cx.has_pending_prompt());
+    assert!(harness.calls.lock().unwrap().gotos.is_empty());
+}
+
+#[gpui::test]
+async fn the_first_target_of_several_is_the_one_used(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    let (harness, mut cx) = stopped_session(
+        executor,
+        cx,
+        true,
+        vec![target(5, 7), target(6, 7)],
+        Ok(()),
+        7,
+    )
+    .await;
+    cx.dispatch_action(SetNextStatement);
+    cx.run_until_parked();
+
+    assert_eq!(harness.calls.lock().unwrap().gotos, [(1, 5)]);
+}
+
+// The adapter's positions come from the compiled program and the buffer may have been edited
+// since; an unclipped position panics in a debug build (`debug_panic!` in rope).
+#[gpui::test]
+async fn a_target_column_past_the_end_of_the_line_is_not_a_panic(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    let mut stale_target = target(9, AFTER_TRY_LINE);
+    stale_target.column = Some(200);
+    let (harness, mut cx) = stopped_session(
+        executor,
+        cx,
+        true,
+        vec![stale_target],
+        Ok(()),
+        AFTER_TRY_LINE as u32,
+    )
+    .await;
+    cx.dispatch_action(SetNextStatement);
+    cx.run_until_parked();
+
+    assert!(cx.has_pending_prompt() || !harness.calls.lock().unwrap().gotos.is_empty());
+}
+
+fn frame_at(line: u64, column: u64, path: Option<&str>) -> StackFrame {
+    let mut stale = frame(line);
+    stale.column = column;
+    if let (Some(source), Some(path)) = (stale.source.as_mut(), path) {
+        source.path = Some(path.into());
+    }
+    stale
+}
+
+#[gpui::test]
+async fn a_stale_frame_line_past_the_end_of_the_buffer_is_not_a_panic(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    let (harness, mut cx) = stopped_session(
+        executor,
+        cx,
+        true,
+        vec![target(9, AFTER_TRY_LINE)],
+        Ok(()),
+        15,
+    )
+    .await;
+    harness.client.on_request::<StackTrace, _>(|_, _| {
+        Ok(dap::StackTraceResponse {
+            stack_frames: vec![frame_at(500, 300, None)],
+            total_frames: None,
+        })
+    });
+    cx.dispatch_action(SetNextStatement);
+    cx.run_until_parked();
+
+    assert!(!cx.has_pending_prompt());
+    assert_eq!(harness.calls.lock().unwrap().gotos, [(1, 9)]);
+}
+
+#[gpui::test]
+async fn a_stale_frame_column_past_the_end_of_its_line_is_not_a_panic(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    // Line 8 of SOURCE is `g = 2;`; the frame still says column 13 of a line that is now shorter.
+    let (harness, mut cx) = stopped_session(
+        executor,
+        cx,
+        true,
+        vec![target(9, AFTER_TRY_LINE)],
+        Ok(()),
+        AFTER_TRY_LINE as u32,
+    )
+    .await;
+    harness.client.on_request::<StackTrace, _>(|_, _| {
+        Ok(dap::StackTraceResponse {
+            stack_frames: vec![frame_at(12, 80, None)],
+            total_frames: None,
+        })
+    });
+    cx.dispatch_action(SetNextStatement);
+    cx.run_until_parked();
+
+    assert!(cx.has_pending_prompt() || !harness.calls.lock().unwrap().gotos.is_empty());
+}
+
+#[gpui::test]
+async fn a_thread_stopped_in_another_file_gets_a_toast_and_no_goto(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    let (harness, mut cx) = stopped_session(
+        executor,
+        cx,
+        true,
+        vec![target(9, AFTER_TRY_LINE)],
+        Ok(()),
+        15,
+    )
+    .await;
+    harness.client.on_request::<StackTrace, _>(|_, _| {
+        Ok(dap::StackTraceResponse {
+            stack_frames: vec![frame_at(8, 13, Some(path!("/other/project/Program.cs")))],
+            total_frames: None,
+        })
+    });
+    cx.dispatch_action(SetNextStatement);
+    cx.run_until_parked();
+
+    assert!(harness.calls.lock().unwrap().gotos.is_empty());
+    assert_eq!(
+        toast_text(&harness, &cx).as_deref(),
+        Some("The thread is not stopped in this file")
+    );
+}
+
+#[gpui::test]
+async fn a_frame_without_a_source_gets_a_toast_and_no_goto(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    let (harness, mut cx) = stopped_session(
+        executor,
+        cx,
+        true,
+        vec![target(9, AFTER_TRY_LINE)],
+        Ok(()),
+        15,
+    )
+    .await;
+    harness.client.on_request::<StackTrace, _>(|_, _| {
+        let mut native = frame(8);
+        native.source = None;
+        Ok(dap::StackTraceResponse {
+            stack_frames: vec![native],
+            total_frames: None,
+        })
+    });
+    cx.dispatch_action(SetNextStatement);
+    cx.run_until_parked();
+
+    assert!(harness.calls.lock().unwrap().gotos.is_empty());
+    assert_eq!(
+        toast_text(&harness, &cx).as_deref(),
+        Some("The thread is not stopped in this file")
+    );
+}
+
+#[gpui::test]
+async fn a_path_that_reaches_the_same_file_through_a_symlink_is_the_same_file(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    let (harness, mut cx) = stopped_session(
+        executor,
+        cx,
+        true,
+        vec![target(9, AFTER_TRY_LINE)],
+        Ok(()),
+        15,
+    )
+    .await;
+    let fs = harness
+        .workspace
+        .read_with(&cx, |multi, cx| {
+            multi.workspace().read(cx).project().read(cx).fs().clone()
+        })
+        .unwrap();
+    fs.as_fake()
+        .insert_symlink(path!("/linked"), path!("/project").into())
+        .await;
+    harness.client.on_request::<StackTrace, _>(|_, _| {
+        Ok(dap::StackTraceResponse {
+            stack_frames: vec![frame_at(8, 13, Some(path!("/linked/Program.cs")))],
+            total_frames: None,
+        })
+    });
+    cx.dispatch_action(SetNextStatement);
+    cx.run_until_parked();
+
+    assert!(cx.has_pending_prompt(), "the frame is inside the try block");
+}
+
+#[gpui::test]
+async fn a_failed_stack_trace_only_loses_the_warning(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    let (harness, mut cx) = stopped_session(
+        executor,
+        cx,
+        true,
+        vec![target(9, AFTER_TRY_LINE)],
+        Ok(()),
+        15,
+    )
+    .await;
+    harness.client.on_request::<StackTrace, _>(|_, _| {
+        Err(ErrorResponse {
+            error: Some(dap::Message {
+                id: 0,
+                format: "Thread is running".into(),
+                variables: None,
+                send_telemetry: None,
+                show_user: None,
+                url: None,
+                url_label: None,
+            }),
+        })
+    });
+    cx.dispatch_action(SetNextStatement);
+    cx.run_until_parked();
+
+    assert!(!cx.has_pending_prompt());
+    assert_eq!(harness.calls.lock().unwrap().gotos, [(1, 9)]);
+}
+
+#[gpui::test]
+async fn the_thread_that_stopped_is_used_whichever_thread_is_selected(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    let (harness, mut cx) =
+        stopped_session(executor, cx, true, vec![target(7, 7)], Ok(()), 7).await;
+    let stack_trace_threads = Arc::new(Mutex::new(Vec::new()));
+    harness.client.on_request::<StackTrace, _>({
+        let stack_trace_threads = stack_trace_threads.clone();
+        move |_, arguments| {
+            stack_trace_threads
+                .lock()
+                .unwrap()
+                .push(arguments.thread_id);
+            Ok(dap::StackTraceResponse {
+                stack_frames: vec![frame(CURRENT_LINE)],
+                total_frames: None,
+            })
+        }
+    });
+    let running_state = harness
+        .workspace
+        .read_with(&cx, |multi, cx| {
+            let workspace = multi.workspace().read(cx);
+            let panel = workspace
+                .panel::<crate::debugger_panel::DebugPanel>(cx)
+                .unwrap();
+            let session = panel.read(cx).active_session().unwrap();
+            session.read(cx).running_state().clone()
+        })
+        .unwrap();
+    running_state.update_in(&mut cx, |state, window, cx| {
+        state.select_thread(project::debugger::session::ThreadId(2), window, cx)
+    });
+    assert_eq!(
+        running_state.read_with(&cx, |state, _| state.selected_thread_id()),
+        Some(project::debugger::session::ThreadId(2))
+    );
+    stack_trace_threads.lock().unwrap().clear();
+
+    cx.dispatch_action(SetNextStatement);
+    cx.run_until_parked();
+
+    assert_eq!(harness.calls.lock().unwrap().gotos, [(1, 7)]);
+    assert_eq!(*stack_trace_threads.lock().unwrap(), [1]);
+}
+
+// Test stage additions. Synthetic C#; the fixture has wide characters before the `try` on one line.
+const WIDE_SOURCE: &str = "class P { static void M() {
+    var s = \"日本語日本語日本語\"; try { Work();
+        Other(); } finally { Done(); }
+} }
+";
+
+fn utf16_column_of(line: &str, needle: &str) -> u64 {
+    let byte_index = line.find(needle).expect("needle is in the line");
+    line[..byte_index].encode_utf16().count() as u64
+}
+
+#[gpui::test]
+async fn utf16_columns_are_converted_before_the_try_is_looked_up(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    // `Work();` is inside the try. The adapter counts UTF-16 units, so its column is 18 less than
+    // the byte column of the syntax tree; read as bytes it would fall before the `try`.
+    let wide_line = WIDE_SOURCE
+        .lines()
+        .nth(1)
+        .expect("the fixture has a second line");
+    let work_column = utf16_column_of(wide_line, "Work") + 1;
+    let other_column = utf16_column_of(WIDE_SOURCE.lines().nth(2).unwrap(), "Other") + 1;
+    let mut work = target(9, 2);
+    work.column = Some(work_column);
+
+    let (harness, mut cx) = stopped_session(executor, cx, true, vec![work], Ok(()), 2).await;
+    harness.editor.update_in(&mut cx, |editor, window, cx| {
+        let buffer = editor.buffer().read(cx).as_singleton().expect("one buffer");
+        buffer.update(cx, |buffer, cx| buffer.set_text(WIDE_SOURCE, cx));
+        editor.change_selections(Default::default(), window, cx, |selections| {
+            selections.select_ranges([language::Point::new(1, 0)..language::Point::new(1, 0)])
+        });
+    });
+    cx.run_until_parked();
+    harness.client.on_request::<StackTrace, _>(move |_, _| {
+        Ok(dap::StackTraceResponse {
+            stack_frames: vec![frame_at(3, other_column, None)],
+            total_frames: None,
+        })
+    });
+
+    cx.dispatch_action(SetNextStatement);
+    cx.run_until_parked();
+
+    assert!(
+        !cx.has_pending_prompt(),
+        "both ends are inside the try block"
+    );
+    assert_eq!(harness.calls.lock().unwrap().gotos, [(1, 9)]);
+}
+
+#[gpui::test]
+async fn a_target_column_past_the_end_of_the_line_is_clipped_to_the_line_end(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    let mut stale_target = target(9, AFTER_TRY_LINE);
+    stale_target.column = Some(200);
+    let (harness, mut cx) = stopped_session(
+        executor,
+        cx,
+        true,
+        vec![stale_target],
+        Ok(()),
+        AFTER_TRY_LINE as u32,
+    )
+    .await;
+    cx.dispatch_action(SetNextStatement);
+    cx.run_until_parked();
+
+    assert!(
+        cx.has_pending_prompt(),
+        "the clipped target is after the try block"
+    );
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert!(harness.calls.lock().unwrap().gotos.is_empty());
+}
+
+#[gpui::test]
+async fn a_target_line_past_the_end_of_the_buffer_is_clipped_to_the_buffer_end(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    let (harness, mut cx) = stopped_session(
+        executor,
+        cx,
+        true,
+        vec![target(9, 500)],
+        Ok(()),
+        AFTER_TRY_LINE as u32,
+    )
+    .await;
+    cx.dispatch_action(SetNextStatement);
+    cx.run_until_parked();
+
+    assert!(
+        cx.has_pending_prompt(),
+        "the clipped target is after the try block"
+    );
+    cx.simulate_prompt_answer("Set Next Statement");
+    cx.run_until_parked();
+    assert_eq!(harness.calls.lock().unwrap().gotos, [(1, 9)]);
+}
+
+#[gpui::test]
+async fn a_zero_line_and_column_from_the_adapter_is_not_a_panic(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    let mut zero = target(9, 0);
+    zero.column = Some(0);
+    let (harness, mut cx) = stopped_session(
+        executor,
+        cx,
+        true,
+        vec![zero],
+        Ok(()),
+        AFTER_TRY_LINE as u32,
+    )
+    .await;
+    harness.client.on_request::<StackTrace, _>(|_, _| {
+        Ok(dap::StackTraceResponse {
+            stack_frames: vec![frame_at(0, 0, None)],
+            total_frames: None,
+        })
+    });
+    cx.dispatch_action(SetNextStatement);
+    cx.run_until_parked();
+
+    assert!(
+        !cx.has_pending_prompt(),
+        "both ends clip to the start of the buffer"
+    );
+    assert_eq!(harness.calls.lock().unwrap().gotos, [(1, 9)]);
 }

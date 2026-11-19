@@ -693,6 +693,8 @@ pub struct Session {
     active_snapshot: SessionSnapshot,
     snapshots: VecDeque<SessionSnapshot>,
     selected_snapshot_index: Option<usize>,
+    // dotnet-fork:
+    last_stopped_thread: Option<ThreadId>,
     id: SessionId,
     label: Option<SharedString>,
     adapter: DebugAdapterName,
@@ -867,6 +869,8 @@ impl Session {
                 state: SessionState::Booting(None),
                 snapshots: VecDeque::with_capacity(DEBUG_HISTORY_LIMIT),
                 selected_snapshot_index: None,
+                // dotnet-fork:
+                last_stopped_thread: None,
                 active_snapshot: Default::default(),
                 id: session_id,
                 child_session_ids: HashSet::default(),
@@ -1388,6 +1392,13 @@ impl Session {
     }
 
     // dotnet-fork:
+    /// The thread of the latest `stopped` event that named one. Some adapters build goto targets
+    /// for that thread only, whichever thread the user has selected.
+    pub fn last_stopped_thread(&self) -> Option<ThreadId> {
+        self.last_stopped_thread
+    }
+
+    // dotnet-fork:
     /// Moves the next statement of a stopped thread to a target from `goto_targets`. The adapter
     /// answers first and then sends a `stopped` event with reason `goto`, which refreshes the views.
     pub fn goto(&mut self, thread_id: ThreadId, target_id: u64) -> Task<Result<()>> {
@@ -1535,6 +1546,8 @@ impl Session {
         // Event if we stopped all threads we still need to insert the thread_id
         // to our own data
         if let Some(thread_id) = event.thread_id {
+            // dotnet-fork:
+            self.last_stopped_thread = Some(ThreadId(thread_id));
             self.active_snapshot
                 .thread_states
                 .stop_thread(ThreadId(thread_id));

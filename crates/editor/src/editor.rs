@@ -4591,7 +4591,8 @@ impl Editor {
                             window.dispatch_action(Box::new(RunToCursor), cx);
                         },
                     )
-                    .separator()
+                    // dotnet-fork:
+                    .when(!set_next_statement, |this| this.separator())
                 })
                 // dotnet-fork:
                 .when(set_next_statement, |this| {
