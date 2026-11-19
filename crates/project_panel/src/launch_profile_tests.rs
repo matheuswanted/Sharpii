@@ -150,6 +150,12 @@ fn launcher_bounds(cx: &mut VisualTestContext) -> Option<Bounds<Pixels>> {
     cx.debug_bounds("launch-profile-control")
 }
 
+fn bounds_of(selector: &'static str, cx: &mut VisualTestContext) -> Bounds<Pixels> {
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{selector} is drawn on the root row"))
+}
+
 fn toggle_bounds(cx: &mut VisualTestContext) -> Option<Bounds<Pixels>> {
     cx.update(|window, cx| window.draw(cx).clear(cx));
     cx.debug_bounds("solution-toggle")
@@ -345,20 +351,17 @@ async fn a_new_panel_restores_the_selection_of_the_worktree(cx: &mut TestAppCont
 }
 
 #[gpui::test]
-async fn selecting_through_the_menu_changes_the_label_and_keeps_the_root_expanded(
+async fn the_chevron_opens_the_menu_and_choosing_an_entry_changes_the_selection_and_keeps_the_root_expanded(
     cx: &mut TestAppContext,
 ) {
     let (setup, window) = open_panel(cx, path!("/root"), solution_tree()).await;
     let cx = &mut VisualTestContext::from_window(window, cx);
     let rows_before = row_labels(&setup.panel, cx);
     assert!(root_is_expanded(&setup, cx));
-    let launcher = launcher_bounds(cx).expect("the launcher is drawn");
 
-    // The trigger is the left part of the control.
-    cx.simulate_click(
-        point(launcher.left() + px(8.), launcher.center().y),
-        Modifiers::none(),
-    );
+    // Run and Debug do not open the menu; only the chevron does.
+    let chevron = bounds_of("launch-profile-chevron", cx);
+    cx.simulate_click(chevron.center(), Modifiers::none());
     // The menu takes focus two frames after it opens, and tests have no frame loop.
     for _ in 0..3 {
         cx.run_until_parked();
@@ -400,16 +403,14 @@ async fn clicking_the_launcher_buttons_does_not_collapse_the_root(cx: &mut TestA
     let launcher = launcher_bounds(cx).expect("the launcher is drawn");
     assert!(root_is_expanded(&setup, cx));
 
-    // The two icon buttons are the right part of the control; both are disabled here.
-    for offset in [px(32.), px(10.)] {
-        cx.simulate_click(
-            point(launcher.right() - offset, launcher.center().y),
-            Modifiers::none(),
-        );
+    // Run and Debug are disabled here; the chevron opens the menu. None of them collapses the root.
+    for selector in ["launch-run", "launch-debug", "launch-profile-chevron"] {
+        let position = bounds_of(selector, cx).center();
+        cx.simulate_click(position, Modifiers::none());
         cx.run_until_parked();
         assert!(
             root_is_expanded(&setup, cx),
-            "a click {offset:?} from the right edge of the control collapsed the root"
+            "a click on {selector} collapsed the root"
         );
     }
 
@@ -430,7 +431,6 @@ async fn clicking_the_enabled_debug_button_reaches_the_launcher_and_keeps_the_ro
     // that proves the click went through the panel's control into `LaunchProfiles::debug`.
     let (setup, window) = open_panel(cx, path!("/root"), solution_tree()).await;
     let cx = &mut VisualTestContext::from_window(window, cx);
-    let launcher = launcher_bounds(cx).expect("the launcher is drawn");
     assert!(root_is_expanded(&setup, cx));
     let toasts = |setup: &Setup, cx: &mut VisualTestContext| {
         setup
@@ -439,10 +439,8 @@ async fn clicking_the_enabled_debug_button_reaches_the_launcher_and_keeps_the_ro
     };
     assert_eq!(toasts(&setup, cx), 0);
 
-    cx.simulate_click(
-        point(launcher.right() - px(10.), launcher.center().y),
-        Modifiers::none(),
-    );
+    let position = bounds_of("launch-debug", cx).center();
+    cx.simulate_click(position, Modifiers::none());
     cx.run_until_parked();
 
     assert_eq!(
@@ -470,7 +468,7 @@ fn long_names_tree() -> serde_json::Value {
 
 struct RootRow {
     label: Bounds<Pixels>,
-    trigger: Bounds<Pixels>,
+    chevron: Bounds<Pixels>,
     run: Bounds<Pixels>,
     debug: Bounds<Pixels>,
     toggle: Bounds<Pixels>,
@@ -484,9 +482,9 @@ fn root_row(cx: &mut VisualTestContext) -> RootRow {
     };
     RootRow {
         label: bounds("root-label"),
-        trigger: bounds("launch-profile-trigger"),
         run: bounds("launch-run"),
         debug: bounds("launch-debug"),
+        chevron: bounds("launch-profile-chevron"),
         toggle: bounds("solution-toggle"),
     }
 }
@@ -532,9 +530,9 @@ async fn assert_root_row_fits(
     let (row, launcher) = root_row_at_width(cx, panel_width, solution_mode).await;
     let in_order = [
         ("label", row.label),
-        ("trigger", row.trigger),
         ("run", row.run),
         ("debug", row.debug),
+        ("chevron", row.chevron),
         ("toggle", row.toggle),
     ];
     for pair in in_order.windows(2) {
@@ -555,8 +553,8 @@ async fn assert_root_row_fits(
         row.label
     );
     assert!(
-        launcher.size.width >= row.trigger.size.width + row.run.size.width + row.debug.size.width,
-        "the launcher wrapper {launcher:?} is narrower than its children"
+        launcher.size.width >= row.run.size.width + row.debug.size.width + row.chevron.size.width,
+        "the launcher group {launcher:?} is narrower than its children"
     );
     row
 }
@@ -575,9 +573,9 @@ async fn the_controls_fit_the_default_panel_width_in_solution_mode(cx: &mut Test
 async fn the_controls_fit_a_wide_panel_in_file_system_mode(cx: &mut TestAppContext) {
     let row = assert_root_row_fits(cx, px(600.), false).await;
     assert!(
-        row.trigger.size.width > px(40.),
-        "the trigger shows more than its chevron: {:?}",
-        row.trigger
+        row.label.size.width > px(100.),
+        "a wide panel shows the root label: {:?}",
+        row.label
     );
 }
 
@@ -585,9 +583,9 @@ async fn the_controls_fit_a_wide_panel_in_file_system_mode(cx: &mut TestAppConte
 async fn the_controls_fit_a_wide_panel_in_solution_mode(cx: &mut TestAppContext) {
     let row = assert_root_row_fits(cx, px(600.), true).await;
     assert!(
-        row.trigger.size.width > px(40.),
-        "the trigger shows more than its chevron: {:?}",
-        row.trigger
+        row.label.size.width > px(100.),
+        "a wide panel shows the root label: {:?}",
+        row.label
     );
 }
 
@@ -616,4 +614,24 @@ async fn a_collapsed_root_keeps_the_controls_inside_the_default_panel_width(
         row.toggle
     );
     assert!(row.debug.right() <= row.toggle.left());
+}
+
+#[gpui::test]
+async fn the_group_stays_whole_and_clickable_at_a_very_narrow_panel_width(cx: &mut TestAppContext) {
+    let (row, launcher) = root_row_at_width(cx, px(120.), true).await;
+
+    assert!(
+        launcher.size.width >= row.run.size.width + row.debug.size.width + row.chevron.size.width
+    );
+    for (name, bounds) in [
+        ("run", row.run),
+        ("debug", row.debug),
+        ("chevron", row.chevron),
+        ("toggle", row.toggle),
+    ] {
+        assert!(
+            bounds.size.width > px(0.) && bounds.right() <= px(120.),
+            "{name} {bounds:?} is not fully inside a 120 px panel"
+        );
+    }
 }
