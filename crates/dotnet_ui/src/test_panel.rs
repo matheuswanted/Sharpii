@@ -1114,47 +1114,59 @@ impl TestPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let open = self.workspace.update(cx, |workspace, cx| {
-            let project_path = workspace
-                .project()
-                .read(cx)
-                .find_project_path(&absolute, cx);
-            match project_path {
-                Some(project_path) => workspace.open_path(project_path, None, true, window, cx),
-                None => workspace.open_abs_path(absolute, Default::default(), window, cx),
-            }
-        });
-        let Ok(open) = open else {
-            return;
-        };
-        cx.spawn_in(window, async move |this, cx| {
-            let result = async {
-                let item = open.await?;
-                let Some(position) = position else {
-                    return anyhow::Ok(());
-                };
-                let editor = cx
-                    .update(|_, cx| item.act_as::<Editor>(cx))?
-                    .context("expected an editor")?;
-                editor.update_in(cx, |editor, window, cx| {
-                    let point =
-                        editor.buffer().read(cx).as_singleton().map(|buffer| {
-                            buffer.read(cx).snapshot().point_utf16_to_point(position)
-                        });
-                    if let Some(point) = point {
-                        editor.go_to_singleton_buffer_point(point, window, cx);
-                    }
-                })?;
-                Ok(())
-            }
-            .await;
-            if let Err(error) = result {
+        let open = open_location(self.workspace.clone(), absolute, position, window, cx);
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = open.await {
                 this.update(cx, |this, cx| this.show_error(format!("{error:#}"), cx))
                     .log_err();
             }
         })
         .detach();
     }
+}
+
+/// Opens `absolute` in the workspace (through its project path when the project has one) and moves
+/// the cursor to `position`. Resolves to `Ok` at once when the workspace is gone.
+pub(crate) fn open_location(
+    workspace: WeakEntity<Workspace>,
+    absolute: PathBuf,
+    position: Option<text::PointUtf16>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Task<Result<()>> {
+    let open = workspace.update(cx, |workspace, cx| {
+        let project_path = workspace
+            .project()
+            .read(cx)
+            .find_project_path(&absolute, cx);
+        match project_path {
+            Some(project_path) => workspace.open_path(project_path, None, true, window, cx),
+            None => workspace.open_abs_path(absolute, Default::default(), window, cx),
+        }
+    });
+    let Ok(open) = open else {
+        return Task::ready(Ok(()));
+    };
+    window.spawn(cx, async move |cx| {
+        let item = open.await?;
+        let Some(position) = position else {
+            return Ok(());
+        };
+        let editor = cx
+            .update(|_, cx| item.act_as::<Editor>(cx))?
+            .context("expected an editor")?;
+        editor.update_in(cx, |editor, window, cx| {
+            let point = editor
+                .buffer()
+                .read(cx)
+                .as_singleton()
+                .map(|buffer| buffer.read(cx).snapshot().point_utf16_to_point(position));
+            if let Some(point) = point {
+                editor.go_to_singleton_buffer_point(point, window, cx);
+            }
+        })?;
+        Ok(())
+    })
 }
 
 /// `.cs` files under `directory` (worktree-relative, with a trailing `/`), outside `bin` and `obj`;
