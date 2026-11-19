@@ -1011,6 +1011,13 @@
       "on_drop": true,
     },
   },
+  // dotnet-fork:
+  "test_explorer_panel": {
+    // Where to dock the test explorer. Can be 'left' or 'right'.
+    "dock": "left",
+    // Default width of the test explorer.
+    "default_width": 320,
+  },
   "outline_panel": {
     // Whether to show the outline panel button in the status bar
     "button": true,

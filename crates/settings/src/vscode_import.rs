@@ -219,6 +219,8 @@ impl VsCodeSettings {
             node: self.node_binary_settings(),
 
             outline_panel: self.outline_panel_settings_content(),
+            // dotnet-fork:
+            test_explorer_panel: None,
             preview_tabs: self.preview_tabs_settings_content(),
             project: self.project_settings_content(),
             project_panel: self.project_panel_settings_content(),
