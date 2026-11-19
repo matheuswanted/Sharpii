@@ -146,7 +146,8 @@ pub fn build_errors(output: &[String]) -> Vec<String> {
 /// Why a finished `dotnet test` run is an error, or `None` when it is not. Failing tests exit with
 /// 1 too, so a non-zero exit alone is not an error: before the first `Test run for` line it is a
 /// failed build; after it, only a run that reported no result at all is (a crashed test host writes
-/// a TRX with no result). A `None` exit code (killed by a signal) counts as non-zero; the caller
+/// a TRX with no result). A run with results is never an error: `tests_started` is false when the
+/// CLI prints its start line in another language. A `None` exit code (killed by a signal) counts as non-zero; the caller
 /// does not ask about a run it cancelled.
 pub fn run_failure(
     output: &[String],
@@ -157,15 +158,16 @@ pub fn run_failure(
     if exit_code == Some(0) {
         return None;
     }
+    // A TRX with results proves the tests ran, whatever language the "Test run for" line is in.
+    if result_count > 0 {
+        return None;
+    }
     let code = exit_code.map_or_else(|| "none".to_string(), |code| code.to_string());
     if !tests_started {
         return Some(match build_errors(output).first() {
             Some(error) => format!("Build failed: {}", strip_project_suffix(error)),
             None => format!("dotnet test stopped before the tests started (exit code {code})"),
         });
-    }
-    if result_count > 0 {
-        return None;
     }
     Some(
         output
@@ -587,6 +589,14 @@ mod tests {
         assert_eq!(run_failure(&output, true, Some(1), 11), None);
         assert_eq!(run_failure(&output, true, Some(0), 0), None);
         assert_eq!(run_failure(&lines(BROKEN_BUILD), false, Some(0), 0), None);
+    }
+
+    #[test]
+    fn run_failure_is_none_for_a_run_with_results_even_if_its_start_line_was_not_recognised() {
+        // The real start line under DOTNET_CLI_UI_LANGUAGE=pt-BR is "Execucao de teste para ...dll".
+        let output = lines(OUTCOMES_CONSOLE);
+        assert_eq!(run_failure(&output, false, Some(1), 11), None);
+        assert!(run_failure(&output, false, Some(1), 0).is_some());
     }
 
     #[test]

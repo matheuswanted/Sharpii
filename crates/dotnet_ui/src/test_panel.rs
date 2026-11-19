@@ -12,8 +12,8 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use collections::HashMap;
 use dap::DapRegistry;
 use dotnet::{
-    DiscoveryFailure, ExplorerRow, NodeKind, ProjectFile, ProjectTests, ProjectView, Solution,
-    SourceLocation, TestResult, TestRowKey, TestState, effective_solution,
+    DiscoveryFailure, ExplorerRow, ListedTest, NodeKind, ProjectFile, ProjectTests, ProjectView,
+    Solution, SourceLocation, TestResult, TestRowKey, TestState, effective_solution,
     find_declaration_in_text, find_solution_files, format_duration, is_test_run_start,
     merge_results, parse_discovery, parse_progress_line, parse_trx, process_ids, run_failure,
     stack_frames, test_list_arguments, test_run_arguments, visible_rows,
@@ -158,6 +158,10 @@ pub struct TestPanel {
     discovery_started: bool,
     discovery_queue: VecDeque<(String, bool)>,
     discovery_task: Option<Task<()>>,
+    /// Stops the listing that `discovery_task` is reading.
+    discovery_kill: Option<futures::channel::mpsc::UnboundedSender<()>>,
+    /// Stop was pressed on the listing that is going: its result is dropped.
+    discovery_cancelled: bool,
     expanded: HashSet<TestRowKey>,
     selected: Option<TestRowKey>,
     run: Option<ActiveRun>,
@@ -228,6 +232,8 @@ impl TestPanel {
                 discovery_started: false,
                 discovery_queue: VecDeque::new(),
                 discovery_task: None,
+                discovery_kill: None,
+                discovery_cancelled: false,
                 expanded: HashSet::default(),
                 selected: None,
                 run: None,
@@ -248,6 +254,21 @@ impl TestPanel {
 
     fn is_running(&self) -> bool {
         self.run.is_some()
+    }
+
+    fn has_failed_tests(&self) -> bool {
+        !self
+            .selections_where(ProjectTests::failed_indices)
+            .is_empty()
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.run.as_ref().is_some_and(|run| run.cancelled)
+    }
+
+    /// There is something Stop can end: a run, or a listing that a process is reading.
+    fn can_stop(&self) -> bool {
+        self.is_running() || self.discovery_task.is_some()
     }
 
     /// Run and Debug are offered only when nothing runs and no listing is queued or running.
@@ -332,6 +353,10 @@ impl TestPanel {
             });
             self.expanded.clear();
             self.selected = None;
+            self.discovery_queue.clear();
+            self.discovery_task = None;
+            self.discovery_kill = None;
+            self.discovery_cancelled = false;
         }
         let Some(solution) = self.solution.as_mut() else {
             return;
@@ -424,7 +449,6 @@ impl TestPanel {
             if !matches!(entry.discovery, Discovery::Ready(_)) {
                 entry.discovery = Discovery::Loading;
             }
-            entry.output.clear();
         }
         self.discovery_queue.retain(|(queued, _)| queued != path);
         self.discovery_queue.push_back((path.to_string(), build));
@@ -432,14 +456,17 @@ impl TestPanel {
         cx.notify();
     }
 
+    /// Starts the next queued listing. A listing waits while a run is going: both read the DLL that
+    /// the run's build rewrites.
     fn next_discovery(&mut self, cx: &mut Context<Self>) {
-        if self.discovery_task.is_some() {
+        if self.discovery_task.is_some() || self.is_running() {
             return;
         }
         let Some((path, build)) = self.discovery_queue.pop_front() else {
             return;
         };
-        let Some(absolute) = self.absolute_project_path(&path) else {
+        let is_listed = self.project_mut(&path).is_some();
+        let Some(absolute) = self.absolute_project_path(&path).filter(|_| is_listed) else {
             return self.next_discovery(cx);
         };
         let Some(launcher) = cx.try_global::<TestLauncher>().cloned() else {
@@ -449,15 +476,27 @@ impl TestPanel {
         let environment = self.environment(&absolute, cx);
         self.discovery_task = Some(cx.spawn(async move |this, cx| {
             let result = async {
+                let directory = absolute
+                    .parent()
+                    .map(Path::to_path_buf)
+                    .context("the project file has no directory")?;
+                let environment = environment.await;
+                if this.read_with(cx, |this, _| this.discovery_cancelled)? {
+                    return anyhow::Ok(Vec::new());
+                }
                 let invocation = DotnetInvocation {
                     arguments: test_list_arguments(&absolute.to_string_lossy(), build),
-                    directory: absolute
-                        .parent()
-                        .map(Path::to_path_buf)
-                        .context("the project file has no directory")?,
-                    environment: environment.await,
+                    directory,
+                    environment,
                 };
                 let mut process = cx.update(|cx| launcher.0.launch(invocation, cx))?;
+                let killer = process.killer();
+                this.update(cx, |this, _| {
+                    if this.discovery_cancelled {
+                        killer.unbounded_send(()).ok();
+                    }
+                    this.discovery_kill = Some(killer);
+                })?;
                 let mut lines = Vec::new();
                 while let Some(event) = process.events.next().await {
                     match event {
@@ -465,16 +504,45 @@ impl TestPanel {
                         ProcessEvent::Exited(_) => break,
                     }
                 }
-                anyhow::Ok(lines)
+                Ok(lines)
             }
             .await;
             this.update(cx, |this, cx| {
                 this.discovery_task = None;
-                this.finish_discovery(&path, build, result, cx);
+                this.discovery_kill = None;
+                if std::mem::take(&mut this.discovery_cancelled) {
+                    this.stop_loading(&path);
+                } else {
+                    this.finish_discovery(&path, build, result, cx);
+                }
                 this.next_discovery(cx);
+                cx.notify();
             })
             .log_err();
         }));
+    }
+
+    /// Ends the listing that is going and drops the queued ones. A project that has no list yet goes
+    /// back to "Build to discover".
+    fn cancel_discovery(&mut self, cx: &mut Context<Self>) {
+        for (path, _) in std::mem::take(&mut self.discovery_queue) {
+            self.stop_loading(&path);
+        }
+        if self.discovery_task.is_some() {
+            self.discovery_cancelled = true;
+            if let Some(kill) = &self.discovery_kill {
+                kill.unbounded_send(()).ok();
+            }
+        }
+        cx.notify();
+    }
+
+    fn stop_loading(&mut self, path: &str) {
+        if let Some(entry) = self.project_mut(path)
+            && matches!(entry.discovery, Discovery::Loading)
+        {
+            entry.discovery = Discovery::NeedsBuild;
+        }
     }
 
     fn finish_discovery(
@@ -484,35 +552,67 @@ impl TestPanel {
         result: Result<Vec<String>>,
         cx: &mut Context<Self>,
     ) {
+        let (failure, lines) = match result {
+            Err(error) => (DiscoveryFailure::Failed(format!("{error:#}")), Vec::new()),
+            Ok(lines) => match parse_discovery(&lines, built_first) {
+                Ok(tests) => return self.apply_listing(path, tests, lines, cx),
+                Err(failure) => (failure, lines),
+            },
+        };
+        self.apply_listing_failure(path, failure, lines, cx);
+    }
+
+    /// A project that already has a list keeps its tree, states, results and output: a run's output
+    /// is not replaced by the list that is read after it.
+    fn apply_listing(
+        &mut self,
+        path: &str,
+        tests: Vec<ListedTest>,
+        lines: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(entry) = self.project_mut(path) else {
             return;
         };
-        let lines = match result {
-            Ok(lines) => lines,
-            Err(error) => {
-                entry.discovery = Discovery::Failed(format!("{error:#}").into());
-                return cx.notify();
-            }
-        };
-        let first_listing = !matches!(entry.discovery, Discovery::Ready(_));
-        entry.discovery = match parse_discovery(&lines, built_first) {
-            Ok(tests) => {
-                let previous = match std::mem::replace(&mut entry.discovery, Discovery::Loading) {
-                    Discovery::Ready(previous) => Some(previous),
-                    _ => None,
-                };
-                Discovery::Ready(Box::new(match previous {
-                    Some(previous) => previous.replaced_by(tests),
-                    None => ProjectTests::new(tests),
-                }))
-            }
-            Err(DiscoveryFailure::NeedsBuild) => Discovery::NeedsBuild,
-            Err(DiscoveryFailure::Failed(message)) => Discovery::Failed(message.into()),
-        };
-        let ready = matches!(entry.discovery, Discovery::Ready(_));
-        entry.output = lines.into_iter().rev().take(OUTPUT_LINES).rev().collect();
-        if ready && first_listing {
+        let previous = std::mem::replace(&mut entry.discovery, Discovery::Loading);
+        let first_listing = !matches!(previous, Discovery::Ready(_));
+        entry.discovery = Discovery::Ready(Box::new(match previous {
+            Discovery::Ready(previous) => previous.replaced_by(tests),
+            _ => ProjectTests::new(tests),
+        }));
+        if first_listing {
+            entry.output = output_tail(lines);
             self.expanded.insert(TestRowKey::Project(path.to_string()));
+        }
+        cx.notify();
+    }
+
+    /// A project that has a list keeps it and the failure goes to a toast; one that has none shows
+    /// the failure on its row and its output in the details.
+    fn apply_listing_failure(
+        &mut self,
+        path: &str,
+        failure: DiscoveryFailure,
+        lines: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(entry) = self.project_mut(path) else {
+            return;
+        };
+        if matches!(entry.discovery, Discovery::Ready(_)) {
+            let reason = match &failure {
+                DiscoveryFailure::NeedsBuild => "the project is not built",
+                DiscoveryFailure::Failed(message) => message.lines().next().unwrap_or_default(),
+            };
+            let message = format!("Could not list the tests of {} again: {reason}", entry.name);
+            return self.show_error(message, cx);
+        }
+        entry.discovery = match failure {
+            DiscoveryFailure::NeedsBuild => Discovery::NeedsBuild,
+            DiscoveryFailure::Failed(message) => Discovery::Failed(message.into()),
+        };
+        if !lines.is_empty() {
+            entry.output = output_tail(lines);
         }
         cx.notify();
     }
@@ -554,6 +654,8 @@ impl TestPanel {
                 kill.unbounded_send(()).ok();
             }
             cx.notify();
+        } else if self.is_discovering() {
+            self.cancel_discovery(cx);
         }
     }
 
@@ -684,32 +786,33 @@ impl TestPanel {
             let mut result = Ok(());
             for ((path, filters), (_, absolute, environment)) in steps.into_iter().zip(environments)
             {
+                if this
+                    .update(cx, |this, _| this.is_cancelled())
+                    .unwrap_or(true)
+                {
+                    break;
+                }
                 let environment = environment.await;
-                result = run_project(
-                    &this,
-                    &workspace,
-                    &launcher,
-                    &fs,
+                let project_run = ProjectRun {
+                    panel: this.clone(),
+                    workspace: workspace.clone(),
+                    launcher: launcher.clone(),
+                    fs: fs.clone(),
                     worktree_id,
-                    &path,
-                    &absolute,
-                    filters,
-                    environment,
+                    path,
+                    absolute,
                     debug,
-                    cx,
-                )
-                .await;
+                };
+                result = project_run.run(filters, environment, cx).await;
                 let cancelled = this
-                    .update(cx, |this, _| {
-                        this.run.as_ref().is_some_and(|run| run.cancelled)
-                    })
+                    .update(cx, |this, _| this.is_cancelled())
                     .unwrap_or(true);
                 if result.is_err() || cancelled {
                     break;
                 }
             }
             this.update(cx, |this, cx| {
-                let cancelled = this.run.as_ref().is_some_and(|run| run.cancelled);
+                let cancelled = this.is_cancelled();
                 this.run = None;
                 for entry in this
                     .solution
@@ -730,6 +833,8 @@ impl TestPanel {
                     }
                     Ok(()) => {}
                 }
+                // Listings that were queued while the run went start now.
+                this.next_discovery(cx);
                 cx.notify();
             })
             .log_err();
@@ -763,15 +868,14 @@ impl TestPanel {
     }
 
     fn on_output(&mut self, path: &str, line: String, cx: &mut Context<Self>) {
-        if is_test_run_start(&line)
+        let progress = parse_progress_line(&line);
+        if (progress.is_some() || is_test_run_start(&line))
             && let Some(run) = self.run.as_mut()
         {
             run.phase = RunPhase::Testing;
         }
         if let Some(entry) = self.project_mut(path) {
-            if let (Some(progress), Discovery::Ready(tests)) =
-                (parse_progress_line(&line), &mut entry.discovery)
-            {
+            if let (Some(progress), Discovery::Ready(tests)) = (progress, &mut entry.discovery) {
                 tests.apply_progress(&progress);
             }
             if entry.output.len() == OUTPUT_LINES {
@@ -782,12 +886,7 @@ impl TestPanel {
         cx.notify();
     }
 
-    fn apply_results(
-        &mut self,
-        path: &str,
-        results: Vec<dotnet::TestResult>,
-        cx: &mut Context<Self>,
-    ) {
+    fn apply_results(&mut self, path: &str, results: Vec<TestResult>, cx: &mut Context<Self>) {
         let merged = merge_results(results);
         if let Some(entry) = self.project_mut(path)
             && let Discovery::Ready(tests) = &mut entry.discovery
@@ -841,7 +940,18 @@ impl TestPanel {
     ) {
         self.select(key.clone(), cx);
         let panel = cx.entity().downgrade();
-        let can_start = self.can_start_run();
+        let can_run = self.can_start_run()
+            && self
+                .selection_of(&key)
+                .iter()
+                .any(|(_, indices)| !indices.is_empty());
+        let has_source = !matches!(
+            &key,
+            TestRowKey::Node {
+                kind: NodeKind::Namespace,
+                ..
+            }
+        );
         let focus_handle = self.focus_handle.clone();
         let name = match &key {
             TestRowKey::Project(path) => path.clone(),
@@ -855,7 +965,7 @@ impl TestPanel {
             let debug_panel = panel.clone();
             let source_panel = panel.clone();
             menu.context(focus_handle)
-                .when(can_start, |menu| {
+                .when(can_run, |menu| {
                     menu.entry("Run", None, move |window, cx| {
                         run_panel
                             .update(cx, |panel, cx| {
@@ -874,10 +984,12 @@ impl TestPanel {
                     })
                     .separator()
                 })
-                .entry("Go to Source", None, move |window, cx| {
-                    source_panel
-                        .update(cx, |panel, cx| panel.go_to_source(&source_key, window, cx))
-                        .log_err();
+                .when(has_source, |menu| {
+                    menu.entry("Go to Source", None, move |window, cx| {
+                        source_panel
+                            .update(cx, |panel, cx| panel.go_to_source(&source_key, window, cx))
+                            .log_err();
+                    })
                 })
                 .entry("Copy Fully Qualified Name", None, move |_, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(name.clone()));
@@ -909,10 +1021,9 @@ impl TestPanel {
                 qualified_name,
             } => (project.clone(), *kind, qualified_name.clone()),
         };
-        let Some(fully_qualified_name) = self.declaring_name(&project_path, kind, &name) else {
+        let Some((name, is_method)) = self.declaring_name(&project_path, kind, &name) else {
             return;
         };
-        let (name, is_method) = fully_qualified_name;
         let Some(solution) = &self.solution else {
             return;
         };
@@ -971,7 +1082,7 @@ impl TestPanel {
     }
 
     /// The name `find_declaration_in_text` looks for, and whether it is a method. A theory row is
-    /// its method, found through the parent chain by the caller of `selection_of`.
+    /// its method, whose name the listed test knows.
     fn declaring_name(&self, project: &str, kind: NodeKind, name: &str) -> Option<(String, bool)> {
         match kind {
             NodeKind::Class => Some((name.to_string(), false)),
@@ -1064,6 +1175,10 @@ fn candidate_files(snapshot: &Snapshot, directory: &str, class_name: &str) -> Ve
     named
 }
 
+fn output_tail(lines: Vec<String>) -> VecDeque<String> {
+    lines.into_iter().rev().take(OUTPUT_LINES).rev().collect()
+}
+
 struct TestProject {
     path: String,
     name: String,
@@ -1118,105 +1233,138 @@ async fn read_test_projects_inner(
 
 static RUN_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// Runs one project's steps (one `dotnet test` per filter): the first builds, the others reuse it.
-#[allow(clippy::too_many_arguments)]
-async fn run_project(
-    panel: &WeakEntity<TestPanel>,
-    workspace: &WeakEntity<Workspace>,
-    launcher: &TestLauncher,
-    fs: &Arc<dyn Fs>,
+/// What one project's run needs besides its filters and environment.
+struct ProjectRun {
+    panel: WeakEntity<TestPanel>,
+    workspace: WeakEntity<Workspace>,
+    launcher: TestLauncher,
+    fs: Arc<dyn Fs>,
     worktree_id: WorktreeId,
-    path: &str,
-    absolute: &Path,
-    filters: Vec<Option<String>>,
-    mut environment: HashMap<String, String>,
+    path: String,
+    absolute: PathBuf,
     debug: bool,
-    cx: &mut AsyncWindowContext,
-) -> Result<()> {
-    if debug {
-        environment.insert("VSTEST_HOST_DEBUG".to_string(), "1".to_string());
-    }
-    let directory = absolute
-        .parent()
-        .map(Path::to_path_buf)
-        .context("the project file has no directory")?;
-    let results_directory = paths::data_dir().join("dotnet-tests").join(format!(
-        "{}-{}",
-        std::process::id(),
-        RUN_COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
-    fs.create_dir(&results_directory).await?;
-    let mut attached: Vec<u32> = Vec::new();
-    let result = async {
-        for (step, filter) in filters.into_iter().enumerate() {
-            let invocation = DotnetInvocation {
-                arguments: test_run_arguments(
-                    &absolute.to_string_lossy(),
-                    filter.as_deref(),
-                    step == 0,
-                    &results_directory.to_string_lossy(),
-                ),
-                directory: directory.clone(),
-                environment: environment.clone(),
-            };
-            let mut process = cx.update(|_, cx| launcher.0.launch(invocation, cx))??;
-            let killer = process.killer();
-            panel.update(cx, |panel, _| {
-                if let Some(run) = panel.run.as_mut() {
-                    run.kill = Some(killer);
-                    run.project = path.to_string();
-                    run.phase = RunPhase::Building;
-                }
-            })?;
-            let mut output: Vec<String> = Vec::new();
-            let mut tests_started = false;
-            let mut exit_code = None;
-            while let Some(event) = process.events.next().await {
-                let line = match event {
-                    ProcessEvent::Line(line) => line,
-                    ProcessEvent::Exited(code) => {
-                        exit_code = code;
-                        break;
-                    }
-                };
-                tests_started |= is_test_run_start(&line);
-                if debug {
-                    for process_id in process_ids(&line) {
-                        if attached.contains(&process_id) {
-                            continue;
-                        }
-                        attached.push(process_id);
-                        start_attach_session(workspace, worktree_id, path, process_id, cx)?;
-                    }
-                }
-                if output.len() < OUTPUT_LINES {
-                    output.push(line.clone());
-                }
-                panel.update(cx, |panel, cx| panel.on_output(path, line, cx))?;
-            }
-            let result_count = read_results(panel, fs, path, &results_directory, cx).await?;
-            if panel.update(cx, |panel, _| {
-                panel.run.as_ref().is_some_and(|run| run.cancelled)
-            })? {
-                break;
-            }
-            if let Some(message) = run_failure(&output, tests_started, exit_code, result_count) {
-                bail!(message);
-            }
+}
+
+impl ProjectRun {
+    /// Runs the project's steps (one `dotnet test` per filter): the first builds, the others reuse
+    /// it. Nothing is launched once the run is cancelled, and a process launched just before Stop
+    /// was pressed is killed at once.
+    async fn run(
+        &self,
+        filters: Vec<Option<String>>,
+        mut environment: HashMap<String, String>,
+        cx: &mut AsyncWindowContext,
+    ) -> Result<()> {
+        if self.debug {
+            environment.insert("VSTEST_HOST_DEBUG".to_string(), "1".to_string());
         }
-        anyhow::Ok(())
+        let directory = self
+            .absolute
+            .parent()
+            .map(Path::to_path_buf)
+            .context("the project file has no directory")?;
+        let results_directory = paths::data_dir().join("dotnet-tests").join(format!(
+            "{}-{}",
+            std::process::id(),
+            RUN_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        self.fs.create_dir(&results_directory).await?;
+        let mut attached: Vec<u32> = Vec::new();
+        let result = async {
+            for (step, filter) in filters.into_iter().enumerate() {
+                if self.panel.update(cx, |panel, _| panel.is_cancelled())? {
+                    break;
+                }
+                let invocation = DotnetInvocation {
+                    arguments: test_run_arguments(
+                        &self.absolute.to_string_lossy(),
+                        filter.as_deref(),
+                        step == 0,
+                        &results_directory.to_string_lossy(),
+                    ),
+                    directory: directory.clone(),
+                    environment: environment.clone(),
+                };
+                let mut process = cx.update(|_, cx| self.launcher.0.launch(invocation, cx))??;
+                let killer = process.killer();
+                self.panel.update(cx, |panel, _| {
+                    if let Some(run) = panel.run.as_mut() {
+                        if run.cancelled {
+                            killer.unbounded_send(()).ok();
+                        }
+                        run.kill = Some(killer);
+                        run.project = self.path.clone();
+                        run.phase = RunPhase::Building;
+                    }
+                })?;
+                let mut output: Vec<String> = Vec::new();
+                let mut tests_started = false;
+                let mut exit_code = None;
+                while let Some(event) = process.events.next().await {
+                    let line = match event {
+                        ProcessEvent::Line(line) => line,
+                        ProcessEvent::Exited(code) => {
+                            exit_code = code;
+                            break;
+                        }
+                    };
+                    tests_started |=
+                        is_test_run_start(&line) || parse_progress_line(&line).is_some();
+                    if self.debug {
+                        for process_id in process_ids(&line) {
+                            if attached.contains(&process_id) {
+                                continue;
+                            }
+                            attached.push(process_id);
+                            start_attach_session(
+                                &self.workspace,
+                                self.worktree_id,
+                                &self.path,
+                                process_id,
+                                cx,
+                            )?;
+                        }
+                    }
+                    if output.len() < OUTPUT_LINES {
+                        output.push(line.clone());
+                    }
+                    self.panel
+                        .update(cx, |panel, cx| panel.on_output(&self.path, line, cx))?;
+                }
+                let results =
+                    read_results(&self.panel, &self.fs, &self.path, &results_directory, cx).await;
+                let cancelled = self.panel.update(cx, |panel, _| {
+                    if let Some(run) = panel.run.as_mut() {
+                        run.kill = None;
+                    }
+                    panel.is_cancelled()
+                })?;
+                if cancelled {
+                    // A killed run may leave a TRX that is cut short: a cancelled run reports nothing.
+                    results.log_err();
+                    break;
+                }
+                let result_count = results?;
+                if let Some(message) = run_failure(&output, tests_started, exit_code, result_count)
+                {
+                    bail!(message);
+                }
+            }
+            anyhow::Ok(())
+        }
+        .await;
+        self.fs
+            .remove_dir(
+                &results_directory,
+                fs::RemoveOptions {
+                    recursive: true,
+                    ignore_if_not_exists: true,
+                },
+            )
+            .await
+            .log_err();
+        result
     }
-    .await;
-    fs.remove_dir(
-        &results_directory,
-        fs::RemoveOptions {
-            recursive: true,
-            ignore_if_not_exists: true,
-        },
-    )
-    .await
-    .log_err();
-    result
 }
 
 fn start_attach_session(
@@ -1333,10 +1481,10 @@ impl Panel for TestPanel {
 impl Render for TestPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.rows = self.visible_rows(cx);
-        let running = self.is_running();
         let busy = !self.can_start_run();
         v_flex()
             .id("test-explorer")
+            .key_context("TestExplorer")
             .size_full()
             .overflow_hidden()
             .track_focus(&self.focus_handle)
@@ -1345,7 +1493,7 @@ impl Render for TestPanel {
             .on_action(cx.listener(Self::stop))
             .on_action(cx.listener(Self::run_all))
             .on_action(cx.listener(Self::run_failed))
-            .child(self.render_toolbar(running, busy, cx))
+            .child(self.render_toolbar(busy, cx))
             .child(self.render_filter(cx))
             .child(self.render_list(window, cx))
             .children(self.render_details(cx))
@@ -1362,19 +1510,16 @@ impl Render for TestPanel {
 }
 
 impl TestPanel {
-    fn render_toolbar(
-        &self,
-        running: bool,
-        busy: bool,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    fn render_toolbar(&self, busy: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let running = self.is_running();
+        let has_failed = self.has_failed_tests();
         h_flex()
             .p_2()
             .gap_1()
             .h(ui::Tab::container_height(cx))
             .border_b_1()
             .border_color(cx.theme().colors().border)
-            .child(if running {
+            .child(if self.can_stop() {
                 IconButton::new("stop", IconName::Stop)
                     .shape(IconButtonShape::Square)
                     .tooltip(Tooltip::text("Stop"))
@@ -1391,7 +1536,7 @@ impl TestPanel {
             .child(
                 IconButton::new("run-failed", IconName::HistoryRerun)
                     .shape(IconButtonShape::Square)
-                    .disabled(busy)
+                    .disabled(busy || !has_failed)
                     .tooltip(Tooltip::text("Run Failed"))
                     .on_click(
                         cx.listener(|this, _, window, cx| this.run_failed(&RunFailed, window, cx)),
@@ -1414,20 +1559,9 @@ impl TestPanel {
                         this.collapse_all(&CollapseAll, window, cx)
                     })),
             )
-            .children(self.run.as_ref().map(|run| {
-                let name = self
-                    .discovery_of(&run.project)
-                    .map_or(run.project.as_str(), |entry| entry.name.as_str());
-                let building = if run.phase == RunPhase::Building {
-                    " (building)"
-                } else {
-                    ""
-                };
-                let progress = self
-                    .run_progress()
-                    .map(|(done, total)| format!(" {done}/{total}"))
-                    .unwrap_or_default();
+            .children(self.status_label().map(|label| {
                 h_flex()
+                    .min_w_0()
                     .gap_1()
                     .child(
                         Icon::new(IconName::LoadCircle)
@@ -1436,11 +1570,37 @@ impl TestPanel {
                             .with_rotate_animation(2),
                     )
                     .child(
-                        Label::new(format!("{} {name}{building}{progress}…", run.label))
-                            .color(Color::Muted)
-                            .size(LabelSize::Small),
+                        div().min_w_0().overflow_hidden().child(
+                            Label::new(label)
+                                .color(Color::Muted)
+                                .size(LabelSize::Small)
+                                .truncate(),
+                        ),
                     )
             }))
+    }
+
+    /// What the toolbar says while something runs: the run and how far it is, or the listing.
+    fn status_label(&self) -> Option<String> {
+        let Some(run) = self.run.as_ref() else {
+            return self
+                .discovery_task
+                .is_some()
+                .then(|| "Listing tests…".to_string());
+        };
+        let name = self
+            .discovery_of(&run.project)
+            .map_or(run.project.as_str(), |entry| entry.name.as_str());
+        let building = if run.phase == RunPhase::Building {
+            " (building)"
+        } else {
+            ""
+        };
+        let progress = self
+            .run_progress()
+            .map(|(done, total)| format!(" {done}/{total}"))
+            .unwrap_or_default();
+        Some(format!("{} {name}{building}{progress}…", run.label))
     }
 
     fn render_filter(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1468,14 +1628,16 @@ impl TestPanel {
         uniform_list(
             "tests",
             self.rows.len(),
-            cx.processor(|this, range: std::ops::Range<usize>, _window, cx| {
+            cx.processor(|this, range: std::ops::Range<usize>, window, cx| {
+                let first = range.start;
                 let rows: Vec<ExplorerRow> = this
                     .rows
                     .get(range)
                     .map(<[ExplorerRow]>::to_vec)
                     .unwrap_or_default();
                 rows.iter()
-                    .map(|row| this.render_row(row, cx))
+                    .enumerate()
+                    .map(|(offset, row)| this.render_row(first + offset, row, window, cx))
                     .collect::<Vec<_>>()
             }),
         )
@@ -1484,31 +1646,57 @@ impl TestPanel {
         .into_any_element()
     }
 
-    fn render_row(&self, row: &ExplorerRow, cx: &mut Context<Self>) -> AnyElement {
+    fn render_row(
+        &self,
+        index: usize,
+        row: &ExplorerRow,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let key = row.key.clone();
         let selected = self.selected.as_ref() == Some(&row.key);
+        let focused = selected && self.focus_handle.contains_focused(window, cx);
         let state = row.summary.state();
         let (icon, color) = state_icon(state);
         let toggle_key = key.clone();
         let click_key = key.clone();
-        let menu_key = key.clone();
-        ListItem::new(SharedString::from(format!("{key:?}")))
-            .indent_level(row.depth)
-            .indent_step_size(px(20.))
-            .spacing(ListItemSpacing::Dense)
-            .toggle_state(selected)
-            .toggle(row.expandable.then_some(row.expanded))
-            .on_toggle(cx.listener(move |this, _, _, cx| this.toggle(&toggle_key, cx)))
-            .on_click(cx.listener(move |this, _, _, cx| this.select(click_key.clone(), cx)))
-            .on_secondary_mouse_down(cx.listener(
-                move |this, event: &MouseDownEvent, window, cx| {
-                    cx.stop_propagation();
-                    this.deploy_context_menu(event.position, menu_key.clone(), window, cx);
-                },
-            ))
-            .start_slot(Icon::new(icon).size(IconSize::Small).color(color))
-            .child(Label::new(row.label.clone()))
-            .end_slot(self.render_row_end(row, cx))
+        let menu_key = key;
+        let expandable = row.expandable;
+        div()
+            .id(("test-row", index))
+            .border_1()
+            .border_r_2()
+            .rounded_none()
+            .when(focused, |row| {
+                row.border_color(cx.theme().colors().panel_focused_border)
+            })
+            .child(
+                ListItem::new(("test-row-item", index))
+                    .indent_level(row.depth)
+                    .indent_step_size(px(20.))
+                    .spacing(ListItemSpacing::Dense)
+                    .toggle_state(selected)
+                    .toggle(expandable.then_some(row.expanded))
+                    .on_toggle(cx.listener(move |this, _, _, cx| this.toggle(&toggle_key, cx)))
+                    .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                        if event.is_right_click() {
+                            return;
+                        }
+                        this.select(click_key.clone(), cx);
+                        if expandable {
+                            this.toggle(&click_key, cx);
+                        }
+                    }))
+                    .on_secondary_mouse_down(cx.listener(
+                        move |this, event: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.deploy_context_menu(event.position, menu_key.clone(), window, cx);
+                        },
+                    ))
+                    .start_slot(Icon::new(icon).size(IconSize::Small).color(color))
+                    .child(Label::new(row.label.clone()))
+                    .end_slot(self.render_row_end(row, cx)),
+            )
             .into_any_element()
     }
 }
