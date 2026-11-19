@@ -1,4 +1,5 @@
 mod endpoints;
+mod launch;
 mod launch_settings;
 mod project;
 mod route_template;
@@ -13,6 +14,11 @@ mod trx;
 mod xml;
 
 pub use endpoints::{Endpoint, extract_endpoints};
+pub use launch::{
+    DebugLaunch, LaunchEntry, LaunchSelection, RunnableProject, build_arguments, debug_blocker,
+    debug_launch, effective_solution, run_arguments, runnable_project, select, split_command_line,
+    working_directory,
+};
 pub use launch_settings::{LaunchProfile, parse_launch_settings};
 pub use project::{
     ItemAction, ItemKind, PackageReference, ProjectFile, ProjectItem, nested_project_directories,
