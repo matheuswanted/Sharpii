@@ -1,0 +1,17 @@
+<Solution>
+  <Configurations>
+    <Platform Name="Any CPU" />
+    <Platform Name="x64" />
+    <Platform Name="x86" />
+  </Configurations>
+  <Folder Name="/Src/">
+    <Project Path="src/Lib.Core/Lib.Core.csproj" />
+  </Folder>
+  <Folder Name="/Src/Nested/">
+    <Project Path="src/Lib With Space/Lib With Space.csproj" />
+  </Folder>
+  <Folder Name="/Tests/">
+    <Project Path="tests/App.Tests/App.Tests.csproj" />
+  </Folder>
+  <Project Path="Tool/Tool.csproj" />
+</Solution>

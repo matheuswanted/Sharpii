@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <EnableDefaultItems>false</EnableDefaultItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="a.cs" />
+    <Compile Remove="a.cs" />
+    <Compile Remove="b.cs" />
+    <Compile Include="b.cs" />
+  </ItemGroup>
+</Project>

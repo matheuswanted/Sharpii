@@ -1,0 +1,12 @@
+Test run for /Users/matheussantos/Projects/zed-dotnet-plan/reports/W0-scrutiny/probe-project/bin/Debug/net11.0/Probe.dll (.NETCoreApp,Version=v11.0)
+The following Tests are available:
+    Probe.Case.Vendor.A
+    Probe.Case.VENDOR.B
+    Version.Parse
+     leading space
+    trailing space 
+    Probe.Dotted.Named.Other
+    Probe.Generic.GenericTheories.Single<Int32>(value: 1)
+    Probe.Generic.GenericTheories.Single<String>(value: "s")
+    Probe.Generic.GenericTheories.Two<Int32, String>(a: 1, b: "x")
+    Probe.Generic.GenericTheories.Plain

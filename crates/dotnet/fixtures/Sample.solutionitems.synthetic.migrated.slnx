@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/Solution Items/">
+    <File Path=".editorconfig" />
+    <File Path="docs/README.md" />
+    <Project Path="src/Lib/Lib.csproj" />
+  </Folder>
+  <Project Path="gone/Missing.csproj" />
+  <Project Path="web/Web.csproj" />
+</Solution>

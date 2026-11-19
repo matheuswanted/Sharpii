@@ -1,0 +1,28 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\VendorSmart.Common.FileStorage\VendorSmart.Common.FileStorage.csproj" />
+    <ProjectReference Include="..\VendorSmart.Core.AccessControl\VendorSmart.Core.AccessControl.csproj" />
+    <ProjectReference Include="..\VendorSmart.Core.Common\VendorSmart.Core.Common.csproj" />
+    <ProjectReference Include="..\VendorSmart.Core.Common.Api\VendorSmart.Core.Common.Api.csproj" />
+    <ProjectReference Include="..\VendorSmart.Core.Common\VendorSmart.Core.Common.csproj" />
+    <ProjectReference Include="..\VendorSmart.Core.ManagementCompanies\VendorSmart.Core.ManagementCompanies.csproj" />
+    <ProjectReference Include="..\VendorSmart.Core.Models\VendorSmart.Core.Models.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="VendorSmart.Primitives" Version="1.9.0" />
+    <PackageReference Include="VendorSmart.SourceGenerators" Version="1.9.0" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,20 @@
+<Solution>
+  <Properties Name="Notes">
+    <Property Name="Key" Value="Value" />
+  </Properties>
+  <Folder Name="/A/B/C/">
+    <Project Path="c/C.csproj" Id="11111111-1111-1111-1111-111111111111">
+      <BuildType Solution="Debug|*" Project="Debug" />
+      <Deploy />
+    </Project>
+  </Folder>
+  <Folder Name="/A/">
+    <File Path="a.txt" />
+  </Folder>
+  <Folder Name="/Dup/" />
+  <Folder Name="/Dup/" />
+  <Project Path="w\Win Path.csproj" Type="Classic C#" />
+  <Project Path="web/App &amp; Co.fsproj" />
+  <Project Path="sub/Web.vbproj" />
+  <!-- <Project Path="commented/Out.csproj" /> -->
+</Solution>
