@@ -1,0 +1,2018 @@
+use std::{cell::RefCell, path::Path, rc::Rc, sync::Arc};
+
+use collections::{HashMap, HashSet};
+use db::kvp::KeyValueStore;
+use dotnet::{
+    ProjectFile, ProjectFilesMode, RowKey, RowState, Solution, SolutionItem, TreeEntry,
+    TreeEntryKind, find_solution_files, planned_project_keys, solution_tree_rows,
+};
+use file_icons::FileIcons;
+use fs::Fs;
+use gpui::{AnyElement, App, Entity, SharedString, WeakEntity, Window};
+use project::{
+    Entry, EntryKind, GitEntry, GitTraversal, ProjectEntryId, ProjectPath, WorktreeId,
+    git_store::{RepositoryId, RepositorySnapshot},
+};
+use ui::{ContextMenu, IconPosition, PopoverMenu, Tooltip, VisibleOnHover as _, prelude::*};
+use util::{ResultExt as _, rel_path::RelPath};
+use workspace::{Workspace, notifications::DetachAndPromptErr as _};
+use worktree::Snapshot;
+
+const STORE_NAMESPACE: &str = "dotnet_solution_view";
+
+/// What the user chose for one worktree. Absent = file-system mode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SolutionChoice {
+    pub solution_file: String,
+    pub files_mode: ProjectFilesMode,
+}
+
+/// Panel field. Choices, persistence, and which solutions were already shown this session.
+pub struct SolutionView {
+    choices: HashMap<WorktreeId, SolutionChoice>,
+    shown_solutions: HashSet<(WorktreeId, String)>,
+}
+
+/// How one displayed row differs from a plain entry. Cloned into the panel's `EntryDetails`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RowInfo {
+    pub depth: usize,
+    pub role: RowRole,
+    pub state: RowState,
+    /// Replaces the path-derived label. `None` for plain entries.
+    pub label: Option<SharedString>,
+    /// Whether the row can have children; false for files, missing projects and a project that
+    /// shares its directory with an earlier one.
+    pub expandable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RowRole {
+    Root {
+        solution_name: SharedString,
+        folder_name: SharedString,
+    },
+    /// Fabricated, no worktree entry.
+    Folder,
+    /// `project_file`: entry of the csproj, to open on click. `file_name`: its name, for the
+    /// icon. `directory_entry`: the row is the real directory.
+    Project {
+        project_file: Option<ProjectEntryId>,
+        file_name: SharedString,
+        directory_entry: bool,
+    },
+    SolutionFile,
+    Entry,
+}
+
+/// `choice` is the stored choice, active or not; `error` is the message of a failed layout. The
+/// toggle is pressed when `choice.is_some() && error.is_none()`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RootToggle {
+    pub solution_files: Vec<String>,
+    pub choice: Option<SolutionChoice>,
+    pub error: Option<SharedString>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct RootInfo {
+    solution_files: Vec<String>,
+    choice: Option<SolutionChoice>,
+    error: Option<SharedString>,
+}
+
+/// Rows to expand so that the files at or below `path` are visible; `path` is lowercase and an
+/// empty one matches every file (a root-level project).
+#[derive(Debug, Clone)]
+struct AncestorChain {
+    worktree_id: WorktreeId,
+    path: String,
+    rows: Vec<ProjectEntryId>,
+}
+
+/// What the panel needs to draw and drive the solution rows, for every worktree. Lives in the
+/// panel's `State` so it is replaced together with `visible_entries`.
+#[derive(Debug, Clone, Default)]
+pub struct SolutionLayouts {
+    rows: HashMap<ProjectEntryId, RowInfo>,
+    parents: HashMap<ProjectEntryId, ProjectEntryId>,
+    project_directories: HashSet<ProjectEntryId>,
+    stand_ins: HashMap<ProjectEntryId, ProjectEntryId>,
+    ancestor_chains: Vec<AncestorChain>,
+    default_expanded: Vec<ProjectEntryId>,
+    virtual_worktrees: HashMap<ProjectEntryId, WorktreeId>,
+    active: Vec<(WorktreeId, String)>,
+    roots: HashMap<WorktreeId, RootInfo>,
+}
+
+/// The owned inputs of one background pass (snapshot, fs, choice, `first_time`): they are
+/// captured on the foreground and moved to the background thread.
+pub struct LayoutRequest {
+    snapshot: Snapshot,
+    fs: Arc<dyn Fs>,
+    choice: SolutionChoice,
+    first_time: bool,
+}
+
+impl Default for SolutionView {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SolutionView {
+    pub fn new() -> Self {
+        Self {
+            choices: HashMap::default(),
+            shown_solutions: HashSet::default(),
+        }
+    }
+
+    /// Reads the stored choice for a worktree. An unreadable or ill-formed value is no choice.
+    pub fn restore(&mut self, worktree_id: WorktreeId, worktree_abs_path: &Path, cx: &App) {
+        let stored = KeyValueStore::global(cx)
+            .scoped(STORE_NAMESPACE)
+            .read(&store_key(worktree_abs_path))
+            .log_err()
+            .flatten();
+        match stored.as_deref().and_then(parse_stored_choice) {
+            Some(choice) => {
+                self.choices.insert(worktree_id, choice);
+            }
+            None => {
+                self.choices.remove(&worktree_id);
+            }
+        }
+    }
+
+    /// Stores the choice and writes it to the key-value store; `None` deletes it.
+    pub fn set_choice(
+        &mut self,
+        worktree_id: WorktreeId,
+        worktree_abs_path: &Path,
+        choice: Option<SolutionChoice>,
+        cx: &App,
+    ) {
+        let key = store_key(worktree_abs_path);
+        let value = choice.as_ref().map(stored_choice);
+        match choice {
+            Some(choice) => {
+                self.choices.insert(worktree_id, choice);
+            }
+            None => {
+                self.choices.remove(&worktree_id);
+            }
+        }
+        // Spawned on the foreground so the writes reach the store in the order of the calls.
+        let store = KeyValueStore::global(cx);
+        cx.spawn(async move |_| {
+            let scoped = store.scoped(STORE_NAMESPACE);
+            match value {
+                Some(value) => scoped.write(key, value).await,
+                None => scoped.delete(key).await,
+            }
+            .log_err();
+        })
+        .detach();
+    }
+
+    pub fn choice(&self, worktree_id: WorktreeId) -> Option<&SolutionChoice> {
+        self.choices.get(&worktree_id)
+    }
+
+    /// Foreground, cheap. Called for EVERY visible worktree on EVERY update, whatever the choice
+    /// is. `fs` is `None` for a remote worktree. Returns the names of the solution files in the
+    /// root directory and, only when a choice is stored, the request for the background pass.
+    /// `([], None)` for a remote worktree or when the root row is hidden.
+    pub fn prepare(
+        &self,
+        worktree_id: WorktreeId,
+        snapshot: &Snapshot,
+        fs: Option<Arc<dyn Fs>>,
+        hide_root: bool,
+    ) -> (Vec<String>, Option<LayoutRequest>) {
+        let Some(fs) = fs.filter(|_| !hide_root) else {
+            return (Vec::new(), None);
+        };
+        let names: Vec<&str> = snapshot
+            .child_entries(RelPath::empty())
+            .filter(|entry| entry.is_file())
+            .filter_map(|entry| entry.path.file_name())
+            .collect();
+        let solution_files = find_solution_files(&names)
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        let request = self.choices.get(&worktree_id).map(|choice| LayoutRequest {
+            snapshot: snapshot.clone(),
+            fs,
+            choice: choice.clone(),
+            first_time: !self
+                .shown_solutions
+                .contains(&(worktree_id, choice.solution_file.clone())),
+        });
+        (solution_files, request)
+    }
+
+    /// Called once per solution shown in a finished update.
+    pub fn mark_shown(&mut self, worktree_id: WorktreeId, solution_file: &str) {
+        self.shown_solutions
+            .insert((worktree_id, solution_file.to_string()));
+    }
+}
+
+fn store_key(worktree_abs_path: &Path) -> String {
+    worktree_abs_path.to_string_lossy().into_owned()
+}
+
+fn stored_choice(choice: &SolutionChoice) -> String {
+    let files = match choice.files_mode {
+        ProjectFilesMode::ProjectFiles => "project",
+        ProjectFilesMode::AllFiles => "all",
+    };
+    serde_json::json!({ "solution": choice.solution_file, "files": files }).to_string()
+}
+
+fn parse_stored_choice(text: &str) -> Option<SolutionChoice> {
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    let solution_file = value.get("solution")?.as_str()?.to_string();
+    let files_mode = match value.get("files")?.as_str()? {
+        "project" => ProjectFilesMode::ProjectFiles,
+        "all" => ProjectFilesMode::AllFiles,
+        _ => return None,
+    };
+    Some(SolutionChoice {
+        solution_file,
+        files_mode,
+    })
+}
+
+const SYNTHETIC_BIT: usize = 1 << 62;
+const SYNTHETIC_MASK: usize = SYNTHETIC_BIT - 1;
+
+/// Ids for rows that have no worktree entry. They live in the same space as real ids (a small
+/// counter), so bit 62 keeps them apart, and bit 63 stays clear so none is `ProjectEntryId::MAX`.
+/// An id comes from the row's key, never from its position, so it survives edits of the solution.
+struct SyntheticIds {
+    worktree_id: WorktreeId,
+    assigned: RefCell<HashMap<RowKey, ProjectEntryId>>,
+    used: RefCell<HashSet<usize>>,
+}
+
+impl SyntheticIds {
+    fn new(worktree_id: WorktreeId) -> Self {
+        Self {
+            worktree_id,
+            assigned: RefCell::default(),
+            used: RefCell::default(),
+        }
+    }
+
+    fn id_for(&self, key: &RowKey) -> ProjectEntryId {
+        if let Some(id) = self.assigned.borrow().get(key) {
+            return *id;
+        }
+        let mut raw = hashed_id(self.worktree_id, key);
+        let mut used = self.used.borrow_mut();
+        while !used.insert(raw) {
+            raw = ((raw & SYNTHETIC_MASK).wrapping_add(1) & SYNTHETIC_MASK) | SYNTHETIC_BIT;
+        }
+        let id = ProjectEntryId::from_usize(raw);
+        self.assigned.borrow_mut().insert(key.clone(), id);
+        id
+    }
+}
+
+/// FNV-1a over `"<worktree id>\0<kind>\0<key>"`.
+fn hashed_id(worktree_id: WorktreeId, key: &RowKey) -> usize {
+    let (kind, name) = match key {
+        RowKey::Folder { path } => ("folder", path),
+        RowKey::Project { path, .. } => ("project", path),
+        RowKey::SolutionFile { path } => ("file", path),
+        RowKey::Entry { path } => ("entry", path),
+    };
+    let text = format!("{}\0{kind}\0{name}", worktree_id.to_usize());
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in text.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    (hash as usize & SYNTHETIC_MASK) | SYNTHETIC_BIT
+}
+
+fn lowercase(path: &str) -> String {
+    path.to_ascii_lowercase()
+}
+
+fn directory_of(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(directory, _)| directory)
+}
+
+fn file_name_of(path: &str) -> &str {
+    path.rsplit_once('/').map_or(path, |(_, name)| name)
+}
+
+fn normalized(path: &str) -> String {
+    let mut path = path.replace('\\', "/");
+    while let Some(rest) = path.strip_prefix("./") {
+        path = rest.to_string();
+    }
+    path
+}
+
+fn tree_kind(kind: EntryKind) -> TreeEntryKind {
+    match kind {
+        EntryKind::File => TreeEntryKind::File,
+        EntryKind::Dir => TreeEntryKind::Directory,
+        EntryKind::UnloadedDir | EntryKind::PendingDir => TreeEntryKind::UnloadedDirectory,
+    }
+}
+
+/// Every path in `path`'s chain of directories, `path` itself last.
+fn prefixes_and_self(path: &str) -> impl Iterator<Item = &str> {
+    path.match_indices('/')
+        .map(|(index, _)| path.get(..index).unwrap_or_default())
+        .chain(std::iter::once(path))
+}
+
+/// The entries a layout can show: those below a project directory and the solution items, in
+/// the panel's traversal, with its ignore and hidden filters. Also the git summary of the root.
+fn collect_candidates(
+    snapshot: &Snapshot,
+    solution: &Solution,
+    repo_snapshots: &HashMap<RepositoryId, RepositorySnapshot>,
+    hide_gitignore: bool,
+    hide_hidden: bool,
+) -> (Vec<GitEntry>, GitEntry) {
+    let mut project_directories: HashSet<String> = HashSet::default();
+    let mut has_root_project = false;
+    for project in solution.projects() {
+        let directory = directory_of(&normalized(&project.path)).to_string();
+        if directory.is_empty() {
+            has_root_project = true;
+        } else {
+            project_directories.insert(lowercase(&directory));
+        }
+    }
+    let mut item_files: HashSet<String> = HashSet::default();
+    solution_files(&solution.items, &mut |path| {
+        item_files.insert(lowercase(&normalized(path)));
+    });
+    let mut ancestors: HashSet<String> = HashSet::default();
+    for path in project_directories.iter().chain(item_files.iter()) {
+        ancestors.extend(prefixes_and_self(path).map(str::to_string));
+    }
+
+    let mut root = None;
+    let mut candidates = Vec::new();
+    let mut traversal = GitTraversal::new(repo_snapshots, snapshot.entries(true, 0));
+    while let Some(entry) = traversal.entry() {
+        let lower = lowercase(entry.path.as_unix_str());
+        if entry.path.is_empty() {
+            root = Some(entry.to_owned());
+            traversal.advance();
+            continue;
+        }
+        let is_dir = entry.is_dir();
+        let relevant = has_root_project
+            || item_files.contains(&lower)
+            || prefixes_and_self(&lower).any(|prefix| project_directories.contains(prefix));
+        let visible = (!hide_gitignore || !entry.is_ignored) && (!hide_hidden || !entry.is_hidden);
+        if relevant && visible {
+            candidates.push(entry.to_owned());
+            traversal.advance();
+        } else if (relevant || !ancestors.contains(&lower)) && is_dir {
+            if !traversal.advance_to_sibling() {
+                traversal.advance();
+            }
+        } else {
+            traversal.advance();
+        }
+    }
+    let root = root.unwrap_or_else(|| GitEntry {
+        entry: snapshot.root_entry().cloned().unwrap_or_else(|| {
+            fabricated_entry(
+                None,
+                ProjectEntryId::MIN,
+                EntryKind::Dir,
+                RelPath::empty_arc(),
+            )
+        }),
+        git_summary: Default::default(),
+    });
+    (candidates, root)
+}
+
+fn solution_files<'a>(items: &'a [SolutionItem], visit: &mut dyn FnMut(&'a str)) {
+    for item in items {
+        match item {
+            SolutionItem::Folder(folder) => solution_files(&folder.items, visit),
+            SolutionItem::File(file) => visit(&file.path),
+            SolutionItem::Project(_) => {}
+        }
+    }
+}
+
+fn fabricated_entry(
+    template: Option<&Entry>,
+    id: ProjectEntryId,
+    kind: EntryKind,
+    path: Arc<RelPath>,
+) -> Entry {
+    Entry {
+        id,
+        kind,
+        path,
+        inode: 0,
+        mtime: template.and_then(|entry| entry.mtime),
+        canonical_path: None,
+        is_ignored: false,
+        is_hidden: false,
+        is_always_included: false,
+        is_external: false,
+        is_private: false,
+        size: 0,
+        char_bag: template.map(|entry| entry.char_bag).unwrap_or_default(),
+        is_fifo: false,
+    }
+}
+
+/// The entry for a row that has none on disk. The path is private to the panel; it only has to
+/// be unique and parse as a `RelPath`.
+fn fabricated_git_entry(
+    root: &Entry,
+    id: ProjectEntryId,
+    kind: EntryKind,
+    key: &RowKey,
+) -> GitEntry {
+    let (kind_name, name) = match key {
+        RowKey::Folder { path } => ("folder", path),
+        RowKey::Project { path, .. } => ("project", path),
+        RowKey::SolutionFile { path } => ("file", path),
+        RowKey::Entry { path } => ("entry", path),
+    };
+    let readable = format!("\0solution/{kind_name}/{name}");
+    let fallback = format!("\0solution/{kind_name}/{:x}", id.to_usize());
+    let path = [readable, fallback]
+        .iter()
+        .find_map(|candidate| {
+            RelPath::from_unix_str(candidate)
+                .ok()
+                .map(RelPath::into_arc)
+        })
+        .unwrap_or_else(RelPath::empty_arc);
+    GitEntry {
+        entry: fabricated_entry(Some(root), id, kind, path),
+        git_summary: Default::default(),
+    }
+}
+
+impl LayoutRequest {
+    /// Background. Loads the solution file and every present csproj (no cache), parses, collects
+    /// the `GitEntry`s under project directories and solution items, sorts them with `sort`
+    /// (the panel passes its own sort), calls `solution_tree_rows` and maps the rows to entries.
+    /// `Ok((entries, layouts))`: `entries` root first; `layouts` holds this worktree's rows,
+    /// parents and `default_expanded` (the folder ids when `first_time`, else empty).
+    /// `Err(message)`: fall back to the stock tree. Causes: the chosen file is not in the folder
+    /// any more, a file could not be read, the solution file does not parse.
+    pub async fn run(
+        self,
+        expanded: &[ProjectEntryId],
+        hide_gitignore: bool,
+        hide_hidden: bool,
+        repo_snapshots: &HashMap<RepositoryId, RepositorySnapshot>,
+        sort: impl Fn(&mut Vec<GitEntry>),
+    ) -> Result<(Vec<GitEntry>, SolutionLayouts), SharedString> {
+        let solution_file = self.choice.solution_file.clone();
+        let solution_path = RelPath::from_unix_str(&solution_file)
+            .ok()
+            .filter(|path| {
+                self.snapshot
+                    .entry_for_path(path)
+                    .is_some_and(|entry| entry.is_file())
+            })
+            .ok_or_else(|| {
+                SharedString::from(format!("{solution_file} is not in the folder any more"))
+            })?;
+        let text = self
+            .fs
+            .load(&self.snapshot.abs_path().join(solution_path.as_std_path()))
+            .await
+            .map_err(|error| {
+                SharedString::from(format!("could not read {solution_file}: {error}"))
+            })?;
+        let solution = Solution::parse(&solution_file, &text)
+            .map_err(|error| SharedString::from(format!("{solution_file}: {error:#}")))?;
+
+        let (mut candidates, root) = collect_candidates(
+            &self.snapshot,
+            &solution,
+            repo_snapshots,
+            hide_gitignore,
+            hide_hidden,
+        );
+        sort(&mut candidates);
+
+        let mut project_files = Vec::new();
+        for project in solution.projects() {
+            let wanted = lowercase(&normalized(&project.path));
+            let entry = candidates
+                .iter()
+                .find(|candidate| {
+                    candidate.is_file() && lowercase(candidate.path.as_unix_str()) == wanted
+                })
+                .map(|candidate| candidate.path.clone());
+            let loaded = match entry {
+                Some(path) => {
+                    let absolute = self.snapshot.abs_path().join(path.as_std_path());
+                    self.fs
+                        .load(&absolute)
+                        .await
+                        .and_then(|text| ProjectFile::parse(&text))
+                        .map_err(|error| log::warn!("{}: {error:#}", path.as_unix_str()))
+                        .ok()
+                }
+                None => None,
+            };
+            project_files.push(loaded);
+        }
+
+        Ok(self.layout(&solution, &project_files, candidates, root, expanded))
+    }
+
+    fn layout(
+        &self,
+        solution: &Solution,
+        project_files: &[Option<ProjectFile>],
+        candidates: Vec<GitEntry>,
+        root: GitEntry,
+        expanded: &[ProjectEntryId],
+    ) -> (Vec<GitEntry>, SolutionLayouts) {
+        let worktree_id = self.snapshot.id();
+        let ids = SyntheticIds::new(worktree_id);
+        let by_path: HashMap<String, usize> = candidates
+            .iter()
+            .enumerate()
+            .map(|(index, candidate)| (lowercase(candidate.path.as_unix_str()), index))
+            .collect();
+        let candidate_at = |path: &str| {
+            by_path
+                .get(&lowercase(path))
+                .and_then(|index| candidates.get(*index))
+        };
+        let tree_entries: Vec<TreeEntry<'_>> = candidates
+            .iter()
+            .map(|candidate| TreeEntry {
+                path: candidate.path.as_unix_str(),
+                kind: tree_kind(candidate.kind),
+            })
+            .collect();
+        let is_expanded = |key: &RowKey| {
+            let id = match key {
+                RowKey::Folder { .. } if self.first_time => return true,
+                RowKey::Folder { .. }
+                | RowKey::Project {
+                    directory: None, ..
+                } => Some(ids.id_for(key)),
+                RowKey::Project {
+                    directory: Some(directory),
+                    ..
+                } => candidate_at(directory).map(|candidate| candidate.id),
+                RowKey::Entry { path } => candidate_at(path).map(|candidate| candidate.id),
+                RowKey::SolutionFile { .. } => None,
+            };
+            id.is_some_and(|id| expanded.binary_search(&id).is_ok())
+        };
+        let project_file_refs: Vec<Option<&ProjectFile>> =
+            project_files.iter().map(Option::as_ref).collect();
+        let rows = solution_tree_rows(
+            solution,
+            &project_file_refs,
+            &tree_entries,
+            self.choice.files_mode,
+            &is_expanded,
+        );
+
+        let mut project_names: HashMap<String, &str> = HashMap::default();
+        for project in solution.projects() {
+            project_names
+                .entry(normalized(&project.path))
+                .or_insert(project.name.as_str());
+        }
+
+        let root_entry = root.entry.clone();
+        let mut layouts = SolutionLayouts::default();
+        layouts.rows.insert(
+            root.id,
+            RowInfo {
+                depth: 0,
+                role: RowRole::Root {
+                    solution_name: solution.name.clone().into(),
+                    folder_name: self.snapshot.root_name_str().to_string().into(),
+                },
+                state: RowState::Normal,
+                label: None,
+                expandable: true,
+            },
+        );
+        let mut stack = vec![root.id];
+        let mut row_ids: HashSet<ProjectEntryId> = HashSet::default();
+        row_ids.insert(root.id);
+        let mut project_rows: Vec<(ProjectEntryId, ProjectEntryId)> = Vec::new();
+        let mut entries = vec![root];
+        for row in &rows {
+            let fabricate = |kind: EntryKind| {
+                fabricated_git_entry(&root_entry, ids.id_for(&row.key), kind, &row.key)
+            };
+            let (git_entry, role, label, is_virtual) = match &row.key {
+                RowKey::Folder { path } => (
+                    fabricate(EntryKind::Dir),
+                    RowRole::Folder,
+                    Some(file_name_of(path).to_string().into()),
+                    true,
+                ),
+                RowKey::Project { path, directory } => {
+                    let project_file = (row.state != RowState::Missing)
+                        .then(|| candidate_at(path).map(|candidate| candidate.id))
+                        .flatten();
+                    let label: SharedString = project_names
+                        .get(path.as_str())
+                        .map_or_else(|| file_stem(path), |name| (*name).to_string())
+                        .into();
+                    let directory_entry = directory.as_deref().and_then(candidate_at).cloned();
+                    let is_virtual = directory_entry.is_none();
+                    if let Some(project_file) = project_file
+                        && let Some(candidate) = directory_entry.as_ref()
+                    {
+                        project_rows.push((project_file, candidate.id));
+                    }
+                    (
+                        directory_entry.unwrap_or_else(|| fabricate(EntryKind::Dir)),
+                        RowRole::Project {
+                            project_file,
+                            file_name: file_name_of(path).to_string().into(),
+                            directory_entry: !is_virtual,
+                        },
+                        Some(label),
+                        is_virtual,
+                    )
+                }
+                RowKey::SolutionFile { path } => {
+                    let present = (row.state != RowState::Missing)
+                        .then(|| candidate_at(path).cloned())
+                        .flatten();
+                    let is_virtual = present.is_none();
+                    (
+                        present.unwrap_or_else(|| fabricate(EntryKind::File)),
+                        RowRole::SolutionFile,
+                        None,
+                        is_virtual,
+                    )
+                }
+                RowKey::Entry { path } => {
+                    let Some(candidate) = candidate_at(path) else {
+                        continue;
+                    };
+                    (candidate.clone(), RowRole::Entry, None, false)
+                }
+            };
+            let id = git_entry.id;
+            if !row_ids.insert(id) {
+                log::error!("solution view: duplicate row for {:?}", row.key);
+                continue;
+            }
+            if let RowRole::Project {
+                project_file: Some(project_file),
+                ..
+            } = &role
+                && is_virtual
+            {
+                project_rows.push((*project_file, id));
+            }
+            stack.truncate(row.depth.max(1));
+            if let Some(parent) = stack.last() {
+                layouts.parents.insert(id, *parent);
+            }
+            stack.push(id);
+            if is_virtual {
+                layouts.virtual_worktrees.insert(id, worktree_id);
+            }
+            if matches!(
+                role,
+                RowRole::Project {
+                    directory_entry: true,
+                    ..
+                }
+            ) {
+                layouts.project_directories.insert(id);
+            }
+            layouts.rows.insert(
+                id,
+                RowInfo {
+                    depth: row.depth,
+                    role,
+                    state: row.state,
+                    label,
+                    expandable: row.expanded.is_some(),
+                },
+            );
+            entries.push(git_entry);
+        }
+        for (project_file, project_row) in project_rows {
+            if !row_ids.contains(&project_file) {
+                layouts.stand_ins.insert(project_file, project_row);
+            }
+        }
+
+        let keys = planned_project_keys(solution, &tree_entries);
+        let mut walk = ChainWalk {
+            worktree_id,
+            ids: &ids,
+            keys: &keys,
+            next_project: 0,
+            seen_files: HashSet::default(),
+            chains: Vec::new(),
+            folders: Vec::new(),
+        };
+        let present = |path: &str| candidate_at(path).is_some_and(|candidate| candidate.is_file());
+        walk.visit(&solution.items, "", &mut Vec::new(), &present);
+        layouts.ancestor_chains = walk.chains;
+        if self.first_time {
+            layouts.default_expanded = walk.folders;
+        }
+        layouts
+            .active
+            .push((worktree_id, self.choice.solution_file.clone()));
+        (entries, layouts)
+    }
+}
+
+fn file_stem(path: &str) -> String {
+    let name = file_name_of(path);
+    name.rsplit_once('.')
+        .map_or(name, |(stem, _)| stem)
+        .to_string()
+}
+
+/// Walks the solution in document order and records, for every project directory and solution
+/// item, the solution folders (and for a root-level project its own row) that must be expanded
+/// to see it.
+struct ChainWalk<'a> {
+    worktree_id: WorktreeId,
+    ids: &'a SyntheticIds,
+    keys: &'a [RowKey],
+    next_project: usize,
+    seen_files: HashSet<String>,
+    chains: Vec<AncestorChain>,
+    folders: Vec<ProjectEntryId>,
+}
+
+impl ChainWalk<'_> {
+    fn visit(
+        &mut self,
+        items: &[SolutionItem],
+        folder_path: &str,
+        chain: &mut Vec<ProjectEntryId>,
+        present: &dyn Fn(&str) -> bool,
+    ) {
+        for item in items {
+            match item {
+                SolutionItem::Folder(folder) => {
+                    let path = if folder_path.is_empty() {
+                        folder.name.clone()
+                    } else {
+                        format!("{folder_path}/{}", folder.name)
+                    };
+                    let id = self.ids.id_for(&RowKey::Folder { path: path.clone() });
+                    self.folders.push(id);
+                    chain.push(id);
+                    self.visit(&folder.items, &path, chain, present);
+                    chain.pop();
+                }
+                SolutionItem::File(file) => {
+                    let path = normalized(&file.path);
+                    if present(&path) && self.seen_files.insert(lowercase(&path)) {
+                        self.chains.push(AncestorChain {
+                            worktree_id: self.worktree_id,
+                            path: lowercase(&path),
+                            rows: chain.clone(),
+                        });
+                    }
+                }
+                SolutionItem::Project(_) => {
+                    let key = self.keys.get(self.next_project);
+                    self.next_project += 1;
+                    match key {
+                        Some(RowKey::Project {
+                            directory: Some(directory),
+                            ..
+                        }) => self.chains.push(AncestorChain {
+                            worktree_id: self.worktree_id,
+                            path: lowercase(directory),
+                            rows: chain.clone(),
+                        }),
+                        Some(
+                            key @ RowKey::Project {
+                                path,
+                                directory: None,
+                            },
+                        ) if directory_of(path).is_empty() && present(path) => {
+                            let mut rows = chain.clone();
+                            rows.push(self.ids.id_for(key));
+                            self.chains.push(AncestorChain {
+                                worktree_id: self.worktree_id,
+                                path: String::new(),
+                                rows,
+                            });
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl SolutionLayouts {
+    /// For every worktree `prepare` was called for: what the root toggle shows. Replaces any
+    /// earlier value for the worktree.
+    pub fn set_root(
+        &mut self,
+        worktree_id: WorktreeId,
+        solution_files: Vec<String>,
+        choice: Option<SolutionChoice>,
+    ) {
+        self.roots.insert(
+            worktree_id,
+            RootInfo {
+                solution_files,
+                choice,
+                error: None,
+            },
+        );
+    }
+
+    /// A failed layout: keeps the message for the toggle's tooltip; the worktree stays stock.
+    pub fn set_error(&mut self, worktree_id: WorktreeId, error: SharedString) {
+        self.roots.entry(worktree_id).or_default().error = Some(error);
+    }
+
+    /// Merges the fragment `run` returned and marks its worktree active. The roots stay as
+    /// `set_root` left them.
+    pub fn extend(&mut self, fragment: SolutionLayouts) {
+        self.rows.extend(fragment.rows);
+        self.parents.extend(fragment.parents);
+        self.project_directories
+            .extend(fragment.project_directories);
+        self.stand_ins.extend(fragment.stand_ins);
+        self.ancestor_chains.extend(fragment.ancestor_chains);
+        self.default_expanded.extend(fragment.default_expanded);
+        self.virtual_worktrees.extend(fragment.virtual_worktrees);
+        self.active.extend(fragment.active);
+    }
+
+    /// The "new file" editor row: inserted into `entries` after `parent_id` (a row of this
+    /// layout) at depth parent+1, and recorded with that parent. False if the parent is not a row.
+    pub fn insert_new_entry(
+        &mut self,
+        entries: &mut Vec<GitEntry>,
+        parent_id: ProjectEntryId,
+        entry: GitEntry,
+    ) -> bool {
+        let Some(parent_depth) = self.rows.get(&parent_id).map(|row| row.depth) else {
+            return false;
+        };
+        let Some(position) = entries
+            .iter()
+            .position(|candidate| candidate.id == parent_id)
+        else {
+            return false;
+        };
+        let id = entry.id;
+        entries.insert(position + 1, entry);
+        self.rows.insert(
+            id,
+            RowInfo {
+                depth: parent_depth + 1,
+                role: RowRole::Entry,
+                state: RowState::Normal,
+                label: None,
+                expandable: false,
+            },
+        );
+        self.parents.insert(id, parent_id);
+        true
+    }
+
+    /// Solution folders to expand because this solution is shown for the first time in the
+    /// session (empty otherwise).
+    pub fn default_expanded(&self) -> &[ProjectEntryId] {
+        &self.default_expanded
+    }
+
+    /// (worktree, solution file) of every worktree whose layout is active.
+    pub fn active_solutions(&self) -> impl Iterator<Item = (WorktreeId, &str)> {
+        self.active
+            .iter()
+            .map(|(worktree_id, file)| (*worktree_id, file.as_str()))
+    }
+
+    pub fn row(&self, entry_id: ProjectEntryId) -> Option<&RowInfo> {
+        self.rows.get(&entry_id)
+    }
+
+    /// Folder, detached project or missing solution item: a row with no worktree entry.
+    pub fn is_virtual(&self, entry_id: ProjectEntryId) -> bool {
+        self.virtual_worktrees.contains_key(&entry_id)
+    }
+
+    /// A project row that is the real directory (the guards of rename, delete and the like).
+    pub fn is_project_directory(&self, entry_id: ProjectEntryId) -> bool {
+        self.project_directories.contains(&entry_id)
+    }
+
+    pub fn worktree_for_virtual(&self, entry_id: ProjectEntryId) -> Option<WorktreeId> {
+        self.virtual_worktrees.get(&entry_id).copied()
+    }
+
+    pub fn any_active(&self) -> bool {
+        !self.active.is_empty()
+    }
+
+    /// The row above on screen: the nearest earlier row with depth one less, recorded when the
+    /// layout was built. `None` for the root row and for rows outside a layout.
+    pub fn visual_parent(&self, entry_id: ProjectEntryId) -> Option<ProjectEntryId> {
+        self.parents.get(&entry_id).copied()
+    }
+
+    /// The project row to select instead of the csproj; `Some` only while the csproj has no row
+    /// on screen.
+    pub fn stand_in_for_project_file(
+        &self,
+        csproj_entry_id: ProjectEntryId,
+    ) -> Option<ProjectEntryId> {
+        self.stand_ins.get(&csproj_entry_id).copied()
+    }
+
+    /// Virtual rows to expand so the file at `path` is visible (solution folders and a
+    /// root-level project's row), outermost first.
+    pub fn virtual_ancestors(
+        &self,
+        worktree_id: WorktreeId,
+        path: &RelPath,
+    ) -> Vec<ProjectEntryId> {
+        let lower = lowercase(path.as_unix_str());
+        self.ancestor_chains
+            .iter()
+            .filter(|chain| {
+                chain.worktree_id == worktree_id
+                    && (chain.path.is_empty()
+                        || lower == chain.path
+                        || lower
+                            .strip_prefix(&chain.path)
+                            .is_some_and(|rest| rest.starts_with('/')))
+            })
+            .max_by_key(|chain| chain.path.len())
+            .map(|chain| chain.rows.clone())
+            .unwrap_or_default()
+    }
+
+    /// `Some` when the root has solution files or a stored choice (so the toggle exists in
+    /// file-system mode and after a failed load); `None` otherwise.
+    pub fn root_toggle(&self, worktree_id: WorktreeId) -> Option<RootToggle> {
+        self.roots.get(&worktree_id).map(|root| RootToggle {
+            solution_files: root.solution_files.clone(),
+            choice: root.choice.clone(),
+            error: root.error.clone(),
+        })
+    }
+}
+
+/// Called with the new choice: `None` is file-system mode.
+pub type SelectChoice = Rc<dyn Fn(Option<SolutionChoice>, &mut Window, &mut App)>;
+
+fn project_files_choice(solution_file: String) -> SolutionChoice {
+    SolutionChoice {
+        solution_file,
+        files_mode: ProjectFilesMode::ProjectFiles,
+    }
+}
+
+/// "File System" and one entry per solution file; the active choice is checked.
+fn choice_menu(
+    window: &mut Window,
+    cx: &mut App,
+    files: Vec<String>,
+    chosen: Option<String>,
+    files_mode: ProjectFilesMode,
+    on_select: SelectChoice,
+) -> Entity<ContextMenu> {
+    ContextMenu::build(window, cx, move |mut menu, _, _| {
+        menu = menu.toggleable_entry(
+            "File System",
+            chosen.is_none(),
+            IconPosition::Start,
+            None,
+            {
+                let on_select = on_select.clone();
+                move |window, cx| on_select(None, window, cx)
+            },
+        );
+        for file in files {
+            let on_select = on_select.clone();
+            let toggled = chosen.as_deref() == Some(file.as_str());
+            menu = menu.toggleable_entry(
+                file.clone(),
+                toggled,
+                IconPosition::Start,
+                None,
+                move |window, cx| {
+                    on_select(
+                        Some(SolutionChoice {
+                            solution_file: file.clone(),
+                            files_mode,
+                        }),
+                        window,
+                        cx,
+                    )
+                },
+            );
+        }
+        menu
+    })
+}
+
+/// The button on the root row. `hover_group` makes it visible only while that group is hovered.
+/// One solution file: a click switches between the two modes. Several: a click opens a menu with
+/// "File System" and each file.
+pub fn render_root_toggle(
+    toggle: RootToggle,
+    hover_group: Option<&'static str>,
+    on_select: SelectChoice,
+) -> AnyElement {
+    let active = toggle.choice.is_some() && toggle.error.is_none();
+    let tooltip: SharedString = match (&toggle.error, active) {
+        (Some(error), _) => format!("Solution failed to load: {error}").into(),
+        (None, true) => "Switch to file system view".into(),
+        (None, false) => "Switch to solution view".into(),
+    };
+    let button = IconButton::new("solution-toggle", IconName::FileTree)
+        .icon_size(IconSize::Small)
+        .when(active, |button| button.icon_color(Color::Accent))
+        .when_some(hover_group, |button, group| button.visible_on_hover(group));
+
+    if toggle.solution_files.len() > 1 {
+        let files_mode = toggle
+            .choice
+            .as_ref()
+            .map_or(ProjectFilesMode::ProjectFiles, |choice| choice.files_mode);
+        let chosen = toggle
+            .choice
+            .as_ref()
+            .filter(|_| active)
+            .map(|choice| choice.solution_file.clone());
+        let menu = PopoverMenu::new("solution-toggle-menu")
+            .trigger_with_tooltip(button, Tooltip::text(tooltip))
+            .menu(move |window, cx| {
+                Some(choice_menu(
+                    window,
+                    cx,
+                    toggle.solution_files.clone(),
+                    chosen.clone(),
+                    files_mode,
+                    on_select.clone(),
+                ))
+            });
+        return div()
+            .debug_selector(|| "solution-toggle".into())
+            .child(menu)
+            .into_any_element();
+    }
+
+    let file = toggle.solution_files.into_iter().next();
+    let was_chosen = toggle.choice.is_some();
+    let button = button
+        .toggle_state(active)
+        .tooltip(Tooltip::text(tooltip))
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            let next = if was_chosen {
+                None
+            } else {
+                file.clone().map(project_files_choice)
+            };
+            on_select(next, window, cx);
+        });
+    div()
+        .debug_selector(|| "solution-toggle".into())
+        .child(button)
+        .into_any_element()
+}
+
+/// The two sub-modes, as entries of the root row's and a project row's context menu.
+pub fn extend_context_menu(
+    menu: ContextMenu,
+    active: &SolutionChoice,
+    on_select: SelectChoice,
+) -> ContextMenu {
+    let mut menu = menu;
+    for (label, files_mode) in [
+        ("Project Files", ProjectFilesMode::ProjectFiles),
+        ("Show All Files", ProjectFilesMode::AllFiles),
+    ] {
+        let on_select = on_select.clone();
+        let solution_file = active.solution_file.clone();
+        menu = menu.toggleable_entry(
+            label,
+            active.files_mode == files_mode,
+            IconPosition::Start,
+            None,
+            move |window, cx| {
+                on_select(
+                    Some(SolutionChoice {
+                        solution_file: solution_file.clone(),
+                        files_mode,
+                    }),
+                    window,
+                    cx,
+                )
+            },
+        );
+    }
+    menu.separator()
+}
+
+/// The root row's label: the solution name, then the folder name dimmed.
+pub fn root_label(
+    solution_name: &str,
+    folder_name: &str,
+    solution_color: Color,
+    bold: bool,
+) -> AnyElement {
+    h_flex()
+        .gap_1()
+        .child(
+            Label::new(solution_name.to_string())
+                .single_line()
+                .color(solution_color)
+                .when(bold, |label| label.weight(gpui::FontWeight::SEMIBOLD)),
+        )
+        .child(
+            Label::new(folder_name.to_string())
+                .single_line()
+                .color(Color::Disabled)
+                .when(bold, |label| label.weight(gpui::FontWeight::SEMIBOLD)),
+        )
+        .into_any_element()
+}
+
+pub fn solution_icon(solution_file: &str, cx: &App) -> Option<SharedString> {
+    FileIcons::get_icon(Path::new(solution_file), cx)
+}
+
+pub fn project_icon(project_file_name: &str, cx: &App) -> Option<SharedString> {
+    FileIcons::get_icon(Path::new(project_file_name), cx)
+}
+
+/// Opens a project file in the editor without going through the panel's `OpenedEntry` event.
+pub fn open_project_file(
+    workspace: &WeakEntity<Workspace>,
+    path: ProjectPath,
+    focus: bool,
+    allow_preview: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    workspace
+        .update(cx, |workspace, cx| {
+            workspace
+                .open_path_preview(path, None, focus, allow_preview, true, window, cx)
+                .detach_and_prompt_err("Failed to open file", window, cx, |_, _, _| None);
+        })
+        .log_err();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fs::FakeFs;
+    use gpui::TestAppContext;
+    use pretty_assertions::assert_eq;
+    use serde_json::json;
+    use util::{path, paths::compare_rel_paths};
+
+    // zed-dotnet-plan/design/fixtures/W2/VendorSmart.Core.Api.slnx (a copy of
+    // zed-dotnet-target/VendorSmart.Core.Api.slnx)
+    const REAL_SLNX: &str = include_str!("../fixtures/VendorSmart.Core.Api.slnx");
+
+    // synthetic
+    const SAMPLE_SLNX: &str = r#"<Solution>
+  <Folder Name="/Apps/">
+    <Project Path="src/App/App.csproj" />
+  </Folder>
+  <Folder Name="/Solution Items/">
+    <File Path="README.md" />
+  </Folder>
+  <Project Path="src/Lib/Lib.csproj" />
+  <Project Path="src/Gone/Gone.csproj" />
+</Solution>"#;
+    // synthetic
+    const APP_CSPROJ: &str = r#"<Project Sdk="Microsoft.NET.Sdk"></Project>"#;
+    // synthetic
+    const LIB_CSPROJ: &str = r#"<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup><Compile Remove="Hidden.cs" /></ItemGroup>
+</Project>"#;
+
+    fn sample_tree() -> serde_json::Value {
+        json!({
+            ".gitignore": "bin/\nobj/\n",
+            "Sample.slnx": SAMPLE_SLNX,
+            "README.md": "readme",
+            "docs": { "notes.txt": "notes" },
+            "src": {
+                "App": {
+                    "App.csproj": APP_CSPROJ,
+                    "Program.cs": "class Program {}",
+                    "bin": { "Debug": { "App.dll": "binary" } },
+                    "obj": { "project.assets.json": "{}" },
+                },
+                "Lib": {
+                    "Lib.csproj": LIB_CSPROJ,
+                    "Greeter.cs": "class Greeter {}",
+                    "Hidden.cs": "class Hidden {}",
+                    "Core": { "A.cs": "class A {}" },
+                },
+            },
+        })
+    }
+
+    struct Harness {
+        fs: Arc<FakeFs>,
+        worktree_id: WorktreeId,
+        snapshot: Snapshot,
+    }
+
+    async fn harness(cx: &mut TestAppContext, root: &str, tree: serde_json::Value) -> Harness {
+        cx.update(|cx| {
+            workspace::AppState::test(cx);
+        });
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(root, tree).await;
+        let project = project::Project::test(fs.clone(), [Path::new(root)], cx).await;
+        cx.run_until_parked();
+        let (worktree_id, snapshot) = project.read_with(cx, |project, cx| {
+            let worktree = project
+                .visible_worktrees(cx)
+                .next()
+                .expect("the project has a worktree")
+                .read(cx);
+            (worktree.id(), worktree.snapshot())
+        });
+        Harness {
+            fs,
+            worktree_id,
+            snapshot,
+        }
+    }
+
+    impl Harness {
+        fn request(
+            &self,
+            solution_file: &str,
+            files_mode: ProjectFilesMode,
+            first_time: bool,
+        ) -> LayoutRequest {
+            LayoutRequest {
+                snapshot: self.snapshot.clone(),
+                fs: self.fs.clone(),
+                choice: SolutionChoice {
+                    solution_file: solution_file.to_string(),
+                    files_mode,
+                },
+                first_time,
+            }
+        }
+
+        fn entry_id(&self, path: &str) -> ProjectEntryId {
+            self.snapshot
+                .entry_for_path(RelPath::from_unix_str(path).expect("a relative path"))
+                .unwrap_or_else(|| panic!("no entry for {path}"))
+                .id
+        }
+
+        async fn run(
+            &self,
+            request: LayoutRequest,
+            expanded: &[&str],
+        ) -> Result<(Vec<GitEntry>, SolutionLayouts), SharedString> {
+            let mut expanded: Vec<ProjectEntryId> =
+                expanded.iter().map(|path| self.entry_id(path)).collect();
+            expanded.sort();
+            request
+                .run(
+                    &expanded,
+                    false,
+                    false,
+                    &HashMap::default(),
+                    sort_like_the_panel,
+                )
+                .await
+        }
+    }
+
+    fn sort_like_the_panel(entries: &mut Vec<GitEntry>) {
+        entries.sort_by(|left, right| {
+            compare_rel_paths((&left.path, left.is_file()), (&right.path, right.is_file()))
+        });
+    }
+
+    /// One line per entry: indentation by depth, the label, the arrow of a directory-like row
+    /// that has expansion state and the state.
+    fn describe(entries: &[GitEntry], layouts: &SolutionLayouts) -> Vec<String> {
+        entries
+            .iter()
+            .map(|entry| {
+                let row = layouts.row(entry.id).expect("every entry is a row");
+                let name = match (&row.role, &row.label) {
+                    (
+                        RowRole::Root {
+                            solution_name,
+                            folder_name,
+                        },
+                        _,
+                    ) => {
+                        format!("{solution_name}  {folder_name}")
+                    }
+                    (_, Some(label)) => label.to_string(),
+                    (_, None) => entry.path.file_name().unwrap_or_default().to_string(),
+                };
+                let state = match row.state {
+                    RowState::Normal => "",
+                    RowState::Muted => " (muted)",
+                    RowState::Missing => " (missing)",
+                };
+                format!("{}{name}{state}", "  ".repeat(row.depth))
+            })
+            .collect()
+    }
+
+    #[gpui::test]
+    async fn layout_maps_rows_to_entries(cx: &mut TestAppContext) {
+        let harness = harness(cx, path!("/g1"), sample_tree()).await;
+        let bin = harness
+            .snapshot
+            .entry_for_path(RelPath::from_unix_str("src/App/bin").unwrap());
+        assert!(
+            bin.is_some_and(|entry| entry.is_ignored && entry.kind.is_unloaded()),
+            "{bin:?}"
+        );
+
+        let (entries, layouts) = harness
+            .run(
+                harness.request("Sample.slnx", ProjectFilesMode::ProjectFiles, true),
+                &["src/App", "src/Lib", "src/Lib/Core"],
+            )
+            .await
+            .expect("the layout builds");
+        let (all_entries, all_layouts) = harness
+            .run(
+                harness.request("Sample.slnx", ProjectFilesMode::AllFiles, true),
+                &["src/App", "src/Lib", "src/Lib/Core"],
+            )
+            .await
+            .expect("the layout builds");
+
+        assert_eq!(
+            describe(&entries, &layouts),
+            [
+                "Sample  g1",
+                "  Apps",
+                "    App",
+                "      Program.cs",
+                "  Solution Items",
+                "    README.md",
+                "  Lib",
+                "    Core",
+                "      A.cs",
+                "    Greeter.cs",
+                "  Gone (missing)",
+            ]
+        );
+        assert_eq!(
+            describe(&all_entries, &all_layouts),
+            [
+                "Sample  g1",
+                "  Apps",
+                "    App",
+                "      bin (muted)",
+                "      obj (muted)",
+                "      App.csproj (muted)",
+                "      Program.cs",
+                "  Solution Items",
+                "    README.md",
+                "  Lib",
+                "    Core",
+                "      A.cs",
+                "    Greeter.cs",
+                "    Hidden.cs (muted)",
+                "    Lib.csproj (muted)",
+                "  Gone (missing)",
+            ]
+        );
+        for entries in [&entries, &all_entries] {
+            assert_eq!(entries[0].path.as_unix_str(), "");
+            let ids: HashSet<ProjectEntryId> = entries.iter().map(|entry| entry.id).collect();
+            assert_eq!(ids.len(), entries.len(), "an id repeats");
+        }
+        let layouts = &layouts;
+        let id_of = |label: &str| {
+            entries
+                .iter()
+                .find(|entry| {
+                    layouts
+                        .row(entry.id)
+                        .is_some_and(|row| row.label.as_deref() == Some(label))
+                })
+                .map(|entry| entry.id)
+                .unwrap_or_else(|| panic!("no row {label}"))
+        };
+        for label in ["Apps", "Solution Items", "Gone"] {
+            let id = id_of(label).to_usize();
+            assert!(id & SYNTHETIC_BIT != 0, "{label} is not synthetic");
+            assert_ne!(id, usize::MAX);
+            assert!(layouts.is_virtual(ProjectEntryId::from_usize(id)));
+        }
+        assert_eq!(id_of("App"), harness.entry_id("src/App"));
+        assert!(layouts.is_project_directory(id_of("App")));
+        assert!(!layouts.is_virtual(id_of("App")));
+        assert_eq!(
+            layouts.row(id_of("Gone")).map(|row| row.state),
+            Some(RowState::Missing)
+        );
+        assert_eq!(layouts.default_expanded().len(), 2);
+    }
+
+    #[gpui::test]
+    async fn synthetic_ids_are_stable_distinct_and_per_worktree(_cx: &mut TestAppContext) {
+        let solution = Solution::parse("VendorSmart.Core.Api.slnx", REAL_SLNX).unwrap();
+        let mut keys: Vec<RowKey> = ["Common", "Legacy", "Modules", "Solution Items"]
+            .iter()
+            .map(|name| RowKey::Folder {
+                path: name.to_string(),
+            })
+            .collect();
+        keys.extend(solution.items.iter().filter_map(|item| match item {
+            SolutionItem::Project(project) => Some(RowKey::Project {
+                path: project.path.clone(),
+                directory: None,
+            }),
+            _ => None,
+        }));
+        assert_eq!(keys.len(), 9);
+        let worktree = WorktreeId::from_usize(1);
+
+        let first = SyntheticIds::new(worktree);
+        let ids: Vec<ProjectEntryId> = keys.iter().map(|key| first.id_for(key)).collect();
+        let reversed = SyntheticIds::new(worktree);
+        let mut reversed_ids: Vec<ProjectEntryId> =
+            keys.iter().rev().map(|key| reversed.id_for(key)).collect();
+        reversed_ids.reverse();
+        let other_worktree = SyntheticIds::new(WorktreeId::from_usize(2));
+
+        assert_eq!(ids.iter().collect::<HashSet<_>>().len(), keys.len());
+        assert_eq!(
+            ids, reversed_ids,
+            "an id depends on the key, not on the order"
+        );
+        assert_eq!(ids[0], first.id_for(&keys[0]));
+        for (key, id) in keys.iter().zip(&ids) {
+            assert!(id.to_usize() & SYNTHETIC_BIT != 0);
+            assert_ne!(*id, ProjectEntryId::MAX);
+            assert_ne!(other_worktree.id_for(key), *id);
+        }
+        let collision_free: HashSet<usize> =
+            keys.iter().map(|key| hashed_id(worktree, key)).collect();
+        assert_eq!(collision_free.len(), keys.len());
+    }
+
+    #[gpui::test]
+    async fn colliding_keys_are_probed_to_distinct_ids(_cx: &mut TestAppContext) {
+        // synthetic: a pre-filled `used` set stands in for a hash collision
+        let worktree = WorktreeId::from_usize(1);
+        let key = RowKey::Folder {
+            path: "Common".into(),
+        };
+        let ids = SyntheticIds::new(worktree);
+        let natural = hashed_id(worktree, &key);
+        ids.used.borrow_mut().insert(natural);
+
+        let probed = ids.id_for(&key).to_usize();
+
+        assert_ne!(probed, natural);
+        assert!(probed & SYNTHETIC_BIT != 0);
+        assert_ne!(probed, usize::MAX);
+        assert_eq!(ids.id_for(&key).to_usize(), probed);
+    }
+
+    #[gpui::test]
+    async fn choice_round_trips_through_the_key_value_store(cx: &mut TestAppContext) {
+        let worktree = WorktreeId::from_usize(7);
+        let path = Path::new("/g3-round-trip");
+        let choice = SolutionChoice {
+            solution_file: "Beta.slnx".into(),
+            files_mode: ProjectFilesMode::AllFiles,
+        };
+        let mut view = SolutionView::new();
+
+        cx.update(|cx| view.set_choice(worktree, path, Some(choice.clone()), cx));
+        cx.run_until_parked();
+        let mut restored = SolutionView::new();
+        cx.update(|cx| restored.restore(worktree, path, cx));
+        assert_eq!(restored.choice(worktree), Some(&choice));
+
+        cx.update(|cx| view.set_choice(worktree, path, None, cx));
+        cx.run_until_parked();
+        cx.update(|cx| restored.restore(worktree, path, cx));
+        assert_eq!(restored.choice(worktree), None);
+
+        let garbage_path = Path::new("/g3-garbage");
+        for garbage in [
+            "not json",
+            "{\"solution\":1}",
+            "{\"solution\":\"a.sln\",\"files\":\"some\"}",
+        ] {
+            let store = cx.update(|cx| KeyValueStore::global(cx));
+            store
+                .scoped(STORE_NAMESPACE)
+                .write(store_key(garbage_path), garbage.to_string())
+                .await
+                .expect("the store accepts text");
+            cx.update(|cx| restored.restore(worktree, garbage_path, cx));
+            assert_eq!(restored.choice(worktree), None, "{garbage}");
+        }
+    }
+
+    fn fs_of(harness: &Harness) -> Option<Arc<dyn Fs>> {
+        Some(harness.fs.clone())
+    }
+
+    #[gpui::test]
+    async fn prepare_lists_solution_files_without_a_choice(cx: &mut TestAppContext) {
+        let single = harness(
+            cx,
+            path!("/g4-one"),
+            json!({ "Sample.slnx": SAMPLE_SLNX, "a.txt": "" }),
+        )
+        .await;
+        let several = harness(
+            cx,
+            path!("/g4-two"),
+            json!({ "Beta.slnx": SAMPLE_SLNX, "alpha.sln": "", "notes.sln.bak": "", "dir.sln": { "x": "" } }),
+        )
+        .await;
+        let none = harness(cx, path!("/g4-none"), json!({ "a.txt": "" })).await;
+        let mut view = SolutionView::new();
+
+        let (files, request) =
+            view.prepare(single.worktree_id, &single.snapshot, fs_of(&single), false);
+        assert_eq!(
+            (files, request.is_some()),
+            (vec!["Sample.slnx".to_string()], false)
+        );
+
+        let (files, request) = view.prepare(
+            several.worktree_id,
+            &several.snapshot,
+            fs_of(&several),
+            false,
+        );
+        assert_eq!(
+            (files, request.is_some()),
+            (
+                vec!["alpha.sln".to_string(), "Beta.slnx".to_string()],
+                false
+            )
+        );
+
+        let (files, request) = view.prepare(none.worktree_id, &none.snapshot, fs_of(&none), false);
+        assert_eq!((files, request.is_some()), (Vec::new(), false));
+
+        // The three worktrees have distinct ids only through their roots; use one id with a choice.
+        let id = single.worktree_id;
+        view.choices.insert(
+            id,
+            SolutionChoice {
+                solution_file: "Sample.slnx".into(),
+                files_mode: ProjectFilesMode::ProjectFiles,
+            },
+        );
+        let (files, request) = view.prepare(id, &single.snapshot, fs_of(&single), false);
+        assert_eq!(files, ["Sample.slnx"]);
+        assert!(request.is_some_and(|request| request.first_time));
+
+        let remote = view.prepare(id, &single.snapshot, None, false);
+        assert_eq!((remote.0, remote.1.is_some()), (Vec::new(), false));
+        let hidden = view.prepare(id, &single.snapshot, fs_of(&single), true);
+        assert_eq!((hidden.0, hidden.1.is_some()), (Vec::new(), false));
+
+        view.mark_shown(id, "Sample.slnx");
+        let (_, request) = view.prepare(id, &single.snapshot, fs_of(&single), false);
+        assert!(request.is_some_and(|request| !request.first_time));
+        view.mark_shown(id, "Other.slnx");
+        view.choices.insert(
+            id,
+            SolutionChoice {
+                solution_file: "Beta.slnx".into(),
+                files_mode: ProjectFilesMode::ProjectFiles,
+            },
+        );
+        let (_, request) = view.prepare(id, &single.snapshot, fs_of(&single), false);
+        assert!(request.is_some_and(|request| request.first_time));
+    }
+
+    #[gpui::test]
+    async fn malformed_solution_falls_back_with_an_error(cx: &mut TestAppContext) {
+        let mut tree = sample_tree();
+        tree["Broken.slnx"] = json!("<Solution><Folder");
+        tree["src"]["Lib"]["Lib.csproj"] = json!("<Project Sdk=\"Microsoft.NET.Sdk\"");
+        let harness = harness(cx, path!("/g5"), tree).await;
+
+        let malformed = harness
+            .run(
+                harness.request("Broken.slnx", ProjectFilesMode::ProjectFiles, true),
+                &[],
+            )
+            .await;
+        let missing = harness
+            .run(
+                harness.request("Gone.slnx", ProjectFilesMode::ProjectFiles, true),
+                &[],
+            )
+            .await;
+        let lenient = harness
+            .run(
+                harness.request("Sample.slnx", ProjectFilesMode::ProjectFiles, true),
+                &["src/Lib"],
+            )
+            .await
+            .expect("a malformed csproj does not fail the layout");
+
+        let message = malformed.err().expect("a malformed solution fails");
+        assert!(message.starts_with("Broken.slnx: "), "{message}");
+        let message = missing.err().expect("a missing solution file fails");
+        assert_eq!(message, "Gone.slnx is not in the folder any more");
+        let (entries, layouts) = lenient;
+        let lib: Vec<String> = describe(&entries, &layouts)
+            .into_iter()
+            .skip_while(|line| line != "  Lib")
+            .take(6)
+            .collect();
+        assert_eq!(
+            lib,
+            [
+                "  Lib",
+                "    Core",
+                "    Greeter.cs",
+                "    Hidden.cs",
+                "    Lib.csproj",
+                "  Gone (missing)",
+            ]
+        );
+
+        let mut layouts = SolutionLayouts::default();
+        let choice = SolutionChoice {
+            solution_file: "Broken.slnx".into(),
+            files_mode: ProjectFilesMode::ProjectFiles,
+        };
+        layouts.set_root(
+            harness.worktree_id,
+            vec!["Broken.slnx".into()],
+            Some(choice.clone()),
+        );
+        layouts.set_error(harness.worktree_id, "boom".into());
+        let toggle = layouts
+            .root_toggle(harness.worktree_id)
+            .expect("a toggle exists");
+        assert_eq!(toggle.choice, Some(choice));
+        assert_eq!(toggle.error.as_deref(), Some("boom"));
+        assert!(!layouts.any_active());
+        assert_eq!(layouts.root_toggle(WorktreeId::from_usize(99)), None);
+    }
+
+    #[gpui::test]
+    async fn first_time_run_default_expands_the_folders_once(cx: &mut TestAppContext) {
+        let harness = harness(cx, path!("/g6"), sample_tree()).await;
+
+        let (first_entries, first) = harness
+            .run(
+                harness.request("Sample.slnx", ProjectFilesMode::ProjectFiles, true),
+                &[],
+            )
+            .await
+            .expect("the layout builds");
+        let (later_entries, later) = harness
+            .run(
+                harness.request("Sample.slnx", ProjectFilesMode::ProjectFiles, false),
+                &[],
+            )
+            .await
+            .expect("the layout builds");
+
+        assert_eq!(first.default_expanded().len(), 2);
+        assert_eq!(
+            describe(&first_entries, &first),
+            [
+                "Sample  g6",
+                "  Apps",
+                "    App",
+                "  Solution Items",
+                "    README.md",
+                "  Lib",
+                "  Gone (missing)",
+            ]
+        );
+        assert!(later.default_expanded().is_empty());
+        assert_eq!(
+            describe(&later_entries, &later),
+            [
+                "Sample  g6",
+                "  Apps",
+                "  Solution Items",
+                "  Lib",
+                "  Gone (missing)"
+            ]
+        );
+        assert_eq!(
+            first.active_solutions().collect::<Vec<_>>(),
+            [(harness.worktree_id, "Sample.slnx")]
+        );
+    }
+
+    #[gpui::test]
+    async fn new_entry_row_is_inserted_below_its_parent(cx: &mut TestAppContext) {
+        let harness = harness(cx, path!("/g7"), sample_tree()).await;
+        let (mut entries, mut layouts) = harness
+            .run(
+                harness.request("Sample.slnx", ProjectFilesMode::ProjectFiles, true),
+                &["src/Lib", "src/Lib/Core"],
+            )
+            .await
+            .expect("the layout builds");
+        let core = harness.entry_id("src/Lib/Core");
+        let core_entry = entries
+            .iter()
+            .find(|entry| entry.id == core)
+            .expect("Core is a row")
+            .clone();
+        let new_entry = GitEntry {
+            entry: fabricated_entry(
+                Some(&core_entry),
+                ProjectEntryId::MAX,
+                EntryKind::File,
+                RelPath::from_unix_str("src/Lib/Core/\0")
+                    .unwrap()
+                    .into_arc(),
+            ),
+            git_summary: Default::default(),
+        };
+
+        assert!(layouts.insert_new_entry(&mut entries, core, new_entry.clone()));
+        assert!(!layouts.insert_new_entry(
+            &mut entries,
+            ProjectEntryId::from_usize(123_456),
+            new_entry
+        ));
+
+        let position = entries.iter().position(|entry| entry.id == core).unwrap();
+        assert_eq!(entries[position + 1].id, ProjectEntryId::MAX);
+        assert_eq!(
+            layouts.row(ProjectEntryId::MAX).map(|row| row.depth),
+            layouts.row(core).map(|row| row.depth + 1)
+        );
+        assert_eq!(layouts.visual_parent(ProjectEntryId::MAX), Some(core));
+        assert_eq!(
+            entries[position + 2].path.as_unix_str(),
+            "src/Lib/Core/A.cs"
+        );
+    }
+
+    #[gpui::test]
+    async fn visual_parent_is_the_row_above_with_one_less_depth(cx: &mut TestAppContext) {
+        let harness = harness(cx, path!("/g8"), sample_tree()).await;
+        let (entries, layouts) = harness
+            .run(
+                harness.request("Sample.slnx", ProjectFilesMode::ProjectFiles, true),
+                &["src/App", "src/Lib"],
+            )
+            .await
+            .expect("the layout builds");
+        let id_of = |label: &str| {
+            entries
+                .iter()
+                .find(|entry| {
+                    layouts
+                        .row(entry.id)
+                        .is_some_and(|row| row.label.as_deref() == Some(label))
+                        || entry.path.file_name() == Some(label)
+                })
+                .map(|entry| entry.id)
+                .unwrap_or_else(|| panic!("no row {label}"))
+        };
+        let root = entries[0].id;
+
+        assert_eq!(layouts.visual_parent(id_of("App")), Some(id_of("Apps")));
+        assert_eq!(
+            layouts.visual_parent(id_of("Program.cs")),
+            Some(id_of("App"))
+        );
+        assert_eq!(
+            layouts.visual_parent(id_of("Greeter.cs")),
+            Some(id_of("Lib"))
+        );
+        assert_eq!(layouts.visual_parent(id_of("Apps")), Some(root));
+        assert_eq!(layouts.visual_parent(id_of("Lib")), Some(root));
+        assert_eq!(layouts.visual_parent(root), None);
+        assert_ne!(
+            layouts.visual_parent(id_of("App")),
+            Some(harness.entry_id("src"))
+        );
+    }
+
+    #[gpui::test]
+    async fn the_stand_in_and_the_ancestor_chains_point_at_the_project_rows(
+        cx: &mut TestAppContext,
+    ) {
+        let harness = harness(cx, path!("/g9"), sample_tree()).await;
+        let (entries, layouts) = harness
+            .run(
+                harness.request("Sample.slnx", ProjectFilesMode::ProjectFiles, true),
+                &["src/App", "src/Lib"],
+            )
+            .await
+            .expect("the layout builds");
+        let apps = entries
+            .iter()
+            .find(|entry| {
+                layouts
+                    .row(entry.id)
+                    .is_some_and(|row| row.label.as_deref() == Some("Apps"))
+            })
+            .expect("Apps is a row")
+            .id;
+        let items = entries
+            .iter()
+            .find(|entry| {
+                layouts
+                    .row(entry.id)
+                    .is_some_and(|row| row.label.as_deref() == Some("Solution Items"))
+            })
+            .expect("Solution Items is a row")
+            .id;
+        fn path(text: &str) -> &RelPath {
+            RelPath::from_unix_str(text).unwrap()
+        }
+
+        assert_eq!(
+            layouts.stand_in_for_project_file(harness.entry_id("src/App/App.csproj")),
+            Some(harness.entry_id("src/App"))
+        );
+        assert_eq!(
+            layouts.virtual_ancestors(harness.worktree_id, path("src/App/Program.cs")),
+            [apps]
+        );
+        assert_eq!(
+            layouts.virtual_ancestors(harness.worktree_id, path("README.md")),
+            [items]
+        );
+        assert_eq!(
+            layouts.virtual_ancestors(harness.worktree_id, path("src/Lib/Core/A.cs")),
+            []
+        );
+        assert_eq!(
+            layouts.virtual_ancestors(WorktreeId::from_usize(99), path("README.md")),
+            []
+        );
+
+        let all_files = harness
+            .run(
+                harness.request("Sample.slnx", ProjectFilesMode::AllFiles, true),
+                &["src/App"],
+            )
+            .await
+            .expect("the layout builds")
+            .1;
+        assert_eq!(
+            all_files.stand_in_for_project_file(harness.entry_id("src/App/App.csproj")),
+            None,
+            "the csproj has its own row in Show All Files while the project is expanded"
+        );
+        let collapsed = harness
+            .run(
+                harness.request("Sample.slnx", ProjectFilesMode::AllFiles, true),
+                &[],
+            )
+            .await
+            .expect("the layout builds")
+            .1;
+        assert_eq!(
+            collapsed.stand_in_for_project_file(harness.entry_id("src/App/App.csproj")),
+            Some(harness.entry_id("src/App"))
+        );
+    }
+
+    fn recorded_choices() -> (SelectChoice, Rc<RefCell<Vec<Option<SolutionChoice>>>>) {
+        let picked = Rc::new(RefCell::new(Vec::new()));
+        let on_select: SelectChoice = Rc::new({
+            let picked = picked.clone();
+            move |choice, _, _| picked.borrow_mut().push(choice)
+        });
+        (on_select, picked)
+    }
+
+    #[gpui::test]
+    async fn the_choice_menu_lists_file_system_then_each_solution(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            workspace::AppState::test(cx);
+        });
+        let (_, cx) = cx.add_window_view(|_, _| gpui::Empty);
+        let (on_select, picked) = recorded_choices();
+        let menu = cx.update(|window, cx| {
+            choice_menu(
+                window,
+                cx,
+                vec!["alpha.sln".into(), "Beta.slnx".into()],
+                Some("Beta.slnx".into()),
+                ProjectFilesMode::AllFiles,
+                on_select,
+            )
+        });
+
+        for presses in 1..=3 {
+            menu.update_in(cx, |menu, window, cx| {
+                menu.select_first(&menu::SelectFirst, window, cx);
+                for _ in 1..presses {
+                    menu.select_next(&menu::SelectNext, window, cx);
+                }
+                menu.confirm(&menu::Confirm, window, cx);
+            });
+        }
+
+        assert_eq!(
+            *picked.borrow(),
+            [
+                None,
+                Some(SolutionChoice {
+                    solution_file: "alpha.sln".into(),
+                    files_mode: ProjectFilesMode::AllFiles,
+                }),
+                Some(SolutionChoice {
+                    solution_file: "Beta.slnx".into(),
+                    files_mode: ProjectFilesMode::AllFiles,
+                }),
+            ]
+        );
+    }
+
+    #[gpui::test]
+    async fn the_sub_mode_entries_keep_the_active_solution(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            workspace::AppState::test(cx);
+        });
+        let (_, cx) = cx.add_window_view(|_, _| gpui::Empty);
+        let (on_select, picked) = recorded_choices();
+        let active = SolutionChoice {
+            solution_file: "Sln.slnx".into(),
+            files_mode: ProjectFilesMode::ProjectFiles,
+        };
+        let menu = cx.update(|window, cx| {
+            ContextMenu::build(window, cx, |menu, _, _| {
+                extend_context_menu(menu, &active, on_select)
+            })
+        });
+
+        for presses in 1..=2 {
+            menu.update_in(cx, |menu, window, cx| {
+                menu.select_first(&menu::SelectFirst, window, cx);
+                for _ in 1..presses {
+                    menu.select_next(&menu::SelectNext, window, cx);
+                }
+                menu.confirm(&menu::Confirm, window, cx);
+            });
+        }
+
+        let modes: Vec<ProjectFilesMode> = picked
+            .borrow()
+            .iter()
+            .filter_map(|choice| choice.as_ref().map(|choice| choice.files_mode))
+            .collect();
+        assert_eq!(
+            modes,
+            [ProjectFilesMode::ProjectFiles, ProjectFilesMode::AllFiles]
+        );
+        assert!(picked.borrow().iter().all(|choice| {
+            choice
+                .as_ref()
+                .is_some_and(|choice| choice.solution_file == "Sln.slnx")
+        }));
+    }
+}

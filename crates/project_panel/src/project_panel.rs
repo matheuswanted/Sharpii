@@ -9,9 +9,14 @@ use editor::{
     Editor, EditorEvent, MultiBufferOffset,
     items::{
         entry_diagnostic_aware_icon_decoration_and_color,
-        entry_diagnostic_aware_icon_name_and_color, entry_git_aware_label_color,
+        entry_diagnostic_aware_icon_name_and_color,
+        entry_git_aware_label_color,
+        // dotnet-fork:
+        entry_label_color,
     },
 };
+// dotnet-fork:
+use dotnet_ui::{RowRole, RowState, SolutionChoice, SolutionLayouts, SolutionView};
 use file_icons::FileIcons;
 use fs::TrashId;
 use git::status::GitSummary;
@@ -114,6 +119,8 @@ struct State {
     temporarily_unfolded_pending_state: Option<TemporaryUnfoldedPendingState>,
     unfolded_dir_ids: HashSet<ProjectEntryId>,
     expanded_dir_ids: HashMap<WorktreeId, Vec<ProjectEntryId>>,
+    // dotnet-fork:
+    solution: SolutionLayouts,
 }
 
 impl State {
@@ -135,6 +142,8 @@ impl State {
             temporarily_unfolded_pending_state: None,
             unfolded_dir_ids: old.unfolded_dir_ids.clone(),
             expanded_dir_ids: old.expanded_dir_ids.clone(),
+            // dotnet-fork:
+            solution: Default::default(),
         }
     }
 }
@@ -170,6 +179,8 @@ pub struct ProjectPanel {
     update_visible_entries_task: UpdateVisibleEntriesTask,
     undo_manager: UndoManager,
     state: State,
+    // dotnet-fork:
+    solution_view: SolutionView,
 }
 
 struct UpdateVisibleEntriesTask {
@@ -321,6 +332,8 @@ struct EntryDetails {
     is_private: bool,
     worktree_id: WorktreeId,
     canonical_path: Option<Arc<Path>>,
+    // dotnet-fork:
+    solution: Option<dotnet_ui::RowInfo>,
 }
 
 /// The glyph a row's diagnostic mark decorates, and the shape of that mark.
@@ -796,8 +809,13 @@ impl ProjectPanel {
                         this.update_visible_entries(None, false, false, window, cx);
                         cx.notify();
                     }
+                    // dotnet-fork:
+                    project::Event::WorktreeAdded(worktree_id) => {
+                        this.restore_solution_choice(*worktree_id, cx);
+                        this.update_visible_entries(None, false, false, window, cx);
+                        cx.notify();
+                    }
                     project::Event::WorktreeUpdatedEntries(_, _)
-                    | project::Event::WorktreeAdded(_)
                     | project::Event::WorktreeOrderChanged => {
                         this.update_visible_entries(None, false, false, window, cx);
                         cx.notify();
@@ -924,8 +942,12 @@ impl ProjectPanel {
                     ancestors: Default::default(),
                     expanded_dir_ids: Default::default(),
                     unfolded_dir_ids: Default::default(),
+                    // dotnet-fork:
+                    solution: Default::default(),
                 },
                 update_visible_entries_task: Default::default(),
+                // dotnet-fork:
+                solution_view: SolutionView::new(),
                 undo_manager: UndoManager::new(
                     workspace.weak_handle(),
                     weak_project_panel,
@@ -933,6 +955,8 @@ impl ProjectPanel {
                     &cx,
                 ),
             };
+            // dotnet-fork:
+            this.restore_solution_choices(cx);
             this.update_visible_entries(None, false, false, window, cx);
 
             this
@@ -1167,9 +1191,19 @@ impl ProjectPanel {
 
             let settings = ProjectPanelSettings::get_global(cx);
             let visible_worktrees_count = project.visible_worktrees(cx).count();
-            let should_hide_rename = is_root
+            // dotnet-fork:
+            let is_project_directory = self.state.solution.is_project_directory(entry.id);
+            let should_hide_rename = (is_root
                 && (cfg!(target_os = "windows")
-                    || (settings.hide_root && visible_worktrees_count == 1));
+                    || (settings.hide_root && visible_worktrees_count == 1)))
+                // dotnet-fork:
+                || is_project_directory;
+            // dotnet-fork:
+            let solution_menu = (is_root || is_project_directory)
+                .then(|| self.state.solution.root_toggle(worktree_id))
+                .flatten()
+                .and_then(|toggle| toggle.choice.filter(|_| toggle.error.is_none()))
+                .map(|choice| (choice, self.solution_select_handler(worktree_id, cx)));
             let should_show_compare = !is_dir && self.file_abs_paths_to_diff(cx).is_some();
 
             let (has_git_repo, has_history) = {
@@ -1190,7 +1224,15 @@ impl ProjectPanel {
 
             let has_pasteable_content = self.has_pasteable_content(cx);
             let context_menu = ContextMenu::build(window, cx, |menu, _, _| {
-                menu.context(self.focus_handle.clone()).map(|menu| {
+                let menu = menu.context(self.focus_handle.clone());
+                // dotnet-fork:
+                let menu = match solution_menu {
+                    Some((choice, on_select)) => {
+                        dotnet_ui::extend_context_menu(menu, &choice, on_select)
+                    }
+                    None => menu,
+                };
+                menu.map(|menu| {
                     if is_read_only {
                         menu.when(is_markdown, |menu| {
                             menu.action("Open Markdown Preview", Box::new(OpenMarkdownPreview))
@@ -1236,9 +1278,12 @@ impl ProjectPanel {
                                     .action("Compare Marked Files", Box::new(CompareMarkedFiles))
                             })
                             .separator()
-                            .action("Cut", Box::new(Cut))
-                            .action("Copy", Box::new(Copy))
-                            .action("Duplicate", Box::new(Duplicate))
+                            // dotnet-fork:
+                            .when(!is_project_directory, |menu| {
+                                menu.action("Cut", Box::new(Cut))
+                                    .action("Copy", Box::new(Copy))
+                                    .action("Duplicate", Box::new(Duplicate))
+                            })
                             .action_disabled_when(!has_pasteable_content, "Paste", Box::new(Paste))
                             .when(!is_collab, |menu| {
                                 let can_undo = self.undo_manager.can_undo();
@@ -1287,10 +1332,12 @@ impl ProjectPanel {
                             .when(!should_hide_rename, |menu| {
                                 menu.separator().action("Rename", Box::new(Rename))
                             })
-                            .when(!is_root && !is_collab, |menu| {
+                            // dotnet-fork:
+                            .when(!is_root && !is_collab && !is_project_directory, |menu| {
                                 menu.action("Trash", Box::new(Trash { skip_prompt: false }))
                             })
-                            .when(!is_root, |menu| {
+                            // dotnet-fork:
+                            .when(!is_root && !is_project_directory, |menu| {
                                 menu.action("Delete", Box::new(Delete { skip_prompt: false }))
                             })
                             .when(!is_collab && is_root, |menu| {
@@ -1489,6 +1536,20 @@ impl ProjectPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // dotnet-fork:
+        if let Some(selection) = self.selection.and_then(|s| self.virtual_row(s.entry_id)) {
+            let expanded = self
+                .state
+                .expanded_dir_ids
+                .get(&selection.worktree_id)
+                .is_some_and(|ids| ids.binary_search(&selection.entry_id).is_ok());
+            if expanded {
+                self.select_next(&SelectNext, window, cx);
+            } else {
+                self.set_virtual_expanded(selection, Some(true), window, cx);
+            }
+            return;
+        }
         if let Some((worktree, entry)) = self.selected_entry(cx) {
             if let Some(folded_ancestors) = self.state.ancestors.get_mut(&entry.id)
                 && folded_ancestors.current_ancestor_depth > 0
@@ -1530,6 +1591,14 @@ impl ProjectPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // dotnet-fork:
+        if let Some(selection) = self
+            .selection
+            .filter(|selection| self.state.solution.row(selection.entry_id).is_some())
+        {
+            self.collapse_layout_row(selection, window, cx);
+            return;
+        }
         let Some((worktree, entry)) = self.selected_entry_handle(cx) else {
             return;
         };
@@ -1773,6 +1842,11 @@ impl ProjectPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // dotnet-fork:
+        if let Some(selection) = self.virtual_row(entry_id) {
+            self.set_virtual_expanded(selection, None, window, cx);
+            return;
+        }
         if let Some(worktree_id) = self.project.read(cx).worktree_id_for_entry(entry_id, cx)
             && let Some(expanded_dir_ids) = self.state.expanded_dir_ids.get_mut(&worktree_id)
         {
@@ -2056,6 +2130,11 @@ impl ProjectPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // dotnet-fork:
+        if let Some(selection) = self.selection.and_then(|s| self.virtual_row(s.entry_id)) {
+            self.toggle_expanded(selection.entry_id, window, cx);
+            return;
+        }
         if let Some((_, entry)) = self.selected_entry(cx) {
             if entry.is_file() {
                 if split_direction.is_some() {
@@ -2627,6 +2706,13 @@ impl ProjectPanel {
     }
 
     fn rename(&mut self, _: &Rename, window: &mut Window, cx: &mut Context<Self>) {
+        // dotnet-fork:
+        if self
+            .selection
+            .is_some_and(|selection| self.state.solution.is_project_directory(selection.entry_id))
+        {
+            return;
+        }
         self.rename_impl(None, window, cx);
     }
 
@@ -3515,6 +3601,21 @@ impl ProjectPanel {
     }
 
     fn select_parent(&mut self, _: &SelectParent, window: &mut Window, cx: &mut Context<Self>) {
+        // dotnet-fork:
+        if let Some(selection) = self
+            .selection
+            .filter(|selection| self.state.solution.row(selection.entry_id).is_some())
+        {
+            if let Some(parent) = self.state.solution.visual_parent(selection.entry_id) {
+                self.selection = Some(SelectedEntry {
+                    worktree_id: selection.worktree_id,
+                    entry_id: parent,
+                });
+                self.autoscroll(cx);
+                cx.notify();
+            }
+            return;
+        }
         if let Some((worktree, entry)) = self.selected_sub_entry(cx) {
             if let Some(parent) = entry.path.parent() {
                 let worktree = worktree.read(cx);
@@ -4358,6 +4459,8 @@ impl ProjectPanel {
             .effective_entries()
             .into_iter()
             .filter(|entry| !project.entry_is_worktree_root(entry.entry_id, cx))
+            // dotnet-fork:
+            .filter(|entry| !self.state.solution.is_project_directory(entry.entry_id))
             .collect();
         self.disjoint_entries(entries, cx)
     }
@@ -4602,6 +4705,230 @@ impl ProjectPanel {
         }
     }
 
+    // dotnet-fork:
+    fn restore_solution_choice(&mut self, worktree_id: WorktreeId, cx: &App) {
+        if let Some(worktree) = self.project.read(cx).worktree_for_id(worktree_id, cx) {
+            let abs_path = worktree.read(cx).abs_path();
+            self.solution_view.restore(worktree_id, &abs_path, cx);
+        }
+    }
+
+    // dotnet-fork:
+    fn restore_solution_choices(&mut self, cx: &App) {
+        let worktree_ids: Vec<_> = self
+            .project
+            .read(cx)
+            .visible_worktrees(cx)
+            .map(|worktree| worktree.read(cx).id())
+            .collect();
+        for worktree_id in worktree_ids {
+            self.restore_solution_choice(worktree_id, cx);
+        }
+    }
+
+    // dotnet-fork:
+    fn solution_select_handler(
+        &self,
+        worktree_id: WorktreeId,
+        cx: &Context<Self>,
+    ) -> dotnet_ui::SelectChoice {
+        let panel = cx.entity().downgrade();
+        std::rc::Rc::new(move |choice, window, cx| {
+            panel
+                .update(cx, |panel, cx| {
+                    panel.set_solution_choice(worktree_id, choice, window, cx)
+                })
+                .log_err();
+        })
+    }
+
+    // dotnet-fork:
+    fn virtual_row(&self, entry_id: ProjectEntryId) -> Option<SelectedEntry> {
+        self.state
+            .solution
+            .worktree_for_virtual(entry_id)
+            .filter(|_| {
+                self.state
+                    .solution
+                    .row(entry_id)
+                    .is_some_and(|row| row.expandable)
+            })
+            .map(|worktree_id| SelectedEntry {
+                worktree_id,
+                entry_id,
+            })
+    }
+
+    /// `Some(true)` expands, `Some(false)` collapses, `None` toggles a row that has no worktree entry.
+    // dotnet-fork:
+    fn set_virtual_expanded(
+        &mut self,
+        selection: SelectedEntry,
+        expand: Option<bool>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let expanded_dir_ids = self
+            .state
+            .expanded_dir_ids
+            .entry(selection.worktree_id)
+            .or_default();
+        match expanded_dir_ids.binary_search(&selection.entry_id) {
+            Ok(ix) if expand != Some(true) => {
+                expanded_dir_ids.remove(ix);
+            }
+            Err(ix) if expand != Some(false) => {
+                expanded_dir_ids.insert(ix, selection.entry_id);
+            }
+            Ok(_) | Err(_) => return,
+        }
+        self.update_visible_entries(
+            Some((selection.worktree_id, selection.entry_id)),
+            false,
+            false,
+            window,
+            cx,
+        );
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    /// Left on a row of a solution layout: collapses the nearest expanded row on the way up
+    /// the rows on screen and selects it.
+    // dotnet-fork:
+    fn collapse_layout_row(
+        &mut self,
+        selection: SelectedEntry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut current = Some(selection.entry_id);
+        while let Some(entry_id) = current {
+            if let Some(expanded_dir_ids) =
+                self.state.expanded_dir_ids.get_mut(&selection.worktree_id)
+                && let Ok(ix) = expanded_dir_ids.binary_search(&entry_id)
+            {
+                expanded_dir_ids.remove(ix);
+                self.selection = Some(SelectedEntry {
+                    worktree_id: selection.worktree_id,
+                    entry_id,
+                });
+                self.update_visible_entries(
+                    Some((selection.worktree_id, entry_id)),
+                    false,
+                    true,
+                    window,
+                    cx,
+                );
+                cx.notify();
+                return;
+            }
+            current = self.state.solution.visual_parent(entry_id);
+        }
+    }
+
+    /// Reveals a project's csproj by selecting the project row, which stays collapsed.
+    // dotnet-fork:
+    fn reveal_project_row(
+        &mut self,
+        worktree_id: WorktreeId,
+        project_file: ProjectEntryId,
+        project_row: ProjectEntryId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let project_directory_parent = self
+            .project
+            .read(cx)
+            .worktree_for_id(worktree_id, cx)
+            .and_then(|worktree| {
+                let worktree = worktree.read(cx);
+                let project_file = worktree.entry_for_id(project_file)?;
+                let parent = project_file.path.parent()?.parent()?;
+                Some((
+                    worktree.entry_for_path(parent)?.id,
+                    self.state
+                        .solution
+                        .virtual_ancestors(worktree_id, &project_file.path),
+                ))
+            });
+        if let Some((parent_id, virtual_ancestors)) = project_directory_parent {
+            self.expand_entry(worktree_id, parent_id, cx);
+            let expanded_dir_ids = self.state.expanded_dir_ids.entry(worktree_id).or_default();
+            for id in virtual_ancestors
+                .into_iter()
+                .filter(|id| *id != project_row)
+            {
+                if let Err(ix) = expanded_dir_ids.binary_search(&id) {
+                    expanded_dir_ids.insert(ix, id);
+                }
+            }
+        }
+        self.update_visible_entries(Some((worktree_id, project_row)), false, true, window, cx);
+        self.marked_entries.clear();
+        self.marked_entries.push(SelectedEntry {
+            worktree_id,
+            entry_id: project_row,
+        });
+        cx.notify();
+    }
+
+    // dotnet-fork:
+    fn open_project_row(
+        &mut self,
+        selection: SelectedEntry,
+        project_file: Option<ProjectEntryId>,
+        click_count: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.selection = Some(selection);
+        self.marked_entries.push(selection);
+        let Some(project_path) = project_file.and_then(|entry_id| {
+            let worktree = self
+                .project
+                .read(cx)
+                .worktree_for_id(selection.worktree_id, cx)?;
+            let entry = worktree.read(cx).entry_for_id(entry_id)?;
+            Some(ProjectPath {
+                worktree_id: selection.worktree_id,
+                path: entry.path.clone(),
+            })
+        }) else {
+            self.toggle_expanded(selection.entry_id, window, cx);
+            return;
+        };
+        let allow_preview = PreviewTabsSettings::get_global(cx).enable_preview_from_project_panel
+            && click_count == 1;
+        dotnet_ui::open_project_file(
+            &self.workspace,
+            project_path,
+            click_count > 1,
+            allow_preview,
+            window,
+            cx,
+        );
+        cx.notify();
+    }
+
+    // dotnet-fork:
+    fn set_solution_choice(
+        &mut self,
+        worktree_id: WorktreeId,
+        choice: Option<SolutionChoice>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(worktree) = self.project.read(cx).worktree_for_id(worktree_id, cx) else {
+            return;
+        };
+        let abs_path = worktree.read(cx).abs_path();
+        self.solution_view
+            .set_choice(worktree_id, &abs_path, choice, cx);
+        self.update_visible_entries(None, false, false, window, cx);
+        cx.notify();
+    }
+
     fn update_visible_entries(
         &mut self,
         new_selected_entry: Option<(WorktreeId, ProjectEntryId)>,
@@ -4639,6 +4966,26 @@ impl ProjectPanel {
         let hide_root = settings.hide_root && visible_worktrees.len() == 1;
         let hide_hidden = settings.hide_hidden;
 
+        // dotnet-fork:
+        let mut solution_requests = HashMap::default();
+        for worktree in project.visible_worktrees(cx) {
+            let worktree = worktree.read(cx);
+            let worktree_id = worktree.id();
+            let local_fs = worktree.is_local().then(|| project.fs().clone());
+            let (solution_files, request) =
+                self.solution_view
+                    .prepare(worktree_id, &worktree.snapshot(), local_fs, hide_root);
+            let choice = self.solution_view.choice(worktree_id).cloned();
+            if !solution_files.is_empty() || choice.is_some() {
+                new_state
+                    .solution
+                    .set_root(worktree_id, solution_files, choice);
+            }
+            if let Some(request) = request {
+                solution_requests.insert(worktree_id, request);
+            }
+        }
+
         let visible_entries_task = cx.spawn_in(window, async move |this, cx| {
             let new_state = cx
                 .background_spawn(async move {
@@ -4657,6 +5004,106 @@ impl ProjectPanel {
                             } else {
                                 EntryKind::File
                             };
+                        }
+
+                        // dotnet-fork:
+                        if let Some(request) = solution_requests.remove(&worktree_id) {
+                            let expanded = new_state
+                                .expanded_dir_ids
+                                .get(&worktree_id)
+                                .cloned()
+                                .unwrap_or_default();
+                            let sort = |entries: &mut Vec<GitEntry>| {
+                                par_sort_worktree_entries(entries, sort_mode, sort_order)
+                            };
+                            match request
+                                .run(
+                                    &expanded,
+                                    hide_gitignore,
+                                    hide_hidden,
+                                    &repo_snapshots,
+                                    sort,
+                                )
+                                .await
+                            {
+                                Ok((mut entries, layouts)) => {
+                                    let mut layouts = layouts;
+                                    if let Some(parent_id) = new_entry_parent_id
+                                        && let Some(parent) = entries
+                                            .iter()
+                                            .find(|entry| entry.id == parent_id)
+                                            .cloned()
+                                    {
+                                        let new_entry = Self::create_new_git_entry(
+                                            &parent.entry,
+                                            parent.git_summary,
+                                            new_entry_kind,
+                                        );
+                                        layouts.insert_new_entry(
+                                            &mut entries,
+                                            parent_id,
+                                            new_entry,
+                                        );
+                                    }
+                                    let expanded_dir_ids = new_state
+                                        .expanded_dir_ids
+                                        .entry(worktree_id)
+                                        .or_insert_with(|| {
+                                            worktree_snapshot
+                                                .root_entry()
+                                                .map(|entry| vec![entry.id])
+                                                .unwrap_or_default()
+                                        });
+                                    for id in layouts.default_expanded() {
+                                        if let Err(ix) = expanded_dir_ids.binary_search(id) {
+                                            expanded_dir_ids.insert(ix, *id);
+                                        }
+                                    }
+                                    for entry in &entries {
+                                        let Some(row) = layouts.row(entry.id) else {
+                                            continue;
+                                        };
+                                        let chars = row.label.as_ref().map_or_else(
+                                            || {
+                                                entry
+                                                    .path
+                                                    .file_name()
+                                                    .map_or(0, |name| name.chars().count())
+                                            },
+                                            |label| label.chars().count(),
+                                        );
+                                        let width_estimate = item_width_estimate(
+                                            row.depth,
+                                            chars,
+                                            entry.canonical_path.is_some(),
+                                        );
+                                        match max_width_item.as_mut() {
+                                            Some((id, id_worktree, width)) => {
+                                                if *width < width_estimate {
+                                                    *id = entry.id;
+                                                    *id_worktree = worktree_id;
+                                                    *width = width_estimate;
+                                                }
+                                            }
+                                            None => {
+                                                max_width_item =
+                                                    Some((entry.id, worktree_id, width_estimate))
+                                            }
+                                        }
+                                    }
+                                    new_state.visible_entries.push(VisibleEntriesForWorktree {
+                                        worktree_id,
+                                        entries,
+                                        index: OnceCell::new(),
+                                    });
+                                    new_state.solution.extend(layouts);
+                                    continue;
+                                }
+                                Err(error) => {
+                                    log::warn!("solution view of {worktree_id:?} failed: {error}");
+                                    new_state.solution.set_error(worktree_id, error);
+                                }
+                            }
                         }
 
                         let mut visible_worktree_entries = Vec::new();
@@ -4898,6 +5345,16 @@ impl ProjectPanel {
                 .await;
             this.update_in(cx, |this, window, cx| {
                 this.state = new_state;
+                // dotnet-fork:
+                let shown: Vec<_> = this
+                    .state
+                    .solution
+                    .active_solutions()
+                    .map(|(worktree_id, file)| (worktree_id, file.to_string()))
+                    .collect();
+                for (worktree_id, solution_file) in shown {
+                    this.solution_view.mark_shown(worktree_id, &solution_file);
+                }
                 if let Some((worktree_id, entry_id)) = new_selected_entry {
                     this.selection = Some(SelectedEntry {
                         worktree_id,
@@ -5040,6 +5497,18 @@ impl ProjectPanel {
                             entry = parent_entry;
                         } else {
                             break;
+                        }
+                    }
+                }
+                // dotnet-fork:
+                if let Some(entry) = worktree.entry_for_id(entry_id) {
+                    for id in self
+                        .state
+                        .solution
+                        .virtual_ancestors(worktree_id, &entry.path)
+                    {
+                        if let Err(ix) = expanded_dir_ids.binary_search(&id) {
+                            expanded_dir_ids.insert(ix, id);
                         }
                     }
                 }
@@ -6252,6 +6721,8 @@ impl ProjectPanel {
             .project
             .read(cx)
             .worktree_for_id(worktree_id, cx)
+            // dotnet-fork:
+            .filter(|_| !self.state.solution.is_virtual(entry_id))
             .map(|worktree| {
                 worktree
                     .read(cx)
@@ -6260,6 +6731,24 @@ impl ProjectPanel {
                     .to_string_lossy()
                     .into_owned()
             });
+
+        // dotnet-fork:
+        let solution_toggle = (!is_sticky && path.is_empty())
+            .then(|| self.state.solution.root_toggle(worktree_id))
+            .flatten()
+            .map(|toggle| {
+                let active = toggle.choice.is_some() && toggle.error.is_none();
+                dotnet_ui::render_root_toggle(
+                    toggle,
+                    (!active).then_some(GROUP_NAME),
+                    self.solution_select_handler(worktree_id, cx),
+                )
+            });
+        // dotnet-fork:
+        let project_row = match details.solution.as_ref().map(|row| &row.role) {
+            Some(RowRole::Project { project_file, .. }) if !is_sticky => Some(*project_file),
+            _ => None,
+        };
 
         div()
             .id(id.clone())
@@ -6588,6 +7077,17 @@ impl ProjectPanel {
                         }
                     } else if kind.is_dir() {
                         project_panel.marked_entries.clear();
+                        // dotnet-fork:
+                        if let Some(project_file) = project_row.filter(|_| !event.modifiers().alt) {
+                            project_panel.open_project_row(
+                                selection,
+                                project_file,
+                                event.click_count(),
+                                window,
+                                cx,
+                            );
+                            return;
+                        }
                         if is_sticky
                             && let Some((_, _, index)) =
                                 project_panel.index_for_entry(entry_id, worktree_id)
@@ -6649,7 +7149,9 @@ impl ProjectPanel {
                     .when(
                         canonical_path.is_some()
                             || diagnostic_count.is_some()
-                            || git_indicator.is_some(),
+                            || git_indicator.is_some()
+                            // dotnet-fork:
+                            || solution_toggle.is_some(),
                         |this| {
                             let symlink_element = canonical_path.map(|path| {
                                 div()
@@ -6707,6 +7209,8 @@ impl ProjectPanel {
                                         this.child(git_indicator)
                                     })
                                     .when_some(symlink_element, |this, el| this.child(el))
+                                    // dotnet-fork:
+                                    .when_some(solution_toggle, |this, toggle| this.child(toggle))
                                     .into_any_element(),
                             )
                         },
@@ -6774,6 +7278,27 @@ impl ProjectPanel {
                                     .into_any_element(),
                             });
 
+                        // dotnet-fork:
+                        let chevron = chevron.map(|chevron| {
+                            if project_row.is_none() {
+                                return chevron;
+                            }
+                            div()
+                                .id(SharedString::from(format!(
+                                    "project_panel_project_chevron_{}",
+                                    entry_id.to_usize()
+                                )))
+                                .debug_selector(|| {
+                                    format!("project_panel_project_chevron_{}", entry_id.to_usize())
+                                })
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.toggle_expanded(entry_id, window, cx);
+                                }))
+                                .child(chevron)
+                                .into_any_element()
+                        });
+
                         match (chevron, icon_slot) {
                             (Some(chevron), Some(icon_slot)) => {
                                 this.child(h_flex().gap_0p5().child(chevron).child(icon_slot))
@@ -6819,14 +7344,26 @@ impl ProjectPanel {
                                 }
 
                                 None => this.child(
-                                    Label::new(file_name)
-                                        .single_line()
-                                        .color(filename_text_color)
-                                        .when(
-                                            settings.bold_folder_labels && kind.is_dir(),
-                                            |this| this.weight(FontWeight::SEMIBOLD),
-                                        )
-                                        .into_any_element(),
+                                    match details.solution.as_ref().map(|row| &row.role) {
+                                        // dotnet-fork:
+                                        Some(RowRole::Root {
+                                            solution_name,
+                                            folder_name,
+                                        }) => dotnet_ui::root_label(
+                                            solution_name,
+                                            folder_name,
+                                            filename_text_color,
+                                            settings.bold_folder_labels,
+                                        ),
+                                        _ => Label::new(file_name)
+                                            .single_line()
+                                            .color(filename_text_color)
+                                            .when(
+                                                settings.bold_folder_labels && kind.is_dir(),
+                                                |this| this.weight(FontWeight::SEMIBOLD),
+                                            )
+                                            .into_any_element(),
+                                    },
                                 ),
                             })
                     })
@@ -7158,12 +7695,26 @@ impl ProjectPanel {
         let hide_chevron =
             folder_indicator.shows_icon() && self.state.empty_dir_ids.contains(&entry.id);
         let chevron = if hide_chevron { None } else { chevron };
+        // dotnet-fork:
+        let solution_row = self.state.solution.row(entry.id).cloned();
+        // dotnet-fork:
+        let (chevron, icon) = self.solution_icons(
+            solution_row.as_ref(),
+            worktree_id,
+            is_expanded,
+            (chevron, icon),
+            cx,
+        );
 
         let path_style = self.project.read(cx).path_style(cx);
-        let (depth, difference) =
-            ProjectPanel::calculate_depth_and_difference(entry, entries_paths);
+        // dotnet-fork:
+        let (depth, difference) = self.depth_and_difference(entry, entries_paths);
 
-        let filename = if difference > 1 {
+        // dotnet-fork:
+        let filename = if let Some(label) = solution_row.as_ref().and_then(|row| row.label.as_ref())
+        {
+            label.to_string()
+        } else if difference > 1 {
             entry
                 .path
                 .last_n_components(difference)
@@ -7213,11 +7764,28 @@ impl ProjectPanel {
 
         // Only `both` makes a directory two glyphs wide, leaving file icons under the
         // folder chevrons unless files hold that width open too.
-        let reserves_chevron_slot =
-            chevron.is_none() && folder_indicator.shows_chevron() && folder_indicator.shows_icon();
+        let reserves_chevron_slot = chevron.is_none()
+            && folder_indicator.shows_chevron()
+            && folder_indicator.shows_icon()
+            // dotnet-fork:
+            || (!folder_indicator.shows_chevron()
+                && matches!(
+                    solution_row.as_ref().map(|row| &row.role),
+                    Some(RowRole::SolutionFile)
+                ));
 
         let filename_text_color =
             entry_git_aware_label_color(git_status, entry.is_ignored, is_marked);
+        // dotnet-fork:
+        let filename_text_color = match &solution_row {
+            Some(row)
+                if matches!(row.state, RowState::Muted | RowState::Missing)
+                    && filename_text_color == entry_label_color(is_marked) =>
+            {
+                Color::Disabled
+            }
+            _ => filename_text_color,
+        };
 
         let is_cut = self
             .clipboard
@@ -7248,7 +7816,64 @@ impl ProjectPanel {
             is_private: entry.is_private,
             worktree_id,
             canonical_path: entry.canonical_path.clone(),
+            // dotnet-fork:
+            solution: solution_row,
         }
+    }
+
+    // dotnet-fork:
+    fn depth_and_difference(
+        &self,
+        entry: &Entry,
+        visible_worktree_entries: &HashSet<Arc<RelPath>>,
+    ) -> (usize, usize) {
+        match self.state.solution.row(entry.id) {
+            Some(row) => (row.depth, 1),
+            None => Self::calculate_depth_and_difference(entry, visible_worktree_entries),
+        }
+    }
+
+    /// Icons of a row of a solution layout. Folders and projects always get a disclosure chevron:
+    /// a project row's icon is its csproj icon, which says nothing about being open.
+    // dotnet-fork:
+    fn solution_icons(
+        &self,
+        row: Option<&dotnet_ui::RowInfo>,
+        worktree_id: WorktreeId,
+        is_expanded: bool,
+        (chevron, icon): (Option<SharedString>, Option<SharedString>),
+        cx: &App,
+    ) -> (Option<SharedString>, Option<SharedString>) {
+        let Some(row) = row else {
+            return (chevron, icon);
+        };
+        let settings = ProjectPanelSettings::get_global(cx);
+        if row.state == RowState::Missing {
+            return (
+                None,
+                icon.map(|_| SharedString::from(IconName::Warning.path())),
+            );
+        }
+        let chevron = match row.role {
+            RowRole::Project { .. } | RowRole::Folder if !row.expandable => None,
+            RowRole::Project { .. } | RowRole::Folder if chevron.is_none() => {
+                FileIcons::get_chevron_icon(is_expanded, cx)
+            }
+            _ => chevron,
+        };
+        let icon = match &row.role {
+            RowRole::Root { .. } if settings.file_icons => icon.map(|stock| {
+                self.solution_view
+                    .choice(worktree_id)
+                    .and_then(|choice| dotnet_ui::solution_icon(&choice.solution_file, cx))
+                    .unwrap_or(stock)
+            }),
+            RowRole::Project { file_name, .. } if settings.file_icons => {
+                icon.map(|stock| dotnet_ui::project_icon(file_name, cx).unwrap_or(stock))
+            }
+            _ => icon,
+        };
+        (chevron, icon)
     }
 
     fn dispatch_context(&self, window: &Window, cx: &Context<Self>) -> KeyContext {
@@ -7311,6 +7936,11 @@ impl ProjectPanel {
             return Ok(());
         }
 
+        // dotnet-fork:
+        if let Some(project_row) = self.state.solution.stand_in_for_project_file(entry_id) {
+            self.reveal_project_row(worktree_id, entry_id, project_row, window, cx);
+            return Ok(());
+        }
         self.expand_entry(worktree_id, entry_id, cx);
         self.update_visible_entries(Some((worktree_id, entry_id)), false, true, window, cx);
         self.marked_entries.clear();
@@ -7327,6 +7957,10 @@ impl ProjectPanel {
         indent_guides: &[IndentGuideLayout],
         cx: &App,
     ) -> Option<usize> {
+        // dotnet-fork:
+        if self.state.solution.any_active() {
+            return None;
+        }
         let (worktree, entry) = self.selected_entry(cx)?;
 
         // Find the parent entry of the indent guide, this will either be the
@@ -7559,7 +8193,8 @@ impl Render for ProjectPanel {
         let show_indent_guides = panel_settings.indent_guides.show == ShowIndentGuides::Always;
         let horizontal_scroll = panel_settings.scrollbar.horizontal_scroll;
         let show_sticky_entries = {
-            if panel_settings.sticky_scroll {
+            // dotnet-fork:
+            if panel_settings.sticky_scroll && !self.state.solution.any_active() {
                 let is_scrollable = self.scroll_handle.is_scrollable();
                 let is_scrolled = self.scroll_handle.offset().y < px(0.);
                 is_scrollable && is_scrolled
@@ -7789,10 +8424,9 @@ impl Render for ProjectPanel {
                                                 window,
                                                 cx,
                                                 &mut |entry, _, entries, _, _| {
+                                                    // dotnet-fork:
                                                     let (depth, _) =
-                                                        Self::calculate_depth_and_difference(
-                                                            entry, entries,
-                                                        );
+                                                        this.depth_and_difference(entry, entries);
                                                     items.push(depth);
                                                 },
                                             );
@@ -7804,6 +8438,10 @@ impl Render for ProjectPanel {
                                          active_indent_guide: &IndentGuideLayout,
                                          window,
                                          cx| {
+                                            // dotnet-fork:
+                                            if this.state.solution.any_active() {
+                                                return;
+                                            }
                                             if window.modifiers().secondary(cx) {
                                                 let ix = active_indent_guide.offset.y;
                                                 let Some((target_entry, worktree)) = maybe!({
@@ -7903,10 +8541,9 @@ impl Render for ProjectPanel {
                                             window,
                                             cx,
                                             &mut |entry, index, entries, _, _| {
+                                                // dotnet-fork:
                                                 let (depth, _) =
-                                                    Self::calculate_depth_and_difference(
-                                                        entry, entries,
-                                                    );
+                                                    this.depth_and_difference(entry, entries);
                                                 let candidate =
                                                     StickyProjectPanelCandidate { index, depth };
                                                 items.push(candidate);
@@ -8458,4 +9095,7 @@ fn explain_move_error(err: anyhow::Error, names: Option<&(String, String)>) -> a
 
 #[cfg(test)]
 mod project_panel_tests;
+// dotnet-fork:
+#[cfg(test)]
+mod solution_mode_tests;
 mod tests;

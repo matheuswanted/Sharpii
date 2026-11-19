@@ -1,0 +1,44 @@
+<Solution>
+  <Configurations>
+    <Platform Name="Any CPU" />
+    <Platform Name="x64" />
+    <Platform Name="x86" />
+  </Configurations>
+  <Folder Name="/Common/">
+    <Project Path="VendorSmart.Core.Common.Api/VendorSmart.Core.Common.Api.csproj" />
+    <Project Path="VendorSmart.Core.Common/VendorSmart.Core.Common.csproj" />
+    <Project Path="VendorSmart.Core.Models/VendorSmart.Core.Models.csproj" />
+  </Folder>
+  <Folder Name="/Legacy/">
+    <Project Path="GridSystems.Delorean.VendorBR/GridSystems.Delorean.VendorBR.csproj" />
+    <Project Path="GridSystems.Ecosystem.ExportToExcel/GridSystems.Ecosystem.ExportToExcel.csproj" />
+    <Project Path="VendorSmart.Core.Legacy/VendorSmart.Core.Legacy.csproj" />
+  </Folder>
+  <Folder Name="/Modules/">
+    <Project Path="VendorSmart.Core.AccessControl/VendorSmart.Core.AccessControl.csproj" />
+    <Project Path="VendorSmart.Core.Administration/VendorSmart.Core.Administration.csproj" />
+    <Project Path="VendorSmart.Core.Billing/VendorSmart.Core.Billing.csproj" />
+    <Project Path="VendorSmart.Core.CRM/VendorSmart.Core.CRM.csproj" />
+    <Project Path="VendorSmart.Core.ManagementCompanies/VendorSmart.Core.ManagementCompanies.csproj" />
+    <Project Path="VendorSmart.Core.Meetups/VendorSmart.Core.Meetups.csproj" />
+    <Project Path="VendorSmart.Core.Vendors/VendorSmart.Core.Vendors.csproj" />
+    <Project Path="VendorSmart.Core.Vetting/VendorSmart.Core.Vetting.csproj" />
+  </Folder>
+  <Folder Name="/Solution Items/">
+    <File Path=".editorconfig" />
+    <File Path=".gitattributes" />
+    <File Path=".gitignore" />
+    <File Path="docker-compose.yaml" />
+    <File Path="Dockerfile" />
+    <File Path="Dockerfile_db" />
+    <File Path="Dockerfile_localstack" />
+    <File Path="Dockerfile_mailhog" />
+    <File Path="package.json" />
+    <File Path="README.md" />
+  </Folder>
+  <Project Path="VendorCoreApi/VendorCoreApi.csproj" />
+  <Project Path="VendorSmart.Common.FileStorage/VendorSmart.Common.FileStorage.csproj" />
+  <Project Path="VendorSmart.Core.Api.AppHost/VendorSmart.Core.Api.AppHost.csproj" />
+  <Project Path="VendorSmart.Core.Api.IntegrationTest/VendorSmart.Core.Api.IntegrationTest.csproj" />
+  <Project Path="VendorSmart.Core.Api.UnitTest/VendorSmart.Core.Api.UnitTest.csproj" />
+</Solution>
