@@ -1175,6 +1175,8 @@ pub struct Editor {
     gutter_hover_button: (Option<GutterHoverButton>, Option<Task<()>>),
     pub(crate) gutter_diff_review_indicator: (Option<PhantomDiffReviewIndicator>, Option<Task<()>>),
     pub(crate) diff_review_drag_state: Option<DiffReviewDragState>,
+    // dotnet-fork:
+    pub(crate) gutter_drag: Option<element::gutter_drag::GutterDrag>,
     /// Active diff review overlays. Multiple overlays can be open simultaneously
     /// when hunks have comments stored.
     pub(crate) diff_review_overlays: Vec<DiffReviewOverlay>,
@@ -2552,6 +2554,8 @@ impl Editor {
             gutter_hover_button: (None, None),
             gutter_diff_review_indicator: (None, None),
             diff_review_drag_state: None,
+            // dotnet-fork:
+            gutter_drag: None,
             diff_review_overlays: Vec::new(),
             stored_review_comments: Vec::new(),
             next_review_comment_id: 0,
@@ -3606,6 +3610,8 @@ impl Editor {
             self.cancel_diff_review_drag(cx);
             dismissed = true;
         }
+        // dotnet-fork:
+        dismissed |= self.cancel_gutter_drag(cx);
         if !self.diff_review_overlays.is_empty() {
             self.dismiss_all_diff_review_overlays(cx);
             dismissed = true;
@@ -4809,6 +4815,10 @@ impl Editor {
             .style(ButtonStyle::Transparent)
             .on_click(cx.listener({
                 move |editor, event: &ClickEvent, window, cx| {
+                    // dotnet-fork:
+                    if editor.consume_click_after_gutter_drag(cx) {
+                        return;
+                    }
                     let edit_action = if event.modifiers().platform || breakpoint.is_disabled() {
                         BreakpointEditAction::InvertState
                     } else {

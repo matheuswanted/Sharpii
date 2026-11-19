@@ -49,6 +49,8 @@ impl EditorElement {
         if editor.diff_review_drag_state.is_some() {
             editor.update_diff_review_drag(valid_point.row(), window, cx);
         }
+        // dotnet-fork:
+        editor.update_gutter_drag(event, position_map, cx);
 
         let hovered_diff_control = position_map
             .diff_hunk_control_bounds
@@ -870,6 +872,11 @@ impl EditorElement {
         // Handle diff review drag completion
         if editor.diff_review_drag_state.is_some() {
             editor.end_diff_review_drag(window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        // dotnet-fork:
+        if editor.end_gutter_drag(event, position_map, window, cx) {
             cx.stop_propagation();
             return;
         }

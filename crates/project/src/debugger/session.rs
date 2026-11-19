@@ -1535,6 +1535,17 @@ impl Session {
             })
     }
 
+    // dotnet-fork:
+    /// The id of the first cached stack frame of the thread (its top frame), read without a request.
+    pub fn top_cached_frame_id(&self, thread_id: ThreadId) -> Option<StackFrameId> {
+        self.active_snapshot
+            .threads
+            .get(&thread_id)?
+            .stack_frames
+            .first()
+            .map(|frame| frame.dap.id)
+    }
+
     pub fn has_new_output(&self, last_update: OutputToken) -> bool {
         self.output_token.0.checked_sub(last_update.0).unwrap_or(0) != 0
     }

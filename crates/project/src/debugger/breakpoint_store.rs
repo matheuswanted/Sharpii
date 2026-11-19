@@ -613,6 +613,48 @@ impl BreakpointStore {
         cx.notify();
     }
 
+    // dotnet-fork:
+    /// Moves `breakpoint` to the line of `to`, keeping its condition, hit condition, log message
+    /// and state. Returns false and changes nothing when the store does not hold `breakpoint`,
+    /// when `to` is on the line it is already on, or when another breakpoint is on that line.
+    pub fn move_breakpoint(
+        &mut self,
+        buffer: Entity<Buffer>,
+        breakpoint: BreakpointWithPosition,
+        to: text::Anchor,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(abs_path) = Self::abs_path_from_buffer(&buffer, cx) else {
+            return false;
+        };
+        let Some(in_file) = self.breakpoints.get(&abs_path) else {
+            return false;
+        };
+        let snapshot = in_file.buffer.read(cx).text_snapshot();
+        if !snapshot.can_resolve(&to) {
+            return false;
+        }
+        let to_row = to.summary::<Point>(&snapshot).row;
+        let holds_breakpoint = in_file
+            .breakpoints
+            .iter()
+            .any(|existing| existing.bp == breakpoint);
+        let target_is_taken = in_file.breakpoints.iter().any(|existing| {
+            snapshot.can_resolve(existing.position())
+                && existing.position().summary::<Point>(&snapshot).row == to_row
+        });
+        if !holds_breakpoint || target_is_taken {
+            return false;
+        }
+        let moved = BreakpointWithPosition {
+            position: to,
+            bp: breakpoint.bp.clone(),
+        };
+        self.toggle_breakpoint(buffer.clone(), breakpoint, BreakpointEditAction::Toggle, cx);
+        self.toggle_breakpoint(buffer, moved, BreakpointEditAction::Toggle, cx);
+        true
+    }
+
     pub fn on_file_rename(
         &mut self,
         old_path: Arc<Path>,
