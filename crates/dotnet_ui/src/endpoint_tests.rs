@@ -839,3 +839,190 @@ async fn real_target_index_reaches_417_endpoints(cx: &mut TestAppContext) {
         );
     }
 }
+
+// TEST stage (W5, round 1): edge cases added by the tester.
+
+#[gpui::test]
+async fn enter_on_an_unresolved_endpoint_opens_its_line(cx: &mut TestAppContext) {
+    // synthetic: the route group arrives as a parameter, so the route is unknown. The row is
+    // listed in the empty query and Enter must still open the file at the `MapGet` line.
+    let tree = json!({
+        "App.slnx": "<Solution />",
+        "E.cs": "static class E {\n    public static RouteGroupBuilder Map(this RouteGroupBuilder g)\n    {\n        g.MapGet(\"/x\", H);\n        return g;\n    }\n}\n",
+    });
+    let (harness, cx) = setup(cx, vec![(path!("/root"), tree)]).await;
+    let picker = open_picker(&harness.workspace, cx);
+    settle(cx);
+    assert_eq!(rows(&picker, cx).len(), 1);
+
+    picker.update_in(cx, |picker, window, cx| {
+        picker.delegate.confirm(false, window, cx)
+    });
+    cx.run_until_parked();
+
+    assert_eq!(
+        active_editor_cursor(&harness, cx),
+        Some((std::path::PathBuf::from(path!("/root/E.cs")), 3, 0))
+    );
+}
+
+#[gpui::test]
+async fn enter_with_no_rows_does_nothing(cx: &mut TestAppContext) {
+    let (harness, cx) = setup_standard(cx).await;
+    let picker = open_picker(&harness.workspace, cx);
+    settle(cx);
+    type_query(&picker, "zzzzqqqq/does/not/exist", cx);
+    assert_eq!(rows(&picker, cx).len(), 0);
+    assert_eq!(empty_text(&picker, cx), "No matching endpoints.");
+
+    picker.update_in(cx, |picker, window, cx| {
+        picker.delegate.confirm(false, window, cx)
+    });
+    cx.run_until_parked();
+
+    assert_eq!(active_editor_cursor(&harness, cx), None);
+    harness.workspace.read_with(cx, |workspace, cx| {
+        assert!(
+            workspace
+                .active_modal::<Picker<EndpointPickerDelegate>>(cx)
+                .is_some(),
+            "the picker stays open when there is nothing to open"
+        );
+    });
+}
+
+#[gpui::test]
+async fn a_verb_no_endpoint_answers_says_no_matching_endpoints(cx: &mut TestAppContext) {
+    let (harness, cx) = setup_standard(cx).await;
+    let picker = open_picker(&harness.workspace, cx);
+    settle(cx);
+    type_query(&picker, "OPTIONS ", cx);
+    assert_eq!(rows(&picker, cx).len(), 0);
+    assert_eq!(empty_text(&picker, cx), "No matching endpoints.");
+    type_query(&picker, "", cx);
+    assert_eq!(rows(&picker, cx).len(), VENDORS_COUNT + FILES_COUNT);
+}
+
+#[gpui::test]
+async fn enter_opens_files_with_spaces_and_non_ascii_names(cx: &mut TestAppContext) {
+    // synthetic: the absolute path is built from the worktree path and the relative path.
+    let tree = json!({
+        "App.slnx": "<Solution />",
+        "My Api": {
+            "Ünï Controller.cs": synthetic_controller(
+                "Odd",
+                &[("HttpGet", "odd/route".to_string())],
+            ),
+        },
+    });
+    let (harness, cx) = setup(cx, vec![(path!("/my root"), tree)]).await;
+    let picker = open_picker(&harness.workspace, cx);
+    settle(cx);
+    type_query(&picker, "/odd/route", cx);
+    assert_eq!(rows(&picker, cx), ["GET odd/route"]);
+
+    picker.update_in(cx, |picker, window, cx| {
+        picker.delegate.confirm(false, window, cx)
+    });
+    cx.run_until_parked();
+
+    assert_eq!(
+        active_editor_cursor(&harness, cx),
+        Some((
+            std::path::PathBuf::from(path!("/my root/My Api/Ünï Controller.cs")),
+            4,
+            0
+        ))
+    );
+}
+
+#[gpui::test]
+async fn a_renamed_file_keeps_its_endpoints_under_the_new_path(cx: &mut TestAppContext) {
+    let (harness, cx) = setup_standard(cx).await;
+    let picker = open_picker(&harness.workspace, cx);
+    let index = index_of(&picker, cx);
+    settle(cx);
+    assert_eq!(endpoint_count(&index, cx), VENDORS_COUNT + FILES_COUNT);
+
+    harness
+        .fs
+        .rename(
+            std::path::Path::new(path!("/root/Api/FilesController.cs")),
+            std::path::Path::new(path!("/root/Api/Renamed.cs")),
+            fs::RenameOptions::default(),
+        )
+        .await
+        .unwrap();
+    settle(cx);
+
+    assert_eq!(endpoint_count(&index, cx), VENDORS_COUNT + FILES_COUNT);
+    let files: Vec<String> = index.read_with(cx, |index, _| {
+        index
+            .snapshot()
+            .endpoints
+            .iter()
+            .map(|indexed| indexed.file.clone())
+            .filter(|file| file.contains("Files") || file.contains("Renamed"))
+            .collect()
+    });
+    assert_eq!(files, ["Api/Renamed.cs"; FILES_COUNT]);
+}
+
+#[gpui::test]
+async fn a_truncated_file_does_not_stop_the_index(cx: &mut TestAppContext) {
+    // Real VendorsController.cs cut in the middle of an attribute, next to a whole file.
+    let cut = VENDORS
+        .find("[HttpGet(\"{vendorUuid:guid}")
+        .map(|at| at + "[HttpGet(\"{vendorUu".len())
+        .unwrap_or(VENDORS.len() / 2);
+    let tree = json!({
+        "App.slnx": "<Solution />",
+        "Cut.cs": &VENDORS[..cut],
+        "FilesController.cs": FILES,
+        "Garbage.cs": "[Route(\"api/[HttpGet(\"\n\u{0}\u{0}[[[[",
+    });
+    let (harness, cx) = setup(cx, vec![(path!("/root"), tree)]).await;
+    let picker = open_picker(&harness.workspace, cx);
+    let index = index_of(&picker, cx);
+    settle(cx);
+
+    assert_eq!(status(&index, cx), IndexStatus::Ready);
+    assert!(endpoint_count(&index, cx) >= FILES_COUNT);
+    type_query(&picker, "/api/Files", cx);
+    assert!(!rows(&picker, cx).is_empty());
+}
+
+#[gpui::test]
+async fn opening_and_dismissing_the_picker_many_times_reuses_one_index(cx: &mut TestAppContext) {
+    let (harness, cx) = setup_standard(cx).await;
+    let first = open_picker(&harness.workspace, cx);
+    let index = index_of(&first, cx);
+    settle(cx);
+    let reads_after_scan = reads(&index, cx);
+    let scans = scans_started(&index, cx);
+    // The action toggles the modal: close the first picker before the loop reopens it.
+    cx.dispatch_action(menu::Cancel);
+    cx.run_until_parked();
+
+    for round in 0..25 {
+        let picker = open_picker(&harness.workspace, cx);
+        if round % 2 == 0 {
+            type_query(&picker, "GET vendors", cx);
+        }
+        cx.dispatch_action(menu::Cancel);
+        cx.run_until_parked();
+        harness.workspace.read_with(cx, |workspace, cx| {
+            assert!(
+                workspace
+                    .active_modal::<Picker<EndpointPickerDelegate>>(cx)
+                    .is_none(),
+                "round {round}: the picker did not close"
+            );
+        });
+    }
+
+    assert_eq!(reads(&index, cx), reads_after_scan);
+    assert_eq!(scans_started(&index, cx), scans);
+    let picker = open_picker(&harness.workspace, cx);
+    assert_eq!(rows(&picker, cx).len(), VENDORS_COUNT + FILES_COUNT);
+}
