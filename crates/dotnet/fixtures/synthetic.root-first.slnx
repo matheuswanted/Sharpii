@@ -1,0 +1,7 @@
+<Solution>
+  <Project Path="Root.csproj" />
+  <Folder Name="/Items/">
+    <File Path="README.md" />
+    <File Path="gone.txt" />
+  </Folder>
+</Solution>

@@ -1,0 +1,14 @@
+<Solution>
+  <Folder Name="/A/B/">
+    <Project Path="Tools/First.csproj" />
+    <Project Path="Tools/Second.csproj" />
+  </Folder>
+  <Folder Name="/Items/">
+    <File Path="README.md" />
+    <File Path="gone.txt" />
+  </Folder>
+  <Project Path="Root.csproj" />
+  <Project Path="vendors/Vendors.csproj" />
+  <Project Path="Gone/Gone.csproj" />
+  <Project Path="../Other/Other.csproj" />
+</Solution>

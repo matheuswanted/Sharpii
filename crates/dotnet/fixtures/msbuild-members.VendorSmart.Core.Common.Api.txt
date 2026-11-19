@@ -1,0 +1,8 @@
+ApiResult.cs
+Extensions/IQueryableExtensions.cs
+Extensions/TicketTypeEnumExtensions.cs
+Views/CommunityView.cs
+Views/ManagementCompanyView.cs
+Views/ServiceCategoryLookupView.cs
+Views/ServiceRegionLookupView.cs
+Views/UserView.cs

@@ -3,6 +3,7 @@ mod launch_settings;
 mod project;
 mod route_template;
 mod solution;
+mod solution_tree;
 mod test_filter;
 #[cfg(test)]
 mod test_support;
@@ -19,6 +20,10 @@ pub use project::{
 pub use route_template::RouteTemplate;
 pub use solution::{
     Solution, SolutionFile, SolutionFolder, SolutionItem, SolutionProject, find_solution_files,
+};
+pub use solution_tree::{
+    ProjectFilesMode, RowKey, RowState, SolutionRow, TreeEntry, TreeEntryKind,
+    planned_project_keys, solution_tree_rows,
 };
 pub use test_filter::{BuiltFilter, build_filter, escape_filter_value};
 pub use test_target::{
