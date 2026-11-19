@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="Models\Skip.cs" />
+    <Compile Remove="Gen\**" />
+    <None Remove="notes.txt" />
+    <Compile Include="..\Common\*.cs" Link="Linked\%(Filename)%(Extension)" />
+    <Content Include="Models\M.cs" />
+    <None Update="readme.md" CopyToOutputDirectory="Always" />
+    <EmbeddedResource Include="Sub\Inner.cs" />
+  </ItemGroup>
+</Project>

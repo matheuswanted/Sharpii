@@ -1,0 +1,12 @@
+Test run for /Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W0/synthetic-hidden-names/bin/Debug/net11.0/SyntheticHiddenNames.dll (.NETCoreApp,Version=v11.0)
+The following Tests are available:
+    Real.Percent.Pct.Row(s: "a%3Bb")
+    Real.Percent.Pct.Row(s: "a%20b")
+    Real.Percent.Pct.Row(s: "a%25b")
+    Real.Percent.Pct.Row(s: "plain")
+    Same
+    Same
+    Fake.Ns.Name
+    Real.Ns.C.M2
+    Real.Ns.C.M3
+    Real.Ns.D.M4

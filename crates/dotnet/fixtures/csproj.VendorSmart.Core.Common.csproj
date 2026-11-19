@@ -1,0 +1,55 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+	<PropertyGroup>
+		<TargetFramework>net11.0</TargetFramework>
+		<ImplicitUsings>enable</ImplicitUsings>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+	</PropertyGroup>
+
+	<ItemGroup>
+		<EmbeddedResource Include="Email\Templates\*.html">
+			<CopyToOutputDirectory>Always</CopyToOutputDirectory>
+		</EmbeddedResource>
+		<EmbeddedResource Include="Files\Templates\*.html">
+		  <CopyToOutputDirectory>Always</CopyToOutputDirectory>
+		</EmbeddedResource>
+	</ItemGroup>
+
+	<ItemGroup>
+	  <None Remove="Email\Templates\CloseWorkRequest.html" />
+	  <None Remove="Email\Templates\InviteVendorIntegration.html" />
+	  <None Remove="Email\Templates\InviteVendorOnboarding.html" />
+	  <None Remove="email\templates\JobCreated.html" />
+	  <None Remove="Email\Templates\MancoContactRequestNotification.html" />
+	  <None Remove="Email\Templates\VendorContactRequestNotification.html" />
+	  <None Remove="Email\Templates\VendorInviteJobPosted.html" />
+	  <None Remove="Email\Templates\VendorInviteJobPostedNotification.html" />
+	  <None Remove="Email\Templates\WorkRequestContactInfo.html" />
+	  <None Remove="Email\Templates\WorkRequestConvertedToRFP.html" />
+	  <None Remove="Email\Templates\WorkRequestCreated.html" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<PackageReference Include="FluentValidation" Version="12.1.1" />
+		<PackageReference Include="Microsoft.AspNetCore.Http.Abstractions" Version="2.3.11" />
+		<PackageReference Include="Microsoft.EntityFrameworkCore" Version="11.0.0" />
+		<PackageReference Include="Microsoft.Extensions.Configuration.Abstractions" Version="11.0.0" />
+		<PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="11.0.0" />
+		<PackageReference Include="Microsoft.Extensions.Options" Version="11.0.0" />
+		<PackageReference Include="MimeTypeMapOfficial" Version="1.0.17" />
+		<PackageReference Include="vendorsmart.eventstore" Version="1.6.0" />
+		<PackageReference Include="vendorsmart.messagebroker" Version="1.6.0" />
+		<PackageReference Include="VendorSmart.Primitives" Version="1.9.0" />
+		<PackageReference Include="VendorSmart.SourceGenerators" Version="1.9.0" />
+	</ItemGroup>
+
+	<ItemGroup>
+	  <Folder Include="ServiceClients" />
+	</ItemGroup>
+
+	<ItemGroup>
+	  <Compile Remove="Validation\**" />
+	</ItemGroup>
+
+</Project>

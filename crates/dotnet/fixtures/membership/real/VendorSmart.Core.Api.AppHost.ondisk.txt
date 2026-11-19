@@ -1,0 +1,5 @@
+AppHost.cs
+Properties/launchSettings.json
+VendorSmart.Core.Api.AppHost.csproj
+appsettings.Development.json
+appsettings.json

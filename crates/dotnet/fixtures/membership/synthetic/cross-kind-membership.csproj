@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <Content Include="data.json" />
+    <None Remove="data.json" />
+    <None Remove="x.txt" />
+    <Content Include="x.txt" />
+    <Content Include="y.txt" />
+    <Content Remove="y.txt" />
+    <None Remove="z.txt" />
+  </ItemGroup>
+</Project>

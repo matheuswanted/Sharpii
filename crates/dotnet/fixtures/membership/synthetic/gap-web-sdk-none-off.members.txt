@@ -1,0 +1,5 @@
+Pages/Index.cshtml
+Program.cs
+appsettings.json
+web.config
+wwwroot/site.css

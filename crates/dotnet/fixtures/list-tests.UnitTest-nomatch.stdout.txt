@@ -1,0 +1,3 @@
+Test run for /Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/bin/Debug/net11.0/VendorSmart.Core.Api.UnitTest.dll (.NETCoreApp,Version=v11.0)
+The following Tests are available:
+No test matches the given testcase filter `FullyQualifiedName=No.Such.Test` in /Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/bin/Debug/net11.0/VendorSmart.Core.Api.UnitTest.dll
