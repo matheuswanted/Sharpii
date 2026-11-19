@@ -1,0 +1,1 @@
+The argument /Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W4/synthetic-restored-unbuilt-project/bin/Debug/net11.0/Synthetic.dll is invalid. Please use the /help option to check the list of valid arguments.

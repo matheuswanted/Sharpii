@@ -1,0 +1,6 @@
+  Determining projects to restore...
+  All projects are up-to-date for restore.
+  Synthetic -> /Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W4/synthetic-restored-unbuilt-project/bin/Debug/net11.0/Synthetic.dll
+Test run for /Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W4/synthetic-restored-unbuilt-project/bin/Debug/net11.0/Synthetic.dll (.NETCoreApp,Version=v11.0)
+The following Tests are available:
+    Synthetic.Unbuilt.T.A

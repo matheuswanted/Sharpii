@@ -1,0 +1,26 @@
+Test run for /Users/matheussantos/Projects/zed-dotnet-target/VendorSmart.Core.Api.UnitTest/bin/Debug/net11.0/VendorSmart.Core.Api.UnitTest.dll (.NETCoreApp,Version=v11.0)
+A total of 1 test files matched the specified pattern.
+[xUnit.net 00:00:00.00] xUnit.net VSTest Adapter v3.1.5+1b188a7b0a (64-bit .NET 11.0.0)
+[xUnit.net 00:00:00.03]   Discovering: VendorSmart.Core.Api.UnitTest
+[xUnit.net 00:00:00.10]   Discovered:  VendorSmart.Core.Api.UnitTest
+[xUnit.net 00:00:00.11]   Starting:    VendorSmart.Core.Api.UnitTest
+  Passed VendorSmart.Core.Api.UnitTest.Utils.PhoneNumberUtilsTest.ToCanonical_ShouldStripFormattingAndPrependCountryCode(raw: "212-555-0100", expected: "12125550100") [5 ms]
+  Passed VendorSmart.Core.Api.UnitTest.Utils.PhoneNumberUtilsTest.ToCanonical_ShouldStripFormattingAndPrependCountryCode(raw: "1 (303) 555-1234", expected: "13035551234") [< 1 ms]
+  Passed VendorSmart.Core.Api.UnitTest.Utils.PhoneNumberUtilsTest.ToCanonical_ShouldStripFormattingAndPrependCountryCode(raw: "2125550100", expected: "12125550100") [< 1 ms]
+  Passed VendorSmart.Core.Api.UnitTest.Utils.PhoneNumberUtilsTest.ToCanonical_ShouldStripFormattingAndPrependCountryCode(raw: "(212) 555-0100", expected: "12125550100") [< 1 ms]
+  Passed VendorSmart.Core.Api.UnitTest.Utils.PhoneNumberUtilsTest.ToCanonical_ShouldStripFormattingAndPrependCountryCode(raw: "13035551234", expected: "13035551234") [< 1 ms]
+  Passed VendorSmart.Core.Api.UnitTest.Utils.PhoneNumberUtilsTest.ToCanonical_ShouldStripFormattingAndPrependCountryCode(raw: "+1 303.555.1234", expected: "13035551234") [< 1 ms]
+  Passed VendorSmart.Core.Api.UnitTest.Utils.PhoneNumberUtilsTest.ToCanonical_ShouldBeIdempotent_ForAlreadyCanonicalValue [< 1 ms]
+  Passed VendorSmart.Core.Api.UnitTest.Utils.PhoneNumberUtilsTest.ToCanonical_ShouldReturnNull_ForEmptyOrFormattingOnlyInput(raw: "()- +.") [< 1 ms]
+  Passed VendorSmart.Core.Api.UnitTest.Utils.PhoneNumberUtilsTest.ToCanonical_ShouldReturnNull_ForEmptyOrFormattingOnlyInput(raw: "   ") [< 1 ms]
+[xUnit.net 00:00:00.14]   Finished:    VendorSmart.Core.Api.UnitTest
+  Passed VendorSmart.Core.Api.UnitTest.Utils.PhoneNumberUtilsTest.ToCanonical_ShouldReturnNull_ForEmptyOrFormattingOnlyInput(raw: "") [< 1 ms]
+  Passed VendorSmart.Core.Api.UnitTest.Utils.PhoneNumberUtilsTest.ToCanonical_ShouldReturnNull_ForEmptyOrFormattingOnlyInput(raw: null) [< 1 ms]
+  Passed VendorSmart.Core.Api.UnitTest.Utils.PhoneNumberUtilsTest.ToCanonical_ShouldNotPrependCountryCode_ForPartialInput(raw: "212", expected: "212") [< 1 ms]
+  Passed VendorSmart.Core.Api.UnitTest.Utils.PhoneNumberUtilsTest.ToCanonical_ShouldNotPrependCountryCode_ForPartialInput(raw: "1212", expected: "1212") [< 1 ms]
+Results File: /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/W4/work/trx1/run.trx
+
+Test Run Successful.
+Total tests: 13
+     Passed: 13
+ Total time: 0,3125 Seconds

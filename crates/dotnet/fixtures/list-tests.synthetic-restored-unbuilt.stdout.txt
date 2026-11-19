@@ -1,0 +1,1 @@
+Test run for /Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W4/synthetic-restored-unbuilt-project/bin/Debug/net11.0/Synthetic.dll (.NETCoreApp,Version=v11.0)

@@ -1,0 +1,78 @@
+Test run for /Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W4/synthetic-explorer-project/bin/Debug/net11.0/SyntheticExplorer.dll (.NETCoreApp,Version=v11.0)
+A total of 1 test files matched the specified pattern.
+[xUnit.net 00:00:00.00] xUnit.net VSTest Adapter v3.1.5+1b188a7b0a (64-bit .NET 11.0.0)
+[xUnit.net 00:00:00.02]   Discovering: SyntheticExplorer
+[xUnit.net 00:00:00.04]   Discovered:  SyntheticExplorer
+[xUnit.net 00:00:00.04]   Starting:    SyntheticExplorer
+to stdout from test
+to stderr from test
+[xUnit.net 00:00:00.06]       Assert.Equal() Failure: Values differ
+[xUnit.net 00:00:00.06]       Expected: 1
+[xUnit.net 00:00:00.06]       Actual:   2
+[xUnit.net 00:00:00.06]       Stack Trace:
+[xUnit.net 00:00:00.06]         /Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W4/synthetic-explorer-project/ExplorerTests.cs(16,0): at Synthetic.Explorer.OutcomeTests.FailsWithMessageAndStack()
+[xUnit.net 00:00:00.06]            at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+[xUnit.net 00:00:00.06]            at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+[xUnit.net 00:00:00.06]       Output:
+[xUnit.net 00:00:00.06]         line one of captured output
+[xUnit.net 00:00:00.06]     Synthetic.Explorer.OutcomeTests.IsSkipped [SKIP]
+[xUnit.net 00:00:00.06]       skipped on purpose
+[xUnit.net 00:00:00.06]       Assert.Equal() Failure: Values differ
+[xUnit.net 00:00:00.06]       Expected: 1
+[xUnit.net 00:00:00.06]       Actual:   2
+[xUnit.net 00:00:00.06]       Stack Trace:
+[xUnit.net 00:00:00.06]         /Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W4/synthetic-explorer-project/ExplorerTests.cs(28,0): at Synthetic.Explorer.OutcomeTests.TheoryFailsOnSecondRow(Int32 value)
+[xUnit.net 00:00:00.06]            at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+[xUnit.net 00:00:00.06]            at System.Reflection.MethodBaseInvoker.InvokeDirectByRefWithFewArgs(Object obj, Span`1 copyOfArgs, BindingFlags invokeAttr)
+  Passed Synthetic.Explorer.SlowTests.FastAfter [< 1 ms]
+  Passed Synthetic.Explorer.ConsoleTests.WritesToConsole [1 ms]
+  Passed Synthetic.Explorer.SlowTests.FastBefore [< 1 ms]
+  Failed Synthetic.Explorer.OutcomeTests.FailsWithMessageAndStack [3 ms]
+  Error Message:
+   Assert.Equal() Failure: Values differ
+Expected: 1
+Actual:   2
+  Stack Trace:
+     at Synthetic.Explorer.OutcomeTests.FailsWithMessageAndStack() in /Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W4/synthetic-explorer-project/ExplorerTests.cs:line 16
+   at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+  Standard Output Messages:
+ line one of captured output
+
+
+  Skipped Synthetic.Explorer.OutcomeTests.IsSkipped [1 ms]
+  Failed Synthetic.Explorer.OutcomeTests.TheoryFailsOnSecondRow(value: 2) [< 1 ms]
+  Error Message:
+   Assert.Equal() Failure: Values differ
+Expected: 1
+Actual:   2
+  Stack Trace:
+     at Synthetic.Explorer.OutcomeTests.TheoryFailsOnSecondRow(Int32 value) in /Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W4/synthetic-explorer-project/ExplorerTests.cs:line 28
+   at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+   at System.Reflection.MethodBaseInvoker.InvokeDirectByRefWithFewArgs(Object obj, Span`1 copyOfArgs, BindingFlags invokeAttr)
+  Passed Synthetic.Explorer.OutcomeTests.TheoryFailsOnSecondRow(value: 1) [< 1 ms]
+  Passed A readable name [< 1 ms]
+[xUnit.net 00:00:00.07]       System.InvalidOperationException : boom from helper
+[xUnit.net 00:00:00.07]       Stack Trace:
+[xUnit.net 00:00:00.07]         /Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W4/synthetic-explorer-project/ExplorerTests.cs(36,0): at Synthetic.Explorer.Helper.Boom()
+[xUnit.net 00:00:00.07]         /Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W4/synthetic-explorer-project/ExplorerTests.cs(20,0): at Synthetic.Explorer.OutcomeTests.ThrowsFromHelper()
+[xUnit.net 00:00:00.07]            at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+[xUnit.net 00:00:00.07]            at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+  Passed Synthetic.Explorer.OutcomeTests.Passes [< 1 ms]
+  Failed Synthetic.Explorer.OutcomeTests.ThrowsFromHelper [< 1 ms]
+  Error Message:
+   System.InvalidOperationException : boom from helper
+  Stack Trace:
+     at Synthetic.Explorer.Helper.Boom() in /Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W4/synthetic-explorer-project/ExplorerTests.cs:line 36
+   at Synthetic.Explorer.OutcomeTests.ThrowsFromHelper() in /Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W4/synthetic-explorer-project/ExplorerTests.cs:line 20
+   at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+[xUnit.net 00:00:02.07]   Finished:    SyntheticExplorer
+  Passed Synthetic.Explorer.SlowTests.TakesTwoSeconds [2 s]
+Results File: /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/W4/work/run2/run.trx
+
+Total tests: 11
+     Passed: 7
+     Failed: 3
+    Skipped: 1
+ Total time: 2,2556 Seconds

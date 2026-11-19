@@ -1,0 +1,14 @@
+Test run for /Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W4/synthetic-explorer-project/bin/Debug/net11.0/SyntheticExplorer.dll (.NETCoreApp,Version=v11.0)
+The following Tests are available:
+    Synthetic.Explorer.OutcomeTests.Passes
+    Synthetic.Explorer.OutcomeTests.FailsWithMessageAndStack
+    Synthetic.Explorer.OutcomeTests.ThrowsFromHelper
+    Synthetic.Explorer.OutcomeTests.IsSkipped
+    Synthetic.Explorer.OutcomeTests.TheoryFailsOnSecondRow(value: 1)
+    Synthetic.Explorer.OutcomeTests.TheoryFailsOnSecondRow(value: 2)
+    A readable name
+    Synthetic.Explorer.SlowTests.FastBefore
+    Synthetic.Explorer.SlowTests.TakesTwoSeconds
+    Synthetic.Explorer.SlowTests.FastAfter
+    Synthetic.Explorer.SlowTests.Hangs
+    Synthetic.Explorer.ConsoleTests.WritesToConsole
