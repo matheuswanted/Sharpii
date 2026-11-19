@@ -1,0 +1,6 @@
+Beta.slnx
+alpha.sln
+Alpha.sln.DotSettings
+README.md
+src
+notes.sln.bak
