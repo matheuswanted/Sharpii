@@ -14,12 +14,12 @@ use crate::{
 };
 use collections::HashMap;
 use dap::{
-    Scope, StackFrame, Variable,
-    requests::{Evaluate, Initialize, Launch, Scopes, StackTrace, Variables},
+    ErrorResponse, Scope, StackFrame, Variable,
+    requests::{Evaluate, Initialize, Launch, Scopes, SetVariable, StackTrace, Variables},
 };
 use gpui::{BackgroundExecutor, TestAppContext, VisualTestContext};
 use menu::{SelectFirst, SelectNext, SelectPrevious};
-use project::{FakeFs, Project};
+use project::{FakeFs, Project, debugger::session::OutputToken};
 use serde_json::json;
 use ui::SharedString;
 use unindent::Unindent as _;
@@ -2646,4 +2646,117 @@ async fn test_evaluate_variable_value_uses_clipboard_context(
         .await;
 
     assert_eq!(Some("full value".to_string()), value);
+}
+
+// dotnet-fork:
+/// The message is the real answer of SharpDbg for a get-only property
+/// (design/fixtures/W6a/dap.sharpdbg.setvariable-errors.json).
+#[gpui::test]
+async fn failed_set_variable_writes_the_adapter_error_to_the_console(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    init_test(cx);
+
+    let fs = FakeFs::new(executor.clone());
+    fs.insert_tree(
+        path!("/project"),
+        json!({ "Program.cs": "class Program { }" }),
+    )
+    .await;
+
+    let project = Project::test(fs, [path!("/project").as_ref()], cx).await;
+    let workspace = init_test_workspace(&project, cx).await;
+    let cx = &mut VisualTestContext::from_window(*workspace, cx);
+    let session = start_debug_session(&workspace, cx, |client| {
+        client.on_request::<Initialize, _>(move |_, _| {
+            Ok(dap::Capabilities {
+                supports_set_variable: Some(true),
+                ..Default::default()
+            })
+        });
+    })
+    .unwrap();
+
+    let client = session.update(cx, |session, _| session.adapter_client().unwrap());
+    let message = "Failed to set variable: error: Property or indexer 'Box.ReadOnlyProp' cannot be assigned to -- it is read only";
+    client.on_request::<SetVariable, _>(move |_, _| {
+        Err(ErrorResponse {
+            error: Some(dap::Message {
+                id: 0,
+                format: message.into(),
+                variables: None,
+                send_telemetry: None,
+                show_user: None,
+                url: None,
+                url_label: None,
+            }),
+        })
+    });
+
+    session.update(cx, |session, cx| {
+        session.set_variable_value(1, 3, "ReadOnlyProp".into(), "5".into(), cx)
+    });
+    cx.run_until_parked();
+
+    let lines = session.read_with(cx, |session, _| {
+        let (output, _) = session.output(OutputToken(0));
+        output
+            .map(|event| (event.category.clone(), event.output.clone()))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0].0, Some(dap::OutputEventCategory::Stderr));
+    assert!(lines[0].1.contains("read only"), "{lines:?}");
+}
+
+// dotnet-fork:
+/// A successful `setVariable` writes nothing to the console, as before.
+#[gpui::test]
+async fn successful_set_variable_writes_no_console_line(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    init_test(cx);
+
+    let fs = FakeFs::new(executor.clone());
+    fs.insert_tree(
+        path!("/project"),
+        json!({ "Program.cs": "class Program { }" }),
+    )
+    .await;
+
+    let project = Project::test(fs, [path!("/project").as_ref()], cx).await;
+    let workspace = init_test_workspace(&project, cx).await;
+    let cx = &mut VisualTestContext::from_window(*workspace, cx);
+    let session = start_debug_session(&workspace, cx, |client| {
+        client.on_request::<Initialize, _>(move |_, _| {
+            Ok(dap::Capabilities {
+                supports_set_variable: Some(true),
+                ..Default::default()
+            })
+        });
+    })
+    .unwrap();
+
+    let client = session.update(cx, |session, _| session.adapter_client().unwrap());
+    client.on_request::<SetVariable, _>(move |_, _| {
+        Ok(dap::SetVariableResponse {
+            value: "5".into(),
+            type_: Some("int".into()),
+            variables_reference: None,
+            named_variables: None,
+            indexed_variables: None,
+            memory_reference: None,
+            value_location_reference: None,
+        })
+    });
+
+    session.update(cx, |session, cx| {
+        session.set_variable_value(1, 3, "count".into(), "5".into(), cx)
+    });
+    cx.run_until_parked();
+
+    let count = session.read_with(cx, |session, _| session.output(OutputToken(0)).0.count());
+    assert_eq!(count, 0);
 }

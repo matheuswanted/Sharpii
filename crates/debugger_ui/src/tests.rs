@@ -30,6 +30,9 @@ mod module_list;
 mod new_process_modal;
 #[cfg(test)]
 mod persistence;
+// dotnet-fork:
+#[cfg(test)]
+mod set_next_statement;
 #[cfg(test)]
 mod stack_frame_list;
 #[cfg(test)]

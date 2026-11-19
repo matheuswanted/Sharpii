@@ -4532,6 +4532,8 @@ impl Editor {
             });
 
         let run_to_cursor = window.is_action_available(&RunToCursor, cx);
+        // dotnet-fork:
+        let set_next_statement = window.is_action_available(&crate::actions::SetNextStatement, cx);
 
         let toggle_state_entry: Option<(&str, Box<dyn Action>)> =
             breakpoint.as_ref().map(|bp| match bp.1.state {
@@ -4587,6 +4589,33 @@ impl Editor {
                                 .ok();
 
                             window.dispatch_action(Box::new(RunToCursor), cx);
+                        },
+                    )
+                    .separator()
+                })
+                // dotnet-fork:
+                .when(set_next_statement, |this| {
+                    let weak_editor = weak_editor.clone();
+                    this.entry(
+                        "Set Next Statement",
+                        Some(crate::actions::SetNextStatement.boxed_clone()),
+                        move |window, cx| {
+                            weak_editor
+                                .update(cx, |editor, cx| {
+                                    editor.change_selections(
+                                        SelectionEffects::no_scroll(),
+                                        window,
+                                        cx,
+                                        |s| {
+                                            s.select_ranges(
+                                                [Point::new(row, 0)..Point::new(row, 0)],
+                                            )
+                                        },
+                                    );
+                                })
+                                .ok();
+
+                            window.dispatch_action(Box::new(crate::actions::SetNextStatement), cx);
                         },
                     )
                     .separator()

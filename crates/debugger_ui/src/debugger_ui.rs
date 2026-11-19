@@ -21,6 +21,8 @@ mod dropdown_menus;
 mod new_process_modal;
 mod persistence;
 pub(crate) mod session;
+// dotnet-fork:
+mod set_next_statement;
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod tests;
@@ -358,6 +360,18 @@ pub fn init(cx: &mut App) {
                                 });
                             }
                         },
+                    );
+
+                    // dotnet-fork:
+                    set_next_statement::register(
+                        editor.clone(),
+                        active_session.clone(),
+                        session.any_stopped_thread()
+                            && session
+                                .capabilities()
+                                .supports_goto_targets_request
+                                .unwrap_or_default(),
+                        window,
                     );
 
                     window.on_action(
