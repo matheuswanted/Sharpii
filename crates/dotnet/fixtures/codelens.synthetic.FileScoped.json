@@ -1,0 +1,352 @@
+[
+ {
+  "range": {
+   "start": {
+    "line": 6,
+    "character": 16
+   },
+   "end": {
+    "line": 6,
+    "character": 21
+   }
+  },
+  "command": {
+   "title": "Run Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W1/synthetic-lens-project/FileScoped.cs"
+     },
+     "range": {
+      "start": {
+       "line": 6,
+       "character": 16
+      },
+      "end": {
+       "line": 6,
+       "character": 21
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 6,
+    "character": 16
+   },
+   "end": {
+    "line": 6,
+    "character": 21
+   }
+  },
+  "command": {
+   "title": "Debug Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W1/synthetic-lens-project/FileScoped.cs"
+     },
+     "range": {
+      "start": {
+       "line": 6,
+       "character": 16
+      },
+      "end": {
+       "line": 6,
+       "character": 21
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 9,
+    "character": 16
+   },
+   "end": {
+    "line": 9,
+    "character": 30
+   }
+  },
+  "command": {
+   "title": "Run Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W1/synthetic-lens-project/FileScoped.cs"
+     },
+     "range": {
+      "start": {
+       "line": 9,
+       "character": 16
+      },
+      "end": {
+       "line": 9,
+       "character": 30
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 9,
+    "character": 16
+   },
+   "end": {
+    "line": 9,
+    "character": 30
+   }
+  },
+  "command": {
+   "title": "Debug Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W1/synthetic-lens-project/FileScoped.cs"
+     },
+     "range": {
+      "start": {
+       "line": 9,
+       "character": 16
+      },
+      "end": {
+       "line": 9,
+       "character": 30
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 14,
+    "character": 29
+   },
+   "end": {
+    "line": 14,
+    "character": 43
+   }
+  },
+  "command": {
+   "title": "Run Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W1/synthetic-lens-project/FileScoped.cs"
+     },
+     "range": {
+      "start": {
+       "line": 14,
+       "character": 29
+      },
+      "end": {
+       "line": 14,
+       "character": 43
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 14,
+    "character": 29
+   },
+   "end": {
+    "line": 14,
+    "character": 43
+   }
+  },
+  "command": {
+   "title": "Debug Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W1/synthetic-lens-project/FileScoped.cs"
+     },
+     "range": {
+      "start": {
+       "line": 14,
+       "character": 29
+      },
+      "end": {
+       "line": 14,
+       "character": 43
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 3,
+    "character": 13
+   },
+   "end": {
+    "line": 3,
+    "character": 28
+   }
+  },
+  "command": {
+   "title": "Run All Tests",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W1/synthetic-lens-project/FileScoped.cs"
+     },
+     "range": {
+      "start": {
+       "line": 3,
+       "character": 13
+      },
+      "end": {
+       "line": 3,
+       "character": 28
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 3,
+    "character": 13
+   },
+   "end": {
+    "line": 3,
+    "character": 28
+   }
+  },
+  "command": {
+   "title": "Debug All Tests",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W1/synthetic-lens-project/FileScoped.cs"
+     },
+     "range": {
+      "start": {
+       "line": 3,
+       "character": 13
+      },
+      "end": {
+       "line": 3,
+       "character": 28
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 12,
+    "character": 15
+   },
+   "end": {
+    "line": 12,
+    "character": 28
+   }
+  },
+  "command": {
+   "title": "Run All Tests",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W1/synthetic-lens-project/FileScoped.cs"
+     },
+     "range": {
+      "start": {
+       "line": 12,
+       "character": 15
+      },
+      "end": {
+       "line": 12,
+       "character": 28
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 12,
+    "character": 15
+   },
+   "end": {
+    "line": 12,
+    "character": 28
+   }
+  },
+  "command": {
+   "title": "Debug All Tests",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W1/synthetic-lens-project/FileScoped.cs"
+     },
+     "range": {
+      "start": {
+       "line": 12,
+       "character": 15
+      },
+      "end": {
+       "line": 12,
+       "character": 28
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ }
+]

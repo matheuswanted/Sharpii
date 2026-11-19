@@ -1,0 +1,2312 @@
+[
+ {
+  "range": {
+   "start": {
+    "line": 58,
+    "character": 22
+   },
+   "end": {
+    "line": 58,
+    "character": 67
+   }
+  },
+  "command": {
+   "title": "Run Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 58,
+       "character": 22
+      },
+      "end": {
+       "line": 58,
+       "character": 67
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 58,
+    "character": 22
+   },
+   "end": {
+    "line": 58,
+    "character": 67
+   }
+  },
+  "command": {
+   "title": "Debug Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 58,
+       "character": 22
+      },
+      "end": {
+       "line": 58,
+       "character": 67
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 72,
+    "character": 22
+   },
+   "end": {
+    "line": 72,
+    "character": 65
+   }
+  },
+  "command": {
+   "title": "Run Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 72,
+       "character": 22
+      },
+      "end": {
+       "line": 72,
+       "character": 65
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 72,
+    "character": 22
+   },
+   "end": {
+    "line": 72,
+    "character": 65
+   }
+  },
+  "command": {
+   "title": "Debug Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 72,
+       "character": 22
+      },
+      "end": {
+       "line": 72,
+       "character": 65
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 90,
+    "character": 22
+   },
+   "end": {
+    "line": 90,
+    "character": 80
+   }
+  },
+  "command": {
+   "title": "Run Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 90,
+       "character": 22
+      },
+      "end": {
+       "line": 90,
+       "character": 80
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 90,
+    "character": 22
+   },
+   "end": {
+    "line": 90,
+    "character": 80
+   }
+  },
+  "command": {
+   "title": "Debug Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 90,
+       "character": 22
+      },
+      "end": {
+       "line": 90,
+       "character": 80
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 111,
+    "character": 22
+   },
+   "end": {
+    "line": 111,
+    "character": 92
+   }
+  },
+  "command": {
+   "title": "Run Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 111,
+       "character": 22
+      },
+      "end": {
+       "line": 111,
+       "character": 92
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 111,
+    "character": 22
+   },
+   "end": {
+    "line": 111,
+    "character": 92
+   }
+  },
+  "command": {
+   "title": "Debug Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 111,
+       "character": 22
+      },
+      "end": {
+       "line": 111,
+       "character": 92
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 125,
+    "character": 22
+   },
+   "end": {
+    "line": 125,
+    "character": 72
+   }
+  },
+  "command": {
+   "title": "Run Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 125,
+       "character": 22
+      },
+      "end": {
+       "line": 125,
+       "character": 72
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 125,
+    "character": 22
+   },
+   "end": {
+    "line": 125,
+    "character": 72
+   }
+  },
+  "command": {
+   "title": "Debug Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 125,
+       "character": 22
+      },
+      "end": {
+       "line": 125,
+       "character": 72
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 143,
+    "character": 22
+   },
+   "end": {
+    "line": 143,
+    "character": 80
+   }
+  },
+  "command": {
+   "title": "Run Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 143,
+       "character": 22
+      },
+      "end": {
+       "line": 143,
+       "character": 80
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 143,
+    "character": 22
+   },
+   "end": {
+    "line": 143,
+    "character": 80
+   }
+  },
+  "command": {
+   "title": "Debug Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 143,
+       "character": 22
+      },
+      "end": {
+       "line": 143,
+       "character": 80
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 173,
+    "character": 22
+   },
+   "end": {
+    "line": 173,
+    "character": 88
+   }
+  },
+  "command": {
+   "title": "Run Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 173,
+       "character": 22
+      },
+      "end": {
+       "line": 173,
+       "character": 88
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 173,
+    "character": 22
+   },
+   "end": {
+    "line": 173,
+    "character": 88
+   }
+  },
+  "command": {
+   "title": "Debug Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 173,
+       "character": 22
+      },
+      "end": {
+       "line": 173,
+       "character": 88
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 192,
+    "character": 22
+   },
+   "end": {
+    "line": 192,
+    "character": 80
+   }
+  },
+  "command": {
+   "title": "Run Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 192,
+       "character": 22
+      },
+      "end": {
+       "line": 192,
+       "character": 80
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 192,
+    "character": 22
+   },
+   "end": {
+    "line": 192,
+    "character": 80
+   }
+  },
+  "command": {
+   "title": "Debug Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 192,
+       "character": 22
+      },
+      "end": {
+       "line": 192,
+       "character": 80
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 227,
+    "character": 22
+   },
+   "end": {
+    "line": 227,
+    "character": 83
+   }
+  },
+  "command": {
+   "title": "Run Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 227,
+       "character": 22
+      },
+      "end": {
+       "line": 227,
+       "character": 83
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 227,
+    "character": 22
+   },
+   "end": {
+    "line": 227,
+    "character": 83
+   }
+  },
+  "command": {
+   "title": "Debug Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 227,
+       "character": 22
+      },
+      "end": {
+       "line": 227,
+       "character": 83
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 265,
+    "character": 22
+   },
+   "end": {
+    "line": 265,
+    "character": 74
+   }
+  },
+  "command": {
+   "title": "Run Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 265,
+       "character": 22
+      },
+      "end": {
+       "line": 265,
+       "character": 74
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 265,
+    "character": 22
+   },
+   "end": {
+    "line": 265,
+    "character": 74
+   }
+  },
+  "command": {
+   "title": "Debug Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 265,
+       "character": 22
+      },
+      "end": {
+       "line": 265,
+       "character": 74
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 281,
+    "character": 22
+   },
+   "end": {
+    "line": 281,
+    "character": 92
+   }
+  },
+  "command": {
+   "title": "Run Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 281,
+       "character": 22
+      },
+      "end": {
+       "line": 281,
+       "character": 92
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 281,
+    "character": 22
+   },
+   "end": {
+    "line": 281,
+    "character": 92
+   }
+  },
+  "command": {
+   "title": "Debug Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 281,
+       "character": 22
+      },
+      "end": {
+       "line": 281,
+       "character": 92
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 296,
+    "character": 22
+   },
+   "end": {
+    "line": 296,
+    "character": 57
+   }
+  },
+  "command": {
+   "title": "Run Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 296,
+       "character": 22
+      },
+      "end": {
+       "line": 296,
+       "character": 57
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 296,
+    "character": 22
+   },
+   "end": {
+    "line": 296,
+    "character": 57
+   }
+  },
+  "command": {
+   "title": "Debug Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 296,
+       "character": 22
+      },
+      "end": {
+       "line": 296,
+       "character": 57
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 309,
+    "character": 22
+   },
+   "end": {
+    "line": 309,
+    "character": 84
+   }
+  },
+  "command": {
+   "title": "Run Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 309,
+       "character": 22
+      },
+      "end": {
+       "line": 309,
+       "character": 84
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 309,
+    "character": 22
+   },
+   "end": {
+    "line": 309,
+    "character": 84
+   }
+  },
+  "command": {
+   "title": "Debug Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 309,
+       "character": 22
+      },
+      "end": {
+       "line": 309,
+       "character": 84
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 324,
+    "character": 22
+   },
+   "end": {
+    "line": 324,
+    "character": 61
+   }
+  },
+  "command": {
+   "title": "Run Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 324,
+       "character": 22
+      },
+      "end": {
+       "line": 324,
+       "character": 61
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 324,
+    "character": 22
+   },
+   "end": {
+    "line": 324,
+    "character": 61
+   }
+  },
+  "command": {
+   "title": "Debug Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 324,
+       "character": 22
+      },
+      "end": {
+       "line": 324,
+       "character": 61
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 337,
+    "character": 22
+   },
+   "end": {
+    "line": 337,
+    "character": 73
+   }
+  },
+  "command": {
+   "title": "Run Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 337,
+       "character": 22
+      },
+      "end": {
+       "line": 337,
+       "character": 73
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 337,
+    "character": 22
+   },
+   "end": {
+    "line": 337,
+    "character": 73
+   }
+  },
+  "command": {
+   "title": "Debug Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 337,
+       "character": 22
+      },
+      "end": {
+       "line": 337,
+       "character": 73
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 377,
+    "character": 22
+   },
+   "end": {
+    "line": 377,
+    "character": 75
+   }
+  },
+  "command": {
+   "title": "Run Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 377,
+       "character": 22
+      },
+      "end": {
+       "line": 377,
+       "character": 75
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 377,
+    "character": 22
+   },
+   "end": {
+    "line": 377,
+    "character": 75
+   }
+  },
+  "command": {
+   "title": "Debug Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 377,
+       "character": 22
+      },
+      "end": {
+       "line": 377,
+       "character": 75
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 402,
+    "character": 22
+   },
+   "end": {
+    "line": 402,
+    "character": 113
+   }
+  },
+  "command": {
+   "title": "Run Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 402,
+       "character": 22
+      },
+      "end": {
+       "line": 402,
+       "character": 113
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 402,
+    "character": 22
+   },
+   "end": {
+    "line": 402,
+    "character": 113
+   }
+  },
+  "command": {
+   "title": "Debug Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 402,
+       "character": 22
+      },
+      "end": {
+       "line": 402,
+       "character": 113
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 420,
+    "character": 22
+   },
+   "end": {
+    "line": 420,
+    "character": 111
+   }
+  },
+  "command": {
+   "title": "Run Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 420,
+       "character": 22
+      },
+      "end": {
+       "line": 420,
+       "character": 111
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 420,
+    "character": 22
+   },
+   "end": {
+    "line": 420,
+    "character": 111
+   }
+  },
+  "command": {
+   "title": "Debug Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 420,
+       "character": 22
+      },
+      "end": {
+       "line": 420,
+       "character": 111
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 434,
+    "character": 22
+   },
+   "end": {
+    "line": 434,
+    "character": 116
+   }
+  },
+  "command": {
+   "title": "Run Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 434,
+       "character": 22
+      },
+      "end": {
+       "line": 434,
+       "character": 116
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 434,
+    "character": 22
+   },
+   "end": {
+    "line": 434,
+    "character": 116
+   }
+  },
+  "command": {
+   "title": "Debug Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 434,
+       "character": 22
+      },
+      "end": {
+       "line": 434,
+       "character": 116
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 450,
+    "character": 22
+   },
+   "end": {
+    "line": 450,
+    "character": 98
+   }
+  },
+  "command": {
+   "title": "Run Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 450,
+       "character": 22
+      },
+      "end": {
+       "line": 450,
+       "character": 98
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 450,
+    "character": 22
+   },
+   "end": {
+    "line": 450,
+    "character": 98
+   }
+  },
+  "command": {
+   "title": "Debug Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 450,
+       "character": 22
+      },
+      "end": {
+       "line": 450,
+       "character": 98
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 463,
+    "character": 22
+   },
+   "end": {
+    "line": 463,
+    "character": 89
+   }
+  },
+  "command": {
+   "title": "Run Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 463,
+       "character": 22
+      },
+      "end": {
+       "line": 463,
+       "character": 89
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 463,
+    "character": 22
+   },
+   "end": {
+    "line": 463,
+    "character": 89
+   }
+  },
+  "command": {
+   "title": "Debug Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 463,
+       "character": 22
+      },
+      "end": {
+       "line": 463,
+       "character": 89
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 477,
+    "character": 22
+   },
+   "end": {
+    "line": 477,
+    "character": 109
+   }
+  },
+  "command": {
+   "title": "Run Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 477,
+       "character": 22
+      },
+      "end": {
+       "line": 477,
+       "character": 109
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 477,
+    "character": 22
+   },
+   "end": {
+    "line": 477,
+    "character": 109
+   }
+  },
+  "command": {
+   "title": "Debug Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 477,
+       "character": 22
+      },
+      "end": {
+       "line": 477,
+       "character": 109
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 498,
+    "character": 22
+   },
+   "end": {
+    "line": 498,
+    "character": 99
+   }
+  },
+  "command": {
+   "title": "Run Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 498,
+       "character": 22
+      },
+      "end": {
+       "line": 498,
+       "character": 99
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 498,
+    "character": 22
+   },
+   "end": {
+    "line": 498,
+    "character": 99
+   }
+  },
+  "command": {
+   "title": "Debug Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 498,
+       "character": 22
+      },
+      "end": {
+       "line": 498,
+       "character": 99
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 518,
+    "character": 22
+   },
+   "end": {
+    "line": 518,
+    "character": 79
+   }
+  },
+  "command": {
+   "title": "Run Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 518,
+       "character": 22
+      },
+      "end": {
+       "line": 518,
+       "character": 79
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 518,
+    "character": 22
+   },
+   "end": {
+    "line": 518,
+    "character": 79
+   }
+  },
+  "command": {
+   "title": "Debug Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 518,
+       "character": 22
+      },
+      "end": {
+       "line": 518,
+       "character": 79
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 538,
+    "character": 22
+   },
+   "end": {
+    "line": 538,
+    "character": 72
+   }
+  },
+  "command": {
+   "title": "Run Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 538,
+       "character": 22
+      },
+      "end": {
+       "line": 538,
+       "character": 72
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 538,
+    "character": 22
+   },
+   "end": {
+    "line": 538,
+    "character": 72
+   }
+  },
+  "command": {
+   "title": "Debug Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 538,
+       "character": 22
+      },
+      "end": {
+       "line": 538,
+       "character": 72
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 558,
+    "character": 22
+   },
+   "end": {
+    "line": 558,
+    "character": 112
+   }
+  },
+  "command": {
+   "title": "Run Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 558,
+       "character": 22
+      },
+      "end": {
+       "line": 558,
+       "character": 112
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 558,
+    "character": 22
+   },
+   "end": {
+    "line": 558,
+    "character": 112
+   }
+  },
+  "command": {
+   "title": "Debug Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 558,
+       "character": 22
+      },
+      "end": {
+       "line": 558,
+       "character": 112
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 583,
+    "character": 22
+   },
+   "end": {
+    "line": 583,
+    "character": 75
+   }
+  },
+  "command": {
+   "title": "Run Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 583,
+       "character": 22
+      },
+      "end": {
+       "line": 583,
+       "character": 75
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 583,
+    "character": 22
+   },
+   "end": {
+    "line": 583,
+    "character": 75
+   }
+  },
+  "command": {
+   "title": "Debug Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 583,
+       "character": 22
+      },
+      "end": {
+       "line": 583,
+       "character": 75
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 601,
+    "character": 22
+   },
+   "end": {
+    "line": 601,
+    "character": 84
+   }
+  },
+  "command": {
+   "title": "Run Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 601,
+       "character": 22
+      },
+      "end": {
+       "line": 601,
+       "character": 84
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 601,
+    "character": 22
+   },
+   "end": {
+    "line": 601,
+    "character": 84
+   }
+  },
+  "command": {
+   "title": "Debug Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 601,
+       "character": 22
+      },
+      "end": {
+       "line": 601,
+       "character": 84
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 621,
+    "character": 22
+   },
+   "end": {
+    "line": 621,
+    "character": 110
+   }
+  },
+  "command": {
+   "title": "Run Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 621,
+       "character": 22
+      },
+      "end": {
+       "line": 621,
+       "character": 110
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 621,
+    "character": 22
+   },
+   "end": {
+    "line": 621,
+    "character": 110
+   }
+  },
+  "command": {
+   "title": "Debug Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 621,
+       "character": 22
+      },
+      "end": {
+       "line": 621,
+       "character": 110
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 660,
+    "character": 22
+   },
+   "end": {
+    "line": 660,
+    "character": 109
+   }
+  },
+  "command": {
+   "title": "Run Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 660,
+       "character": 22
+      },
+      "end": {
+       "line": 660,
+       "character": 109
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 660,
+    "character": 22
+   },
+   "end": {
+    "line": 660,
+    "character": 109
+   }
+  },
+  "command": {
+   "title": "Debug Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 660,
+       "character": 22
+      },
+      "end": {
+       "line": 660,
+       "character": 109
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 683,
+    "character": 22
+   },
+   "end": {
+    "line": 683,
+    "character": 96
+   }
+  },
+  "command": {
+   "title": "Run Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 683,
+       "character": 22
+      },
+      "end": {
+       "line": 683,
+       "character": 96
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 683,
+    "character": 22
+   },
+   "end": {
+    "line": 683,
+    "character": 96
+   }
+  },
+  "command": {
+   "title": "Debug Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 683,
+       "character": 22
+      },
+      "end": {
+       "line": 683,
+       "character": 96
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 702,
+    "character": 22
+   },
+   "end": {
+    "line": 702,
+    "character": 72
+   }
+  },
+  "command": {
+   "title": "Run Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 702,
+       "character": 22
+      },
+      "end": {
+       "line": 702,
+       "character": 72
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 702,
+    "character": 22
+   },
+   "end": {
+    "line": 702,
+    "character": 72
+   }
+  },
+  "command": {
+   "title": "Debug Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 702,
+       "character": 22
+      },
+      "end": {
+       "line": 702,
+       "character": 72
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 16,
+    "character": 13
+   },
+   "end": {
+    "line": 16,
+    "character": 51
+   }
+  },
+  "command": {
+   "title": "Run All Tests",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 16,
+       "character": 13
+      },
+      "end": {
+       "line": 16,
+       "character": 51
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 16,
+    "character": 13
+   },
+   "end": {
+    "line": 16,
+    "character": 51
+   }
+  },
+  "command": {
+   "title": "Debug All Tests",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/UseCases/CheckDuplicateVendorCommandHandlerTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 16,
+       "character": 13
+      },
+      "end": {
+       "line": 16,
+       "character": 51
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ }
+]

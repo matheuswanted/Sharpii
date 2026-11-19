@@ -1,0 +1,1300 @@
+[
+ {
+  "glyph": 48,
+  "children": [
+   {
+    "glyph": 4,
+    "children": [
+     {
+      "glyph": 38,
+      "children": [],
+      "name": "_vendorRepository : Mock<IVendorRepository>",
+      "detail": "_vendorRepository : Mock<IVendorRepository>",
+      "kind": 8,
+      "range": {
+       "start": {
+        "line": 18,
+        "character": 45
+       },
+       "end": {
+        "line": 18,
+        "character": 70
+       }
+      },
+      "selectionRange": {
+       "start": {
+        "line": 18,
+        "character": 45
+       },
+       "end": {
+        "line": 18,
+        "character": 62
+       }
+      }
+     },
+     {
+      "glyph": 38,
+      "children": [],
+      "name": "_addressValidationService : Mock<IAddressValidationService>",
+      "detail": "_addressValidationService : Mock<IAddressValidationService>",
+      "kind": 8,
+      "range": {
+       "start": {
+        "line": 19,
+        "character": 53
+       },
+       "end": {
+        "line": 19,
+        "character": 86
+       }
+      },
+      "selectionRange": {
+       "start": {
+        "line": 19,
+        "character": 53
+       },
+       "end": {
+        "line": 19,
+        "character": 78
+       }
+      }
+     },
+     {
+      "glyph": 38,
+      "children": [],
+      "name": "_stateRepository : Mock<IStateRepository>",
+      "detail": "_stateRepository : Mock<IStateRepository>",
+      "kind": 8,
+      "range": {
+       "start": {
+        "line": 20,
+        "character": 44
+       },
+       "end": {
+        "line": 20,
+        "character": 68
+       }
+      },
+      "selectionRange": {
+       "start": {
+        "line": 20,
+        "character": 44
+       },
+       "end": {
+        "line": 20,
+        "character": 60
+       }
+      }
+     },
+     {
+      "glyph": 38,
+      "children": [],
+      "name": "_accessRequestsRepository : Mock<IVendorAccessRequestsRepository>",
+      "detail": "_accessRequestsRepository : Mock<IVendorAccessRequestsRepository>",
+      "kind": 8,
+      "range": {
+       "start": {
+        "line": 21,
+        "character": 59
+       },
+       "end": {
+        "line": 21,
+        "character": 92
+       }
+      },
+      "selectionRange": {
+       "start": {
+        "line": 21,
+        "character": 59
+       },
+       "end": {
+        "line": 21,
+        "character": 84
+       }
+      }
+     },
+     {
+      "glyph": 38,
+      "children": [],
+      "name": "_logger : Mock<ILogger<CheckDuplicateVendorCommandHandler>>",
+      "detail": "_logger : Mock<ILogger<CheckDuplicateVendorCommandHandler>>",
+      "kind": 8,
+      "range": {
+       "start": {
+        "line": 22,
+        "character": 71
+       },
+       "end": {
+        "line": 22,
+        "character": 86
+       }
+      },
+      "selectionRange": {
+       "start": {
+        "line": 22,
+        "character": 71
+       },
+       "end": {
+        "line": 22,
+        "character": 78
+       }
+      }
+     },
+     {
+      "glyph": 38,
+      "children": [],
+      "name": "_handler : CheckDuplicateVendorCommandHandler",
+      "detail": "_handler : CheckDuplicateVendorCommandHandler",
+      "kind": 8,
+      "range": {
+       "start": {
+        "line": 24,
+        "character": 56
+       },
+       "end": {
+        "line": 24,
+        "character": 64
+       }
+      },
+      "selectionRange": {
+       "start": {
+        "line": 24,
+        "character": 56
+       },
+       "end": {
+        "line": 24,
+        "character": 64
+       }
+      }
+     },
+     {
+      "glyph": 49,
+      "children": [],
+      "name": "CheckDuplicateVendorCommandHandlerTest()",
+      "detail": "CheckDuplicateVendorCommandHandlerTest()",
+      "kind": 6,
+      "range": {
+       "start": {
+        "line": 26,
+        "character": 4
+       },
+       "end": {
+        "line": 55,
+        "character": 5
+       }
+      },
+      "selectionRange": {
+       "start": {
+        "line": 26,
+        "character": 11
+       },
+       "end": {
+        "line": 26,
+        "character": 49
+       }
+      }
+     },
+     {
+      "glyph": 49,
+      "children": [],
+      "name": "ShouldReturnValidationError_WhenAddressIsNull() : Task",
+      "detail": "ShouldReturnValidationError_WhenAddressIsNull() : Task",
+      "kind": 6,
+      "range": {
+       "start": {
+        "line": 57,
+        "character": 4
+       },
+       "end": {
+        "line": 69,
+        "character": 5
+       }
+      },
+      "selectionRange": {
+       "start": {
+        "line": 58,
+        "character": 22
+       },
+       "end": {
+        "line": 58,
+        "character": 67
+       }
+      }
+     },
+     {
+      "glyph": 49,
+      "children": [],
+      "name": "ShouldReturnValidationError_WhenTaxIdIsNull() : Task",
+      "detail": "ShouldReturnValidationError_WhenTaxIdIsNull() : Task",
+      "kind": 6,
+      "range": {
+       "start": {
+        "line": 71,
+        "character": 4
+       },
+       "end": {
+        "line": 87,
+        "character": 5
+       }
+      },
+      "selectionRange": {
+       "start": {
+        "line": 72,
+        "character": 22
+       },
+       "end": {
+        "line": 72,
+        "character": 65
+       }
+      }
+     },
+     {
+      "glyph": 49,
+      "children": [],
+      "name": "ShouldReturnValidationError_WhenAddressIsNotValidUsAddress() : Task",
+      "detail": "ShouldReturnValidationError_WhenAddressIsNotValidUsAddress() : Task",
+      "kind": 6,
+      "range": {
+       "start": {
+        "line": 89,
+        "character": 4
+       },
+       "end": {
+        "line": 108,
+        "character": 5
+       }
+      },
+      "selectionRange": {
+       "start": {
+        "line": 90,
+        "character": 22
+       },
+       "end": {
+        "line": 90,
+        "character": 80
+       }
+      }
+     },
+     {
+      "glyph": 49,
+      "children": [],
+      "name": "ShouldReturnExternalCallFail_WhenAddressValidationServiceIsUnavailable() : Task",
+      "detail": "ShouldReturnExternalCallFail_WhenAddressValidationServiceIsUnavailable() : Task",
+      "kind": 6,
+      "range": {
+       "start": {
+        "line": 110,
+        "character": 4
+       },
+       "end": {
+        "line": 122,
+        "character": 5
+       }
+      },
+      "selectionRange": {
+       "start": {
+        "line": 111,
+        "character": 22
+       },
+       "end": {
+        "line": 111,
+        "character": 92
+       }
+      }
+     },
+     {
+      "glyph": 49,
+      "children": [],
+      "name": "ShouldReturnUnique_WhenNoVendorsFoundWithSameTaxId() : Task",
+      "detail": "ShouldReturnUnique_WhenNoVendorsFoundWithSameTaxId() : Task",
+      "kind": 6,
+      "range": {
+       "start": {
+        "line": 124,
+        "character": 4
+       },
+       "end": {
+        "line": 140,
+        "character": 5
+       }
+      },
+      "selectionRange": {
+       "start": {
+        "line": 125,
+        "character": 22
+       },
+       "end": {
+        "line": 125,
+        "character": 72
+       }
+      }
+     },
+     {
+      "glyph": 49,
+      "children": [],
+      "name": "ShouldReturnTheSubmittedAddressAsSent_WhenTheCheckSucceeds() : Task",
+      "detail": "ShouldReturnTheSubmittedAddressAsSent_WhenTheCheckSucceeds() : Task",
+      "kind": 6,
+      "range": {
+       "start": {
+        "line": 142,
+        "character": 4
+       },
+       "end": {
+        "line": 170,
+        "character": 5
+       }
+      },
+      "selectionRange": {
+       "start": {
+        "line": 143,
+        "character": 22
+       },
+       "end": {
+        "line": 143,
+        "character": 80
+       }
+      }
+     },
+     {
+      "glyph": 49,
+      "children": [],
+      "name": "ShouldReturnTheSubmittedAddressWithoutState_WhenTheStateIsNotFound() : Task",
+      "detail": "ShouldReturnTheSubmittedAddressWithoutState_WhenTheStateIsNotFound() : Task",
+      "kind": 6,
+      "range": {
+       "start": {
+        "line": 172,
+        "character": 4
+       },
+       "end": {
+        "line": 189,
+        "character": 5
+       }
+      },
+      "selectionRange": {
+       "start": {
+        "line": 173,
+        "character": 22
+       },
+       "end": {
+        "line": 173,
+        "character": 88
+       }
+      }
+     },
+     {
+      "glyph": 49,
+      "children": [],
+      "name": "ShouldReturnDuplicate_WhenVendorHasMatchingPhysicalAddress() : Task",
+      "detail": "ShouldReturnDuplicate_WhenVendorHasMatchingPhysicalAddress() : Task",
+      "kind": 6,
+      "range": {
+       "start": {
+        "line": 191,
+        "character": 4
+       },
+       "end": {
+        "line": 224,
+        "character": 5
+       }
+      },
+      "selectionRange": {
+       "start": {
+        "line": 192,
+        "character": 22
+       },
+       "end": {
+        "line": 192,
+        "character": 80
+       }
+      }
+     },
+     {
+      "glyph": 49,
+      "children": [],
+      "name": "ShouldReturnDuplicate_WhenVendorMatchesButAddressLine2Differs() : Task",
+      "detail": "ShouldReturnDuplicate_WhenVendorMatchesButAddressLine2Differs() : Task",
+      "kind": 6,
+      "range": {
+       "start": {
+        "line": 226,
+        "character": 4
+       },
+       "end": {
+        "line": 262,
+        "character": 5
+       }
+      },
+      "selectionRange": {
+       "start": {
+        "line": 227,
+        "character": 22
+       },
+       "end": {
+        "line": 227,
+        "character": 83
+       }
+      }
+     },
+     {
+      "glyph": 49,
+      "children": [],
+      "name": "ShouldReturnDuplicate_WhenSameStreetButDifferentUnit() : Task",
+      "detail": "ShouldReturnDuplicate_WhenSameStreetButDifferentUnit() : Task",
+      "kind": 6,
+      "range": {
+       "start": {
+        "line": 264,
+        "character": 4
+       },
+       "end": {
+        "line": 278,
+        "character": 5
+       }
+      },
+      "selectionRange": {
+       "start": {
+        "line": 265,
+        "character": 22
+       },
+       "end": {
+        "line": 265,
+        "character": 74
+       }
+      }
+     },
+     {
+      "glyph": 49,
+      "children": [],
+      "name": "ShouldReturnDuplicate_WhenSameStreetButDifferentUnitDesignatorSpelling() : Task",
+      "detail": "ShouldReturnDuplicate_WhenSameStreetButDifferentUnitDesignatorSpelling() : Task",
+      "kind": 6,
+      "range": {
+       "start": {
+        "line": 280,
+        "character": 4
+       },
+       "end": {
+        "line": 293,
+        "character": 5
+       }
+      },
+      "selectionRange": {
+       "start": {
+        "line": 281,
+        "character": 22
+       },
+       "end": {
+        "line": 281,
+        "character": 92
+       }
+      }
+     },
+     {
+      "glyph": 49,
+      "children": [],
+      "name": "ShouldReturnDuplicate_WhenSamePoBox() : Task",
+      "detail": "ShouldReturnDuplicate_WhenSamePoBox() : Task",
+      "kind": 6,
+      "range": {
+       "start": {
+        "line": 295,
+        "character": 4
+       },
+       "end": {
+        "line": 306,
+        "character": 5
+       }
+      },
+      "selectionRange": {
+       "start": {
+        "line": 296,
+        "character": 22
+       },
+       "end": {
+        "line": 296,
+        "character": 57
+       }
+      }
+     },
+     {
+      "glyph": 49,
+      "children": [],
+      "name": "ShouldReturnConflict_WhenSameStreetStartButDifferentStreetName() : Task",
+      "detail": "ShouldReturnConflict_WhenSameStreetStartButDifferentStreetName() : Task",
+      "kind": 6,
+      "range": {
+       "start": {
+        "line": 308,
+        "character": 4
+       },
+       "end": {
+        "line": 321,
+        "character": 5
+       }
+      },
+      "selectionRange": {
+       "start": {
+        "line": 309,
+        "character": 22
+       },
+       "end": {
+        "line": 309,
+        "character": 84
+       }
+      }
+     },
+     {
+      "glyph": 49,
+      "children": [],
+      "name": "ShouldReturnConflict_WhenDifferentPoBox() : Task",
+      "detail": "ShouldReturnConflict_WhenDifferentPoBox() : Task",
+      "kind": 6,
+      "range": {
+       "start": {
+        "line": 323,
+        "character": 4
+       },
+       "end": {
+        "line": 334,
+        "character": 5
+       }
+      },
+      "selectionRange": {
+       "start": {
+        "line": 324,
+        "character": 22
+       },
+       "end": {
+        "line": 324,
+        "character": 61
+       }
+      }
+     },
+     {
+      "glyph": 49,
+      "children": [],
+      "name": "ShouldReturnConflict_WhenVendorHasNoMatchingAddress() : Task",
+      "detail": "ShouldReturnConflict_WhenVendorHasNoMatchingAddress() : Task",
+      "kind": 6,
+      "range": {
+       "start": {
+        "line": 336,
+        "character": 4
+       },
+       "end": {
+        "line": 374,
+        "character": 5
+       }
+      },
+      "selectionRange": {
+       "start": {
+        "line": 337,
+        "character": 22
+       },
+       "end": {
+        "line": 337,
+        "character": 73
+       }
+      }
+     },
+     {
+      "glyph": 49,
+      "children": [],
+      "name": "ShouldReturnConflict_WhenVendorHasNoPhysicalAddresses() : Task",
+      "detail": "ShouldReturnConflict_WhenVendorHasNoPhysicalAddresses() : Task",
+      "kind": 6,
+      "range": {
+       "start": {
+        "line": 376,
+        "character": 4
+       },
+       "end": {
+        "line": 399,
+        "character": 5
+       }
+      },
+      "selectionRange": {
+       "start": {
+        "line": 377,
+        "character": 22
+       },
+       "end": {
+        "line": 377,
+        "character": 75
+       }
+      }
+     },
+     {
+      "glyph": 49,
+      "children": [],
+      "name": "ShouldReturnConflict_WhenVendorAlreadySharesAddressWithDuplicateAndSubmitsADifferentAddress() : Task",
+      "detail": "ShouldReturnConflict_WhenVendorAlreadySharesAddressWithDuplicateAndSubmitsADifferentAddress() : Task",
+      "kind": 6,
+      "range": {
+       "start": {
+        "line": 401,
+        "character": 4
+       },
+       "end": {
+        "line": 417,
+        "character": 5
+       }
+      },
+      "selectionRange": {
+       "start": {
+        "line": 402,
+        "character": 22
+       },
+       "end": {
+        "line": 402,
+        "character": 113
+       }
+      }
+     },
+     {
+      "glyph": 49,
+      "children": [],
+      "name": "ShouldReturnDuplicate_WhenVendorAlreadySharesAddressWithDuplicateAndSubmitsTheSameAddress() : Task",
+      "detail": "ShouldReturnDuplicate_WhenVendorAlreadySharesAddressWithDuplicateAndSubmitsTheSameAddress() : Task",
+      "kind": 6,
+      "range": {
+       "start": {
+        "line": 419,
+        "character": 4
+       },
+       "end": {
+        "line": 431,
+        "character": 5
+       }
+      },
+      "selectionRange": {
+       "start": {
+        "line": 420,
+        "character": 22
+       },
+       "end": {
+        "line": 420,
+        "character": 111
+       }
+      }
+     },
+     {
+      "glyph": 49,
+      "children": [],
+      "name": "ShouldReturnDuplicate_WhenVendorAlreadySharesAddressWithDuplicateAndSubmitsAThirdVendorAddress() : Task",
+      "detail": "ShouldReturnDuplicate_WhenVendorAlreadySharesAddressWithDuplicateAndSubmitsAThirdVendorAddress() : Task",
+      "kind": 6,
+      "range": {
+       "start": {
+        "line": 433,
+        "character": 4
+       },
+       "end": {
+        "line": 447,
+        "character": 5
+       }
+      },
+      "selectionRange": {
+       "start": {
+        "line": 434,
+        "character": 22
+       },
+       "end": {
+        "line": 434,
+        "character": 116
+       }
+      }
+     },
+     {
+      "glyph": 49,
+      "children": [],
+      "name": "ShouldReturnDuplicate_WhenSubmittedAddressMatchesVendorWhoseTinIsNotVerified() : Task",
+      "detail": "ShouldReturnDuplicate_WhenSubmittedAddressMatchesVendorWhoseTinIsNotVerified() : Task",
+      "kind": 6,
+      "range": {
+       "start": {
+        "line": 449,
+        "character": 4
+       },
+       "end": {
+        "line": 460,
+        "character": 5
+       }
+      },
+      "selectionRange": {
+       "start": {
+        "line": 450,
+        "character": 22
+       },
+       "end": {
+        "line": 450,
+        "character": 98
+       }
+      }
+     },
+     {
+      "glyph": 49,
+      "children": [],
+      "name": "ShouldIgnoreTheCheckedVendorItself_WhenItIsReturnedByTheTaxIdLookup() : Task",
+      "detail": "ShouldIgnoreTheCheckedVendorItself_WhenItIsReturnedByTheTaxIdLookup() : Task",
+      "kind": 6,
+      "range": {
+       "start": {
+        "line": 462,
+        "character": 4
+       },
+       "end": {
+        "line": 474,
+        "character": 5
+       }
+      },
+      "selectionRange": {
+       "start": {
+        "line": 463,
+        "character": 22
+       },
+       "end": {
+        "line": 463,
+        "character": 89
+       }
+      }
+     },
+     {
+      "glyph": 49,
+      "children": [],
+      "name": "ShouldReturnDuplicate_WhenCanadianVendorHasNoTaxIdAndMatchingAddressAndSimilarLegalName() : Task",
+      "detail": "ShouldReturnDuplicate_WhenCanadianVendorHasNoTaxIdAndMatchingAddressAndSimilarLegalName() : Task",
+      "kind": 6,
+      "range": {
+       "start": {
+        "line": 476,
+        "character": 4
+       },
+       "end": {
+        "line": 495,
+        "character": 5
+       }
+      },
+      "selectionRange": {
+       "start": {
+        "line": 477,
+        "character": 22
+       },
+       "end": {
+        "line": 477,
+        "character": 109
+       }
+      }
+     },
+     {
+      "glyph": 49,
+      "children": [],
+      "name": "ShouldReturnUnique_WhenCanadianVendorHasMatchingAddressButDissimilarLegalName() : Task",
+      "detail": "ShouldReturnUnique_WhenCanadianVendorHasMatchingAddressButDissimilarLegalName() : Task",
+      "kind": 6,
+      "range": {
+       "start": {
+        "line": 497,
+        "character": 4
+       },
+       "end": {
+        "line": 515,
+        "character": 5
+       }
+      },
+      "selectionRange": {
+       "start": {
+        "line": 498,
+        "character": 22
+       },
+       "end": {
+        "line": 498,
+        "character": 99
+       }
+      }
+     },
+     {
+      "glyph": 49,
+      "children": [],
+      "name": "ShouldReturnUnique_WhenCanadianVendorHasNoMatchingAddress() : Task",
+      "detail": "ShouldReturnUnique_WhenCanadianVendorHasNoMatchingAddress() : Task",
+      "kind": 6,
+      "range": {
+       "start": {
+        "line": 517,
+        "character": 4
+       },
+       "end": {
+        "line": 535,
+        "character": 5
+       }
+      },
+      "selectionRange": {
+       "start": {
+        "line": 518,
+        "character": 22
+       },
+       "end": {
+        "line": 518,
+        "character": 79
+       }
+      }
+     },
+     {
+      "glyph": 49,
+      "children": [],
+      "name": "ShouldReturnValidationError_WhenUsVendorHasNoTaxId() : Task",
+      "detail": "ShouldReturnValidationError_WhenUsVendorHasNoTaxId() : Task",
+      "kind": 6,
+      "range": {
+       "start": {
+        "line": 537,
+        "character": 4
+       },
+       "end": {
+        "line": 553,
+        "character": 5
+       }
+      },
+      "selectionRange": {
+       "start": {
+        "line": 538,
+        "character": 22
+       },
+       "end": {
+        "line": 538,
+        "character": 72
+       }
+      }
+     },
+     {
+      "glyph": 49,
+      "children": [],
+      "name": "ShouldReturnDuplicate_WhenCanadianVendorHasBlankTaxIdAndMatchingAddressAndSimilarLegalName(string) : Task",
+      "detail": "ShouldReturnDuplicate_WhenCanadianVendorHasBlankTaxIdAndMatchingAddressAndSimilarLegalName(string) : Task",
+      "kind": 6,
+      "range": {
+       "start": {
+        "line": 555,
+        "character": 4
+       },
+       "end": {
+        "line": 578,
+        "character": 5
+       }
+      },
+      "selectionRange": {
+       "start": {
+        "line": 558,
+        "character": 22
+       },
+       "end": {
+        "line": 558,
+        "character": 112
+       }
+      }
+     },
+     {
+      "glyph": 49,
+      "children": [],
+      "name": "ShouldReturnValidationError_WhenUsVendorHasBlankTaxId(string) : Task",
+      "detail": "ShouldReturnValidationError_WhenUsVendorHasBlankTaxId(string) : Task",
+      "kind": 6,
+      "range": {
+       "start": {
+        "line": 580,
+        "character": 4
+       },
+       "end": {
+        "line": 598,
+        "character": 5
+       }
+      },
+      "selectionRange": {
+       "start": {
+        "line": 583,
+        "character": 22
+       },
+       "end": {
+        "line": 583,
+        "character": 75
+       }
+      }
+     },
+     {
+      "glyph": 49,
+      "children": [],
+      "name": "ShouldUseSuppliedVendor_WithoutLoadingItAgain_WhenTaxIdIsBlank() : Task",
+      "detail": "ShouldUseSuppliedVendor_WithoutLoadingItAgain_WhenTaxIdIsBlank() : Task",
+      "kind": 6,
+      "range": {
+       "start": {
+        "line": 600,
+        "character": 4
+       },
+       "end": {
+        "line": 618,
+        "character": 5
+       }
+      },
+      "selectionRange": {
+       "start": {
+        "line": 601,
+        "character": 22
+       },
+       "end": {
+        "line": 601,
+        "character": 84
+       }
+      }
+     },
+     {
+      "glyph": 49,
+      "children": [],
+      "name": "Execute_ShouldReturnEachConflictingVendorAsAMatch_WhenTheTaxIdMatchesOnADifferentAddress() : Task",
+      "detail": "Execute_ShouldReturnEachConflictingVendorAsAMatch_WhenTheTaxIdMatchesOnADifferentAddress() : Task",
+      "kind": 6,
+      "range": {
+       "start": {
+        "line": 620,
+        "character": 4
+       },
+       "end": {
+        "line": 657,
+        "character": 5
+       }
+      },
+      "selectionRange": {
+       "start": {
+        "line": 621,
+        "character": 22
+       },
+       "end": {
+        "line": 621,
+        "character": 110
+       }
+      }
+     },
+     {
+      "glyph": 49,
+      "children": [],
+      "name": "Execute_ShouldReturnOnlyTheOldestAddressMatch_WhenSeveralVendorsShareTheTaxIdAndAddress() : Task",
+      "detail": "Execute_ShouldReturnOnlyTheOldestAddressMatch_WhenSeveralVendorsShareTheTaxIdAndAddress() : Task",
+      "kind": 6,
+      "range": {
+       "start": {
+        "line": 659,
+        "character": 4
+       },
+       "end": {
+        "line": 680,
+        "character": 5
+       }
+      },
+      "selectionRange": {
+       "start": {
+        "line": 660,
+        "character": 22
+       },
+       "end": {
+        "line": 660,
+        "character": 109
+       }
+      }
+     },
+     {
+      "glyph": 49,
+      "children": [],
+      "name": "Execute_ShouldBreakTheTieByUuid_WhenAddressMatchesWereCreatedAtTheSameTime() : Task",
+      "detail": "Execute_ShouldBreakTheTieByUuid_WhenAddressMatchesWereCreatedAtTheSameTime() : Task",
+      "kind": 6,
+      "range": {
+       "start": {
+        "line": 682,
+        "character": 4
+       },
+       "end": {
+        "line": 699,
+        "character": 5
+       }
+      },
+      "selectionRange": {
+       "start": {
+        "line": 683,
+        "character": 22
+       },
+       "end": {
+        "line": 683,
+        "character": 96
+       }
+      }
+     },
+     {
+      "glyph": 49,
+      "children": [],
+      "name": "Execute_ShouldReturnNoMatches_WhenTheTaxIdIsUnique() : Task",
+      "detail": "Execute_ShouldReturnNoMatches_WhenTheTaxIdIsUnique() : Task",
+      "kind": 6,
+      "range": {
+       "start": {
+        "line": 701,
+        "character": 4
+       },
+       "end": {
+        "line": 713,
+        "character": 5
+       }
+      },
+      "selectionRange": {
+       "start": {
+        "line": 702,
+        "character": 22
+       },
+       "end": {
+        "line": 702,
+        "character": 72
+       }
+      }
+     },
+     {
+      "glyph": 51,
+      "children": [],
+      "name": "CanadianVendor(Guid, string, string) : Vendor",
+      "detail": "CanadianVendor(Guid, string, string) : Vendor",
+      "kind": 6,
+      "range": {
+       "start": {
+        "line": 715,
+        "character": 4
+       },
+       "end": {
+        "line": 740,
+        "character": 5
+       }
+      },
+      "selectionRange": {
+       "start": {
+        "line": 715,
+        "character": 26
+       },
+       "end": {
+        "line": 715,
+        "character": 40
+       }
+      }
+     },
+     {
+      "glyph": 51,
+      "children": [],
+      "name": "SetupValidatedAddress(string, string, string) : void",
+      "detail": "SetupValidatedAddress(string, string, string) : void",
+      "kind": 6,
+      "range": {
+       "start": {
+        "line": 742,
+        "character": 4
+       },
+       "end": {
+        "line": 750,
+        "character": 5
+       }
+      },
+      "selectionRange": {
+       "start": {
+        "line": 742,
+        "character": 17
+       },
+       "end": {
+        "line": 742,
+        "character": 38
+       }
+      }
+     },
+     {
+      "glyph": 51,
+      "children": [],
+      "name": "VendorWithSanitizedAddress(string, string, string) : Vendor",
+      "detail": "VendorWithSanitizedAddress(string, string, string) : Vendor",
+      "kind": 6,
+      "range": {
+       "start": {
+        "line": 752,
+        "character": 4
+       },
+       "end": {
+        "line": 769,
+        "character": 5
+       }
+      },
+      "selectionRange": {
+       "start": {
+        "line": 752,
+        "character": 26
+       },
+       "end": {
+        "line": 752,
+        "character": 52
+       }
+      }
+     },
+     {
+      "glyph": 51,
+      "children": [],
+      "name": "QualifyingVendor(Guid, string) : Vendor",
+      "detail": "QualifyingVendor(Guid, string) : Vendor",
+      "kind": 6,
+      "range": {
+       "start": {
+        "line": 771,
+        "character": 4
+       },
+       "end": {
+        "line": 780,
+        "character": 5
+       }
+      },
+      "selectionRange": {
+       "start": {
+        "line": 771,
+        "character": 26
+       },
+       "end": {
+        "line": 771,
+        "character": 42
+       }
+      }
+     },
+     {
+      "glyph": 51,
+      "children": [],
+      "name": "MatchingVendor(Guid, TinStatus, string) : Vendor",
+      "detail": "MatchingVendor(Guid, TinStatus, string) : Vendor",
+      "kind": 6,
+      "range": {
+       "start": {
+        "line": 782,
+        "character": 4
+       },
+       "end": {
+        "line": 791,
+        "character": 5
+       }
+      },
+      "selectionRange": {
+       "start": {
+        "line": 782,
+        "character": 26
+       },
+       "end": {
+        "line": 782,
+        "character": 40
+       }
+      }
+     },
+     {
+      "glyph": 51,
+      "children": [],
+      "name": "PrimarySanitizedAddress() : VendorAddress",
+      "detail": "PrimarySanitizedAddress() : VendorAddress",
+      "kind": 6,
+      "range": {
+       "start": {
+        "line": 793,
+        "character": 4
+       },
+       "end": {
+        "line": 811,
+        "character": 5
+       }
+      },
+      "selectionRange": {
+       "start": {
+        "line": 793,
+        "character": 33
+       },
+       "end": {
+        "line": 793,
+        "character": 56
+       }
+      }
+     },
+     {
+      "glyph": 51,
+      "children": [],
+      "name": "CreateCommand(UpdateAddressRequest?, string) : CheckDuplicateVendorCommand",
+      "detail": "CreateCommand(UpdateAddressRequest?, string) : CheckDuplicateVendorCommand",
+      "kind": 6,
+      "range": {
+       "start": {
+        "line": 813,
+        "character": 4
+       },
+       "end": {
+        "line": 825,
+        "character": 5
+       }
+      },
+      "selectionRange": {
+       "start": {
+        "line": 813,
+        "character": 47
+       },
+       "end": {
+        "line": 813,
+        "character": 60
+       }
+      }
+     }
+    ],
+    "name": "CheckDuplicateVendorCommandHandlerTest",
+    "detail": "CheckDuplicateVendorCommandHandlerTest",
+    "kind": 5,
+    "range": {
+     "start": {
+      "line": 16,
+      "character": 0
+     },
+     "end": {
+      "line": 826,
+      "character": 1
+     }
+    },
+    "selectionRange": {
+     "start": {
+      "line": 16,
+      "character": 13
+     },
+     "end": {
+      "line": 16,
+      "character": 51
+     }
+    }
+   }
+  ],
+  "name": "VendorSmart.Core.Api.UnitTest.UseCases",
+  "detail": "VendorSmart.Core.Api.UnitTest.UseCases",
+  "kind": 3,
+  "range": {
+   "start": {
+    "line": 14,
+    "character": 0
+   },
+   "end": {
+    "line": 826,
+    "character": 1
+   }
+  },
+  "selectionRange": {
+   "start": {
+    "line": 14,
+    "character": 10
+   },
+   "end": {
+    "line": 14,
+    "character": 21
+   }
+  }
+ }
+]

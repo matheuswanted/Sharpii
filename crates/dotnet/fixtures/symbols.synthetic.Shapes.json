@@ -1,0 +1,661 @@
+[
+ {
+  "glyph": 4,
+  "children": [
+   {
+    "glyph": 49,
+    "children": [],
+    "name": "InGlobalNamespace() : void",
+    "detail": "InGlobalNamespace() : void",
+    "kind": 6,
+    "range": {
+     "start": {
+      "line": 6,
+      "character": 4
+     },
+     "end": {
+      "line": 6,
+      "character": 46
+     }
+    },
+    "selectionRange": {
+     "start": {
+      "line": 6,
+      "character": 23
+     },
+     "end": {
+      "line": 6,
+      "character": 40
+     }
+    }
+   }
+  ],
+  "name": "GlobalNamespaceTests",
+  "detail": "GlobalNamespaceTests",
+  "kind": 5,
+  "range": {
+   "start": {
+    "line": 4,
+    "character": 0
+   },
+   "end": {
+    "line": 7,
+    "character": 1
+   }
+  },
+  "selectionRange": {
+   "start": {
+    "line": 4,
+    "character": 13
+   },
+   "end": {
+    "line": 4,
+    "character": 33
+   }
+  }
+ },
+ {
+  "glyph": 48,
+  "children": [
+   {
+    "glyph": 4,
+    "children": [
+     {
+      "glyph": 4,
+      "children": [
+       {
+        "glyph": 49,
+        "children": [],
+        "name": "NestedMethod() : void",
+        "detail": "NestedMethod() : void",
+        "kind": 6,
+        "range": {
+         "start": {
+          "line": 15,
+          "character": 12
+         },
+         "end": {
+          "line": 15,
+          "character": 49
+         }
+        },
+        "selectionRange": {
+         "start": {
+          "line": 15,
+          "character": 31
+         },
+         "end": {
+          "line": 15,
+          "character": 43
+         }
+        }
+       }
+      ],
+      "name": "Inner",
+      "detail": "Inner",
+      "kind": 5,
+      "range": {
+       "start": {
+        "line": 13,
+        "character": 8
+       },
+       "end": {
+        "line": 16,
+        "character": 9
+       }
+      },
+      "selectionRange": {
+       "start": {
+        "line": 13,
+        "character": 21
+       },
+       "end": {
+        "line": 13,
+        "character": 26
+       }
+      }
+     },
+     {
+      "glyph": 49,
+      "children": [],
+      "name": "OuterMethod() : void",
+      "detail": "OuterMethod() : void",
+      "kind": 6,
+      "range": {
+       "start": {
+        "line": 18,
+        "character": 8
+       },
+       "end": {
+        "line": 18,
+        "character": 44
+       }
+      },
+      "selectionRange": {
+       "start": {
+        "line": 18,
+        "character": 27
+       },
+       "end": {
+        "line": 18,
+        "character": 38
+       }
+      }
+     },
+     {
+      "glyph": 49,
+      "children": [],
+      "name": "Overloaded(int) : void",
+      "detail": "Overloaded(int) : void",
+      "kind": 6,
+      "range": {
+       "start": {
+        "line": 20,
+        "character": 8
+       },
+       "end": {
+        "line": 23,
+        "character": 41
+       }
+      },
+      "selectionRange": {
+       "start": {
+        "line": 23,
+        "character": 20
+       },
+       "end": {
+        "line": 23,
+        "character": 30
+       }
+      }
+     },
+     {
+      "glyph": 49,
+      "children": [],
+      "name": "Overloaded() : void",
+      "detail": "Overloaded() : void",
+      "kind": 6,
+      "range": {
+       "start": {
+        "line": 25,
+        "character": 8
+       },
+       "end": {
+        "line": 25,
+        "character": 43
+       }
+      },
+      "selectionRange": {
+       "start": {
+        "line": 25,
+        "character": 27
+       },
+       "end": {
+        "line": 25,
+        "character": 37
+       }
+      }
+     }
+    ],
+    "name": "Outer",
+    "detail": "Outer",
+    "kind": 5,
+    "range": {
+     "start": {
+      "line": 11,
+      "character": 4
+     },
+     "end": {
+      "line": 26,
+      "character": 5
+     }
+    },
+    "selectionRange": {
+     "start": {
+      "line": 11,
+      "character": 17
+     },
+     "end": {
+      "line": 11,
+      "character": 22
+     }
+    }
+   },
+   {
+    "glyph": 4,
+    "children": [
+     {
+      "glyph": 49,
+      "children": [],
+      "name": "GenericClassMethod() : void",
+      "detail": "GenericClassMethod() : void",
+      "kind": 6,
+      "range": {
+       "start": {
+        "line": 30,
+        "character": 8
+       },
+       "end": {
+        "line": 30,
+        "character": 51
+       }
+      },
+      "selectionRange": {
+       "start": {
+        "line": 30,
+        "character": 27
+       },
+       "end": {
+        "line": 30,
+        "character": 45
+       }
+      }
+     }
+    ],
+    "name": "GenericTests<T>",
+    "detail": "GenericTests<T>",
+    "kind": 5,
+    "range": {
+     "start": {
+      "line": 28,
+      "character": 4
+     },
+     "end": {
+      "line": 31,
+      "character": 5
+     }
+    },
+    "selectionRange": {
+     "start": {
+      "line": 28,
+      "character": 17
+     },
+     "end": {
+      "line": 28,
+      "character": 29
+     }
+    }
+   },
+   {
+    "glyph": 4,
+    "children": [
+     {
+      "glyph": 49,
+      "children": [],
+      "name": "InheritedMethod() : void",
+      "detail": "InheritedMethod() : void",
+      "kind": 6,
+      "range": {
+       "start": {
+        "line": 35,
+        "character": 8
+       },
+       "end": {
+        "line": 35,
+        "character": 48
+       }
+      },
+      "selectionRange": {
+       "start": {
+        "line": 35,
+        "character": 27
+       },
+       "end": {
+        "line": 35,
+        "character": 42
+       }
+      }
+     }
+    ],
+    "name": "BaseTests",
+    "detail": "BaseTests",
+    "kind": 5,
+    "range": {
+     "start": {
+      "line": 33,
+      "character": 4
+     },
+     "end": {
+      "line": 36,
+      "character": 5
+     }
+    },
+    "selectionRange": {
+     "start": {
+      "line": 33,
+      "character": 26
+     },
+     "end": {
+      "line": 33,
+      "character": 35
+     }
+    }
+   },
+   {
+    "glyph": 4,
+    "children": [
+     {
+      "glyph": 49,
+      "children": [],
+      "name": "OwnMethod() : void",
+      "detail": "OwnMethod() : void",
+      "kind": 6,
+      "range": {
+       "start": {
+        "line": 40,
+        "character": 8
+       },
+       "end": {
+        "line": 40,
+        "character": 42
+       }
+      },
+      "selectionRange": {
+       "start": {
+        "line": 40,
+        "character": 27
+       },
+       "end": {
+        "line": 40,
+        "character": 36
+       }
+      }
+     }
+    ],
+    "name": "DerivedTests",
+    "detail": "DerivedTests",
+    "kind": 5,
+    "range": {
+     "start": {
+      "line": 38,
+      "character": 4
+     },
+     "end": {
+      "line": 41,
+      "character": 5
+     }
+    },
+    "selectionRange": {
+     "start": {
+      "line": 38,
+      "character": 17
+     },
+     "end": {
+      "line": 38,
+      "character": 29
+     }
+    }
+   },
+   {
+    "glyph": 4,
+    "children": [
+     {
+      "glyph": 49,
+      "children": [],
+      "name": "FirstHalf() : void",
+      "detail": "FirstHalf() : void",
+      "kind": 6,
+      "range": {
+       "start": {
+        "line": 45,
+        "character": 8
+       },
+       "end": {
+        "line": 45,
+        "character": 42
+       }
+      },
+      "selectionRange": {
+       "start": {
+        "line": 45,
+        "character": 27
+       },
+       "end": {
+        "line": 45,
+        "character": 36
+       }
+      }
+     }
+    ],
+    "name": "SplitTests",
+    "detail": "SplitTests",
+    "kind": 5,
+    "range": {
+     "start": {
+      "line": 43,
+      "character": 4
+     },
+     "end": {
+      "line": 46,
+      "character": 5
+     }
+    },
+    "selectionRange": {
+     "start": {
+      "line": 43,
+      "character": 25
+     },
+     "end": {
+      "line": 43,
+      "character": 35
+     }
+    }
+   },
+   {
+    "glyph": 4,
+    "children": [
+     {
+      "glyph": 49,
+      "children": [],
+      "name": "SecondHalf() : void",
+      "detail": "SecondHalf() : void",
+      "kind": 6,
+      "range": {
+       "start": {
+        "line": 50,
+        "character": 8
+       },
+       "end": {
+        "line": 50,
+        "character": 43
+       }
+      },
+      "selectionRange": {
+       "start": {
+        "line": 50,
+        "character": 27
+       },
+       "end": {
+        "line": 50,
+        "character": 37
+       }
+      }
+     }
+    ],
+    "name": "SplitTests",
+    "detail": "SplitTests",
+    "kind": 5,
+    "range": {
+     "start": {
+      "line": 48,
+      "character": 4
+     },
+     "end": {
+      "line": 51,
+      "character": 5
+     }
+    },
+    "selectionRange": {
+     "start": {
+      "line": 48,
+      "character": 25
+     },
+     "end": {
+      "line": 48,
+      "character": 35
+     }
+    }
+   },
+   {
+    "glyph": 4,
+    "children": [],
+    "name": "MyFactAttribute",
+    "detail": "MyFactAttribute",
+    "kind": 5,
+    "range": {
+     "start": {
+      "line": 53,
+      "character": 4
+     },
+     "end": {
+      "line": 53,
+      "character": 59
+     }
+    },
+    "selectionRange": {
+     "start": {
+      "line": 53,
+      "character": 24
+     },
+     "end": {
+      "line": 53,
+      "character": 39
+     }
+    }
+   },
+   {
+    "glyph": 4,
+    "children": [
+     {
+      "glyph": 49,
+      "children": [],
+      "name": "UsesDerivedAttribute() : void",
+      "detail": "UsesDerivedAttribute() : void",
+      "kind": 6,
+      "range": {
+       "start": {
+        "line": 57,
+        "character": 8
+       },
+       "end": {
+        "line": 57,
+        "character": 55
+       }
+      },
+      "selectionRange": {
+       "start": {
+        "line": 57,
+        "character": 29
+       },
+       "end": {
+        "line": 57,
+        "character": 49
+       }
+      }
+     }
+    ],
+    "name": "DerivedAttributeTests",
+    "detail": "DerivedAttributeTests",
+    "kind": 5,
+    "range": {
+     "start": {
+      "line": 55,
+      "character": 4
+     },
+     "end": {
+      "line": 58,
+      "character": 5
+     }
+    },
+    "selectionRange": {
+     "start": {
+      "line": 55,
+      "character": 17
+     },
+     "end": {
+      "line": 55,
+      "character": 38
+     }
+    }
+   },
+   {
+    "glyph": 4,
+    "children": [
+     {
+      "glyph": 49,
+      "children": [],
+      "name": "NotATest() : void",
+      "detail": "NotATest() : void",
+      "kind": 6,
+      "range": {
+       "start": {
+        "line": 62,
+        "character": 8
+       },
+       "end": {
+        "line": 62,
+        "character": 34
+       }
+      },
+      "selectionRange": {
+       "start": {
+        "line": 62,
+        "character": 20
+       },
+       "end": {
+        "line": 62,
+        "character": 28
+       }
+      }
+     }
+    ],
+    "name": "NoTests",
+    "detail": "NoTests",
+    "kind": 5,
+    "range": {
+     "start": {
+      "line": 60,
+      "character": 4
+     },
+     "end": {
+      "line": 63,
+      "character": 5
+     }
+    },
+    "selectionRange": {
+     "start": {
+      "line": 60,
+      "character": 17
+     },
+     "end": {
+      "line": 60,
+      "character": 24
+     }
+    }
+   }
+  ],
+  "name": "Synthetic.Block",
+  "detail": "Synthetic.Block",
+  "kind": 3,
+  "range": {
+   "start": {
+    "line": 9,
+    "character": 0
+   },
+   "end": {
+    "line": 64,
+    "character": 1
+   }
+  },
+  "selectionRange": {
+   "start": {
+    "line": 9,
+    "character": 10
+   },
+   "end": {
+    "line": 9,
+    "character": 19
+   }
+  }
+ }
+]

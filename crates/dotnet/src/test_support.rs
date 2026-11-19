@@ -50,3 +50,38 @@ pub(crate) fn msbuild_decode(text: &str) -> String {
     }
     String::from_utf8_lossy(&decoded).into_owned()
 }
+
+/// A `textDocument/documentSymbol` answer (hierarchical form) as `SourceSymbol`s. Kinds: 3 is a
+/// namespace, 5, 11 and 23 are class, interface and struct, 6 is a method.
+pub(crate) fn symbols_from_lsp_json(text: &str) -> Vec<crate::SourceSymbol> {
+    fn position(value: &serde_json_lenient::Value) -> crate::SourcePosition {
+        crate::SourcePosition {
+            line: value["line"].as_u64().unwrap_or_default() as u32,
+            character: value["character"].as_u64().unwrap_or_default() as u32,
+        }
+    }
+    fn symbol(value: &serde_json_lenient::Value) -> crate::SourceSymbol {
+        let kind = match value["kind"].as_u64() {
+            Some(3) => crate::SourceSymbolKind::Namespace,
+            Some(5 | 11 | 23) => crate::SourceSymbolKind::Type,
+            Some(6) => crate::SourceSymbolKind::Method,
+            _ => crate::SourceSymbolKind::Other,
+        };
+        crate::SourceSymbol {
+            name: value["name"].as_str().unwrap_or_default().to_string(),
+            kind,
+            start: position(&value["range"]["start"]),
+            end: position(&value["range"]["end"]),
+            children: value["children"]
+                .as_array()
+                .map(|children| children.iter().map(symbol).collect())
+                .unwrap_or_default(),
+        }
+    }
+    let value: serde_json_lenient::Value =
+        serde_json_lenient::from_str(text).expect("fixture is JSON");
+    value
+        .as_array()
+        .map(|symbols| symbols.iter().map(symbol).collect())
+        .unwrap_or_default()
+}

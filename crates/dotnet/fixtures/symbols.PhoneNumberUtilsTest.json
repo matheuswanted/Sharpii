@@ -1,0 +1,166 @@
+[
+ {
+  "glyph": 48,
+  "children": [
+   {
+    "glyph": 4,
+    "children": [
+     {
+      "glyph": 49,
+      "children": [],
+      "name": "ToCanonical_ShouldStripFormattingAndPrependCountryCode(string, string) : void",
+      "detail": "ToCanonical_ShouldStripFormattingAndPrependCountryCode(string, string) : void",
+      "kind": 6,
+      "range": {
+       "start": {
+        "line": 8,
+        "character": 4
+       },
+       "end": {
+        "line": 18,
+        "character": 5
+       }
+      },
+      "selectionRange": {
+       "start": {
+        "line": 15,
+        "character": 16
+       },
+       "end": {
+        "line": 15,
+        "character": 70
+       }
+      }
+     },
+     {
+      "glyph": 49,
+      "children": [],
+      "name": "ToCanonical_ShouldReturnNull_ForEmptyOrFormattingOnlyInput(string) : void",
+      "detail": "ToCanonical_ShouldReturnNull_ForEmptyOrFormattingOnlyInput(string) : void",
+      "kind": 6,
+      "range": {
+       "start": {
+        "line": 20,
+        "character": 4
+       },
+       "end": {
+        "line": 28,
+        "character": 5
+       }
+      },
+      "selectionRange": {
+       "start": {
+        "line": 25,
+        "character": 16
+       },
+       "end": {
+        "line": 25,
+        "character": 74
+       }
+      }
+     },
+     {
+      "glyph": 49,
+      "children": [],
+      "name": "ToCanonical_ShouldNotPrependCountryCode_ForPartialInput(string, string) : void",
+      "detail": "ToCanonical_ShouldNotPrependCountryCode_ForPartialInput(string, string) : void",
+      "kind": 6,
+      "range": {
+       "start": {
+        "line": 30,
+        "character": 4
+       },
+       "end": {
+        "line": 36,
+        "character": 5
+       }
+      },
+      "selectionRange": {
+       "start": {
+        "line": 33,
+        "character": 16
+       },
+       "end": {
+        "line": 33,
+        "character": 71
+       }
+      }
+     },
+     {
+      "glyph": 49,
+      "children": [],
+      "name": "ToCanonical_ShouldBeIdempotent_ForAlreadyCanonicalValue() : void",
+      "detail": "ToCanonical_ShouldBeIdempotent_ForAlreadyCanonicalValue() : void",
+      "kind": 6,
+      "range": {
+       "start": {
+        "line": 38,
+        "character": 4
+       },
+       "end": {
+        "line": 44,
+        "character": 5
+       }
+      },
+      "selectionRange": {
+       "start": {
+        "line": 39,
+        "character": 16
+       },
+       "end": {
+        "line": 39,
+        "character": 71
+       }
+      }
+     }
+    ],
+    "name": "PhoneNumberUtilsTest",
+    "detail": "PhoneNumberUtilsTest",
+    "kind": 5,
+    "range": {
+     "start": {
+      "line": 6,
+      "character": 0
+     },
+     "end": {
+      "line": 45,
+      "character": 1
+     }
+    },
+    "selectionRange": {
+     "start": {
+      "line": 6,
+      "character": 13
+     },
+     "end": {
+      "line": 6,
+      "character": 33
+     }
+    }
+   }
+  ],
+  "name": "VendorSmart.Core.Api.UnitTest.Utils",
+  "detail": "VendorSmart.Core.Api.UnitTest.Utils",
+  "kind": 3,
+  "range": {
+   "start": {
+    "line": 4,
+    "character": 0
+   },
+   "end": {
+    "line": 45,
+    "character": 1
+   }
+  },
+  "selectionRange": {
+   "start": {
+    "line": 4,
+    "character": 10
+   },
+   "end": {
+    "line": 4,
+    "character": 21
+   }
+  }
+ }
+]

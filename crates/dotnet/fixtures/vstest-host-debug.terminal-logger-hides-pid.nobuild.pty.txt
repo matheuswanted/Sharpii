@@ -1,0 +1,1 @@
+[?1h=[?1h=Test run for /Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/bin/Debug/net11.0/VendorSmart.Core.Api.UnitTest.dll (.NETCoreApp,Version=v11.0)

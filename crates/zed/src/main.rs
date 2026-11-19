@@ -760,6 +760,8 @@ fn main() {
         project_panel::init(cx);
         outline_panel::init(cx);
         tasks_ui::init(cx);
+        // dotnet-fork:
+        dotnet_ui::init(cx);
         snippets_ui::init(cx);
         channel::init(&app_state.client, app_state.user_store.clone(), cx);
         search::init(cx);

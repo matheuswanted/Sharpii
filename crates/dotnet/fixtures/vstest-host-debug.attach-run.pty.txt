@@ -1,0 +1,7 @@
+[?1h=[?1h=Test run for /Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/bin/Debug/net11.0/VendorSmart.Core.Api.UnitTest.dll (.NETCoreApp,Version=v11.0)
+[?1h=A total of 1 test files matched the specified pattern.
+Host debugging is enabled. Please attach debugger to testhost process to continue.
+Process Id: 84318, Name: dotnet
+[?1h=[39;49m[93m[xUnit.net 00:00:00.00] * Note: Long running test detection and test timeouts are disabled due to an attached debugger *
+[39;49m[?1h=
+[39;49m[92mPassed!  - Failed:     0, Passed:     1, Skipped:     0, Total:     1, Duration: 107 ms[39;49m
