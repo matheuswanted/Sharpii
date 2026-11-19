@@ -46,7 +46,7 @@ use crate::{
     launch_profiles::{FileStamp, fingerprint},
     solution_view::stored_solution_file,
     test_lens::{attach_scenario, debug_adapter},
-    test_runner::{DotnetInvocation, ProcessEvent, TestLauncher},
+    test_runner::{DotnetInvocation, ProcessEvent, TestLauncher, project_environment},
 };
 
 actions!(
@@ -622,15 +622,7 @@ impl TestPanel {
         directory: &Path,
         cx: &mut Context<Self>,
     ) -> futures::future::Shared<Task<HashMap<String, String>>> {
-        use futures::FutureExt as _;
-        let task = self.project.update(cx, |project, cx| {
-            project.environment().update(cx, |environment, cx| {
-                environment
-                    .directory_environment(directory.parent().unwrap_or(directory).into(), cx)
-            })
-        });
-        cx.background_spawn(async move { task.await.unwrap_or_default().into_iter().collect() })
-            .shared()
+        project_environment(&self.project, directory, cx)
     }
 
     fn refresh(&mut self, _: &Refresh, _: &mut Window, cx: &mut Context<Self>) {
