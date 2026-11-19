@@ -1,33 +1,32 @@
 use std::{
     borrow::Cow,
-    collections::HashSet,
     path::{Path, PathBuf},
     sync::Arc,
 };
 
 use anyhow::Result;
-use collections::HashMap;
+use collections::{HashMap, HashSet};
 use dotnet::{
-    BuildDiagnostic, BuildOutcome, BuildReport, BuildSeverity, build_problems_arguments,
-    build_report, build_summary, effective_solution, find_solution_files, is_dotnet_directory,
-    is_project_file, nearest_project, parse_build_output,
+    BuildDiagnostic, BuildOutcome, BuildPosition, BuildReport, BuildSeverity, FileProblems,
+    build_problems_arguments, build_report, build_summary, effective_solution, find_solution_files,
+    is_dotnet_directory, is_project_file, nearest_project, parse_build_output,
 };
 use futures::StreamExt as _;
 use gpui::{
     Action as _, App, AppContext as _, Context, Entity, InteractiveElement as _, Subscription,
     Task, WeakEntity, Window, actions,
 };
-use language::DiagnosticSourceKind;
+use language::{BufferSnapshot, DiagnosticSourceKind};
 use lsp::LanguageServerId;
 use project::{Project, ProjectPath, WorktreeId, lsp_store::DocumentDiagnosticsUpdate};
-use text::PointUtf16;
+use text::{Bias, PointUtf16, Unclipped};
 use util::{ResultExt as _, rel_path::RelPath};
 use workspace::{Toast, Workspace, notifications::NotificationId};
 use worktree::{PathChange, UpdatedEntriesSet};
 
 use crate::{
     restore::Restorer,
-    solution_view::stored_solution_file,
+    solution_view::{root_file_names, stored_solution_file},
     test_runner::{DotnetInvocation, ProcessEvent, TestLauncher, project_environment},
 };
 
@@ -164,12 +163,7 @@ pub fn init(cx: &mut App) {
 pub(crate) fn has_dotnet_root(project: &Project, cx: &App) -> bool {
     project.visible_worktrees(cx).any(|worktree| {
         let snapshot = worktree.read(cx).snapshot();
-        let names: Vec<&str> = snapshot
-            .child_entries(RelPath::empty())
-            .filter(|entry| entry.is_file())
-            .filter_map(|entry| entry.path.file_name())
-            .collect();
-        is_dotnet_directory(&names)
+        is_dotnet_directory(&root_file_names(&snapshot))
     })
 }
 
@@ -253,15 +247,18 @@ impl BuildProblems {
         changes: &UpdatedEntriesSet,
         cx: &mut Context<Self>,
     ) {
-        let Some(worktree) = self.project.read(cx).worktree_for_id(worktree_id, cx) else {
-            return;
-        };
         if changes
             .iter()
             .any(|(path, _, _)| path.parent().is_none_or(RelPath::is_empty))
         {
             self.refresh_root_flag(cx);
         }
+        if self.published.is_empty() && matches!(self.state, BuildState::Idle) {
+            return;
+        }
+        let Some(worktree) = self.project.read(cx).worktree_for_id(worktree_id, cx) else {
+            return;
+        };
         let paths: Vec<PathBuf> = changes
             .iter()
             .filter(|(_, _, change)| !matches!(change, PathChange::Loaded))
@@ -291,16 +288,22 @@ impl BuildProblems {
         self.record_changed(paths, cx);
     }
 
+    /// The previous build's diagnostics of these files go at once, also while a new build runs: the
+    /// build's own result describes the files as it read them, so `changed` keeps it from being
+    /// published for them.
     fn record_changed(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        match &mut self.state {
-            BuildState::Running { changed, .. } => changed.extend(paths),
-            BuildState::Idle => self.drop_files(paths, cx),
+        if let BuildState::Running { changed, .. } = &mut self.state {
+            changed.extend(paths.iter().cloned());
         }
+        self.drop_files(paths, cx);
     }
 
     /// Another language server reported on a path the build also reports: the build's copy of the
     /// same diagnostic is removed, not hidden.
     fn retire_after_update(&mut self, paths: &[ProjectPath], cx: &mut Context<Self>) {
+        if self.published.is_empty() {
+            return;
+        }
         let mut updates = Vec::new();
         for project_path in paths {
             let Some(path) = self.project.read(cx).absolute_path(project_path, cx) else {
@@ -330,12 +333,7 @@ impl BuildProblems {
             .visible_worktrees(cx)
             .find_map(|worktree| {
                 let snapshot = worktree.read(cx).snapshot();
-                let names: Vec<&str> = snapshot
-                    .child_entries(RelPath::empty())
-                    .filter(|entry| entry.is_file())
-                    .filter_map(|entry| entry.path.file_name())
-                    .collect();
-                let files: Vec<String> = find_solution_files(&names)
+                let files: Vec<String> = find_solution_files(&root_file_names(&snapshot))
                     .into_iter()
                     .map(str::to_string)
                     .collect();
@@ -559,7 +557,9 @@ impl BuildProblems {
         );
     }
 
-    /// Replaces everything the previous build published with this build's diagnostics.
+    /// Replaces everything the previous build published with this build's diagnostics, unless the
+    /// build failed without printing one (`dotnet` could not run): then nothing is known about the
+    /// problems, so the previous ones stay.
     fn publish(
         &mut self,
         report: &BuildReport,
@@ -573,16 +573,30 @@ impl BuildProblems {
                 .unattached
                 .iter()
                 .find(|diagnostic| diagnostic.severity == BuildSeverity::Error)
-                .map(|diagnostic| format!("{}: {}", diagnostic.code, diagnostic.message)),
+                .map(unattached_message),
             ..BuildOutcome::default()
         };
-        count(&mut outcome, &report.unattached);
+        if exit_code != Some(0)
+            && report.files.is_empty()
+            && outcome.first_unattached_error.is_none()
+        {
+            outcome.kept_previous = true;
+            return outcome;
+        }
+        // An unattached warning is shown nowhere, so it is not counted either.
+        count(
+            &mut outcome,
+            report
+                .unattached
+                .iter()
+                .filter(|diagnostic| diagnostic.severity == BuildSeverity::Error),
+        );
 
         let mut shown: HashMap<PathBuf, Vec<lsp::Diagnostic>> = HashMap::default();
         let mut updates: Vec<(PathBuf, Vec<lsp::Diagnostic>)> = Vec::new();
-        for file in &report.files {
+        for file in self.list_files(&report.files, &mut outcome, cx) {
             let path = PathBuf::from(&file.path);
-            if !self.is_showable(&path, changed, cx) {
+            if self.is_edited(&path, changed, cx) {
                 outcome.hidden += file.diagnostics.len();
                 continue;
             }
@@ -604,35 +618,94 @@ impl BuildProblems {
         outcome
     }
 
-    /// A file is shown when the status bar would count it (it has a visible, non-ignored worktree
-    /// entry) and the build still describes it: no unsaved edits, no change since the build began.
-    fn is_showable(&self, path: &Path, changed: &HashSet<PathBuf>, cx: &App) -> bool {
-        if changed.contains(path) {
+    /// Keeps the files the status bar would count (a visible, non-ignored worktree entry). The
+    /// others are generated files or files outside every worktree, such as the SDK's `.targets`
+    /// files, whose errors say why a build failed. An error there moves to the project file named
+    /// in its `[project]` suffix, at line 1 like any project-level diagnostic. With no such project
+    /// it is counted and the toast names it. Warnings there are counted as not shown.
+    fn list_files(
+        &self,
+        files: &[FileProblems],
+        outcome: &mut BuildOutcome,
+        cx: &App,
+    ) -> Vec<FileProblems> {
+        let mut listed = Vec::new();
+        let mut moved: Vec<(String, BuildDiagnostic)> = Vec::new();
+        for file in files {
+            if self.is_listed(Path::new(&file.path), cx) {
+                listed.push(file.clone());
+                continue;
+            }
+            for diagnostic in &file.diagnostics {
+                if diagnostic.severity == BuildSeverity::Warning {
+                    outcome.hidden += 1;
+                    continue;
+                }
+                let project = diagnostic
+                    .project
+                    .as_ref()
+                    .filter(|project| self.is_listed(Path::new(project), cx));
+                match project {
+                    Some(project) => moved.push((project.clone(), diagnostic.clone())),
+                    None => {
+                        outcome.errors += 1;
+                        outcome
+                            .first_unattached_error
+                            .get_or_insert_with(|| unattached_message(diagnostic));
+                    }
+                }
+            }
+        }
+        for (project, mut diagnostic) in moved {
+            diagnostic.position = Some(BuildPosition {
+                line: 1,
+                column: 1,
+                end: None,
+            });
+            match listed.iter_mut().find(|file| file.path == project) {
+                Some(file) => file.diagnostics.push(diagnostic),
+                None => listed.push(FileProblems {
+                    path: project,
+                    diagnostics: vec![diagnostic],
+                }),
+            }
+        }
+        listed
+    }
+
+    fn is_listed(&self, path: &Path, cx: &App) -> bool {
+        let Some((worktree, relative)) = self.project.read(cx).find_worktree(path, cx) else {
             return false;
+        };
+        let worktree = worktree.read(cx);
+        worktree.is_visible()
+            && worktree
+                .entry_for_path(&relative)
+                .is_some_and(|entry| !entry.is_ignored)
+    }
+
+    /// The build no longer describes the file: it has unsaved edits, or it changed since the build
+    /// began.
+    fn is_edited(&self, path: &Path, changed: &HashSet<PathBuf>, cx: &App) -> bool {
+        if changed.contains(path) {
+            return true;
         }
         let project = self.project.read(cx);
         let Some((worktree, relative)) = project.find_worktree(path, cx) else {
             return false;
         };
-        let worktree_ref = worktree.read(cx);
-        let is_listed = worktree_ref.is_visible()
-            && worktree_ref
-                .entry_for_path(&relative)
-                .is_some_and(|entry| !entry.is_ignored);
-        if !is_listed {
-            return false;
-        }
         let project_path = ProjectPath {
-            worktree_id: worktree_ref.id(),
+            worktree_id: worktree.read(cx).id(),
             path: relative,
         };
-        !project
+        project
             .get_open_buffer(&project_path, cx)
             .is_some_and(|buffer| buffer.read(cx).is_dirty())
     }
 
     /// Removes the diagnostics another server reports in the open, unedited buffer of `path`: the
-    /// same code at the same start row and column. A closed file has no buffer to compare with.
+    /// same code at the same start row and column, both as Zed stores them. A closed file has no
+    /// buffer to compare with.
     fn retire_duplicates(
         &self,
         path: &Path,
@@ -673,11 +746,8 @@ impl BuildProblems {
             let Some(code) = diagnostic.code.as_ref().map(code_text) else {
                 return true;
             };
-            !reported_elsewhere.contains(&(
-                code,
-                diagnostic.range.start.line,
-                diagnostic.range.start.character,
-            ))
+            let start = stored_start(&snapshot, &diagnostic.range);
+            !reported_elsewhere.contains(&(code, start.row, start.column))
         });
         diagnostics
     }
@@ -740,12 +810,42 @@ impl BuildProblems {
     }
 }
 
-fn count(outcome: &mut BuildOutcome, diagnostics: &[BuildDiagnostic]) {
+fn count<'a>(
+    outcome: &mut BuildOutcome,
+    diagnostics: impl IntoIterator<Item = &'a BuildDiagnostic>,
+) {
     for diagnostic in diagnostics {
         match diagnostic.severity {
             BuildSeverity::Error => outcome.errors += 1,
             BuildSeverity::Warning => outcome.warnings += 1,
         }
+    }
+}
+
+fn unattached_message(diagnostic: &BuildDiagnostic) -> String {
+    format!("{}: {}", diagnostic.code, diagnostic.message)
+}
+
+/// Where Zed keeps the start of `range` in `snapshot`: clipped to the text, and a zero-width range
+/// at the end of a line moved back one column (`LspStore::update_buffer_diagnostics`). The other
+/// server's entries are read back from the buffer in that form, so the build's are compared in it.
+fn stored_start(snapshot: &BufferSnapshot, range: &lsp::Range) -> PointUtf16 {
+    let clip = |position: lsp::Position, bias| {
+        snapshot.clip_point_utf16(
+            Unclipped(PointUtf16::new(position.line, position.character)),
+            bias,
+        )
+    };
+    let start = clip(range.start, Bias::Left);
+    let end = clip(range.end, Bias::Right);
+    if start != end {
+        return start;
+    }
+    let widened = clip(lsp::Position::new(end.row, end.column + 1), Bias::Right);
+    if start == widened && start.column > 0 {
+        clip(lsp::Position::new(start.row, start.column - 1), Bias::Left)
+    } else {
+        start
     }
 }
 

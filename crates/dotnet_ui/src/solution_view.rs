@@ -194,12 +194,7 @@ impl SolutionView {
         let Some(fs) = fs.filter(|_| !hide_root) else {
             return (Vec::new(), None);
         };
-        let names: Vec<&str> = snapshot
-            .child_entries(RelPath::empty())
-            .filter(|entry| entry.is_file())
-            .filter_map(|entry| entry.path.file_name())
-            .collect();
-        let solution_files = find_solution_files(&names)
+        let solution_files = find_solution_files(&root_file_names(snapshot))
             .into_iter()
             .map(str::to_string)
             .collect();
@@ -219,6 +214,15 @@ impl SolutionView {
         self.shown_solutions
             .insert((worktree_id, solution_file.to_string()));
     }
+}
+
+/// The names of the files directly in the worktree root.
+pub(crate) fn root_file_names(snapshot: &Snapshot) -> Vec<&str> {
+    snapshot
+        .child_entries(RelPath::empty())
+        .filter(|entry| entry.is_file())
+        .filter_map(|entry| entry.path.file_name())
+        .collect()
 }
 
 /// The solution file the user chose in the project panel for this worktree, if any.

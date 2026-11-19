@@ -16,7 +16,9 @@ use fs::{Fs, MTime};
 use fuzzy::StringMatchCandidate;
 use gpui::{AppContext as _, Context, Entity, SharedString, Subscription, Task};
 use project::{Project, WorktreeId};
-use util::{ResultExt as _, rel_path::RelPath};
+use util::ResultExt as _;
+
+use crate::solution_view::root_file_names;
 
 const DEBOUNCE: Duration = Duration::from_millis(100);
 /// Files read per background job; the index is updated after each job so a picker fills while
@@ -188,12 +190,7 @@ impl EndpointIndex {
             let worktree = worktree.read(cx);
             let worktree_id = worktree.id();
             let snapshot = worktree.snapshot();
-            let names: Vec<&str> = snapshot
-                .child_entries(RelPath::empty())
-                .filter(|entry| entry.is_file())
-                .filter_map(|entry| entry.path.file_name())
-                .collect();
-            if !is_dotnet_directory(&names) {
+            if !is_dotnet_directory(&root_file_names(&snapshot)) {
                 continue;
             }
             has_dotnet_worktree = true;
