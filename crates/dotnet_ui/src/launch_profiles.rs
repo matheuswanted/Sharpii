@@ -11,7 +11,7 @@ use dotnet::{
     LaunchEntry, LaunchSelection, ProjectFile, RunnableProject, Solution, parse_launch_settings,
 };
 use fs::{Fs, MTime};
-use gpui::{AnyElement, App, Context, Entity, SharedString, Task, WeakEntity, Window, px};
+use gpui::{AnyElement, App, Context, Entity, SharedString, Task, WeakEntity, Window};
 use project::{TaskSourceKind, WorktreeId};
 use task::{
     BuildTaskDefinition, DebugScenario, ResolvedTask, SaveStrategy, TaskContext, TaskTemplate,
@@ -560,46 +560,76 @@ async fn read_launch_settings(
     })
 }
 
+/// What the Run and Debug buttons say on hover: the reason one is disabled, else what it launches.
+fn launch_tooltips(project: &RunnableProject, entry: &LaunchEntry) -> (String, String) {
+    let selected_label = label(project, entry);
+    (
+        entry
+            .unavailable
+            .clone()
+            .unwrap_or_else(|| format!("Run {selected_label}")),
+        dotnet::debug_blocker(project, entry).unwrap_or_else(|| format!("Debug {selected_label}")),
+    )
+}
+
 /// The control for the root row's end slot, or `None` (state missing, still loading, or no
-/// runnable project). Tagged `debug_selector` "launch-profile-control".
+/// runnable project): Run, Debug and a profile dropdown chevron on one dim background. Tagged
+/// `debug_selector` "launch-profile-control", "launch-run", "launch-debug" and "launch-profile-chevron".
 pub fn render_launch_control(
     launch: &Entity<LaunchProfiles>,
     worktree_id: WorktreeId,
     cx: &App,
 ) -> Option<AnyElement> {
     let state = launch.read(cx).worktrees.get(&worktree_id)?;
-    let control = h_flex()
+    // The dim background and rounded corners of a button group are copied from the unpushed-commit
+    // badge in git_ui/src/git_panel.rs:8331-8336 (`rounded_sm` + `element_background`); the
+    // trailing chevron is the split button's (git_ui/src/git_ui.rs:1345-1348, XSmall `ChevronDown`).
+    let group = h_flex()
         .id("launch-profile-control")
-        .gap_1()
-        .min_w(px(66.))
+        .flex_none()
+        .rounded_sm()
+        .bg(cx.theme().colors().element_background)
         .debug_selector(|| "launch-profile-control".into())
         .on_click(|_, _, cx| cx.stop_propagation());
+    let button =
+        |id: &'static str, icon: IconName| IconButton::new(id, icon).icon_size(IconSize::Small);
+    let chevron =
+        |id: &'static str| IconButton::new(id, IconName::ChevronDown).icon_size(IconSize::XSmall);
 
     let projects = match state.loaded.as_ref()? {
         Loaded::Failed(message) => {
-            let trigger = Button::new("launch-profile-trigger", "Launch unavailable")
-                .label_size(LabelSize::Small)
-                .color(Color::Muted)
-                .disabled(true)
-                .tooltip(Tooltip::text(format!("Solution failed to load: {message}")));
-            return Some(control.child(trigger).into_any_element());
+            let reason = format!("Solution failed to load: {message}");
+            return Some(
+                group
+                    .child(
+                        button("launch-run", IconName::PlayFilled)
+                            .disabled(true)
+                            .tooltip(Tooltip::text(reason.clone())),
+                    )
+                    .child(
+                        button("launch-debug", IconName::Debug)
+                            .disabled(true)
+                            .tooltip(Tooltip::text(reason.clone())),
+                    )
+                    .child(
+                        chevron("launch-profile-chevron")
+                            .disabled(true)
+                            .tooltip(Tooltip::text(reason)),
+                    )
+                    .into_any_element(),
+            );
         }
         Loaded::Ready(projects) => projects,
     };
     let (project, entry) = selected_entry(projects, state.stored.as_ref())?;
 
-    let run_blocker = entry.unavailable.clone();
-    let debug_blocker = dotnet::debug_blocker(project, entry);
-    let selected_label = label(project, entry);
+    let (run_tooltip, debug_tooltip) = launch_tooltips(project, entry);
 
     let run_button = {
         let launch = launch.downgrade();
-        IconButton::new("launch-run", IconName::PlayFilled)
-            .icon_size(IconSize::Small)
-            .disabled(run_blocker.is_some())
-            .tooltip(Tooltip::text(
-                run_blocker.unwrap_or_else(|| format!("Run {selected_label}")),
-            ))
+        button("launch-run", IconName::PlayFilled)
+            .disabled(entry.unavailable.is_some())
+            .tooltip(Tooltip::text(run_tooltip))
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
                 launch
@@ -609,12 +639,9 @@ pub fn render_launch_control(
     };
     let debug_button = {
         let launch = launch.downgrade();
-        IconButton::new("launch-debug", IconName::Debug)
-            .icon_size(IconSize::Small)
-            .disabled(debug_blocker.is_some())
-            .tooltip(Tooltip::text(
-                debug_blocker.unwrap_or_else(|| format!("Debug {selected_label}")),
-            ))
+        button("launch-debug", IconName::Debug)
+            .disabled(dotnet::debug_blocker(project, entry).is_some())
+            .tooltip(Tooltip::text(debug_tooltip))
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
                 launch
@@ -623,21 +650,15 @@ pub fn render_launch_control(
             })
     };
 
-    let trigger = Button::new("launch-profile-trigger", selected_label)
-        .label_size(LabelSize::Small)
-        .color(Color::Muted)
-        .truncate(true)
-        .end_icon(
-            Icon::new(IconName::ChevronDown)
-                .size(IconSize::XSmall)
-                .color(Color::Muted),
-        );
     let selected_path = project.project_path.clone();
     let selected_profile = entry.profile.as_ref().map(|profile| profile.name.clone());
     let projects = Arc::clone(projects);
     let launch = launch.downgrade();
     let menu = PopoverMenu::new("launch-profile-menu")
-        .trigger_with_tooltip(trigger, Tooltip::text("Select launch profile"))
+        .trigger_with_tooltip(
+            chevron("launch-profile-chevron"),
+            Tooltip::text("Select launch profile"),
+        )
         .menu(move |window, cx| {
             Some(launch_menu(
                 window,
@@ -650,29 +671,21 @@ pub fn render_launch_control(
         });
 
     Some(
-        control
-            // The control never shrinks below the trigger's minimum plus the two buttons; the root
-            // label gives way instead.
+        group
             .child(
                 div()
-                    .max_w_20()
-                    .min_w_5()
-                    .flex_shrink_1()
-                    .overflow_hidden()
-                    .debug_selector(|| "launch-profile-trigger".into())
-                    .child(menu),
-            )
-            .child(
-                div()
-                    .flex_none()
                     .debug_selector(|| "launch-run".into())
                     .child(run_button),
             )
             .child(
                 div()
-                    .flex_none()
                     .debug_selector(|| "launch-debug".into())
                     .child(debug_button),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "launch-profile-chevron".into())
+                    .child(menu),
             )
             .into_any_element(),
     )
@@ -970,6 +983,57 @@ mod tests {
             selected_label(&harness.launch, harness.worktree_id, cx),
             Some("VendorCoreApi › VendorCoreApi".to_string())
         );
+    }
+
+    fn tooltips(harness: &Harness, cx: &mut VisualTestContext) -> Option<(String, String)> {
+        harness.launch.read_with(cx, |launch, _| {
+            launch
+                .selected(harness.worktree_id)
+                .map(|(project, entry)| launch_tooltips(project, entry))
+        })
+    }
+
+    #[gpui::test]
+    async fn the_run_and_debug_tooltips_name_what_they_launch(cx: &mut TestAppContext) {
+        let (harness, cx) = setup(cx, real_tree()).await;
+        refresh(&harness, "VendorSmart.Core.Api.slnx", cx);
+
+        assert_eq!(
+            tooltips(&harness, cx),
+            Some((
+                "Run VendorCoreApi › VendorCoreApi".to_string(),
+                "Debug VendorCoreApi › VendorCoreApi".to_string()
+            ))
+        );
+
+        select(
+            &harness,
+            "VendorSmart.Core.Api.AppHost/VendorSmart.Core.Api.AppHost.csproj",
+            Some("http"),
+            cx,
+        );
+
+        assert_eq!(
+            tooltips(&harness, cx),
+            Some((
+                "Run VendorSmart.Core.Api.AppHost › http".to_string(),
+                "Debug VendorSmart.Core.Api.AppHost › http".to_string()
+            ))
+        );
+    }
+
+    #[gpui::test]
+    async fn the_tooltips_of_a_blocked_entry_give_the_reason_instead(cx: &mut TestAppContext) {
+        let (harness, cx) = setup(cx, tool_tree("Tool", Some("{ not json"), TOOL_CSPROJ)).await;
+        refresh(&harness, "Tool.slnx", cx);
+
+        let (run, debug) = tooltips(&harness, cx).expect("the entry is selected");
+
+        assert!(
+            run.starts_with("Properties/launchSettings.json is not valid"),
+            "{run}"
+        );
+        assert_eq!(debug, run);
     }
 
     #[gpui::test]

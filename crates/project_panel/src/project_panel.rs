@@ -7227,10 +7227,7 @@ impl ProjectPanel {
                             this.end_slot::<AnyElement>(
                                 h_flex()
                                     .gap_1()
-                                    // dotnet-fork: with the launcher the slot may shrink, down to the
-                                    // control's minimum width (its trigger gives way first).
-                                    .when(!has_launch_control, |this| this.flex_none())
-                                    .when(has_launch_control, |this| this.min_w_0())
+                                    .flex_none()
                                     .pr_3()
                                     .when_some(diagnostic_count, |this, count| {
                                         this.when(count.error_count > 0, |this| {
