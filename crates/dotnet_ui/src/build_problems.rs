@@ -1,0 +1,779 @@
+use std::{
+    borrow::Cow,
+    collections::HashSet,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use anyhow::Result;
+use collections::HashMap;
+use dotnet::{
+    BuildDiagnostic, BuildOutcome, BuildReport, BuildSeverity, build_problems_arguments,
+    build_report, build_summary, effective_solution, find_solution_files, is_dotnet_directory,
+    is_project_file, nearest_project, parse_build_output,
+};
+use futures::StreamExt as _;
+use gpui::{
+    Action as _, App, AppContext as _, Context, Entity, InteractiveElement as _, Subscription,
+    Task, WeakEntity, Window, actions,
+};
+use language::DiagnosticSourceKind;
+use lsp::LanguageServerId;
+use project::{Project, ProjectPath, WorktreeId, lsp_store::DocumentDiagnosticsUpdate};
+use text::PointUtf16;
+use util::{ResultExt as _, rel_path::RelPath};
+use workspace::{Toast, Workspace, notifications::NotificationId};
+use worktree::{PathChange, UpdatedEntriesSet};
+
+use crate::{
+    restore::Restorer,
+    solution_view::stored_solution_file,
+    test_runner::{DotnetInvocation, ProcessEvent, TestLauncher, project_environment},
+};
+
+actions!(
+    dotnet,
+    [
+        /// Builds the solution and shows its errors and warnings in the diagnostics panel.
+        BuildSolution,
+        /// Builds the project of the active file and shows its errors and warnings in the
+        /// diagnostics panel.
+        BuildProject,
+        /// Removes the errors and warnings of the last build from the diagnostics panel.
+        ClearBuildProblems,
+        /// Restores the NuGet packages and makes the C# language server reload the projects.
+        Restore,
+    ]
+);
+
+/// Never handed out by the language server registry, which counts up from 0, so it cannot collide
+/// with a real server and `remove_language_server` never clears it.
+pub(crate) const BUILD_SERVER_ID: LanguageServerId = LanguageServerId(usize::MAX);
+
+pub(crate) struct BuildProgress;
+pub(crate) struct BuildResult;
+
+pub(crate) type ToastAction = Arc<dyn Fn(&mut Window, &mut App)>;
+
+/// What a test reads back about a toast, since the notification view keeps its text private.
+#[cfg(test)]
+pub(crate) struct ShownToast {
+    pub id: NotificationId,
+    pub message: String,
+    pub autohide: bool,
+    pub button: Option<(&'static str, ToastAction)>,
+}
+
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct ShownToasts(pub Vec<ShownToast>);
+
+#[cfg(test)]
+impl gpui::Global for ShownToasts {}
+
+/// The workspace is usually mid-update when an action reaches this code, so the toast is shown
+/// after the current update ends.
+pub(crate) fn show_toast(
+    workspace: &WeakEntity<Workspace>,
+    id: NotificationId,
+    message: impl Into<String>,
+    autohide: bool,
+    button: Option<(&'static str, ToastAction)>,
+    cx: &mut App,
+) {
+    let message = message.into();
+    #[cfg(test)]
+    cx.default_global::<ShownToasts>().0.push(ShownToast {
+        id: id.clone(),
+        message: message.clone(),
+        autohide,
+        button: button.clone(),
+    });
+    let workspace = workspace.clone();
+    cx.defer(move |cx| {
+        workspace
+            .update(cx, |workspace, cx| {
+                let mut toast = Toast::new(id, message);
+                if autohide {
+                    toast = toast.autohide();
+                }
+                if let Some((label, action)) = button {
+                    toast = toast.on_click(label, move |window, cx| action(window, cx));
+                }
+                workspace.show_toast(toast, cx);
+            })
+            .log_err();
+    });
+}
+
+pub(crate) fn dismiss_toast(workspace: &WeakEntity<Workspace>, id: NotificationId, cx: &mut App) {
+    let workspace = workspace.clone();
+    cx.defer(move |cx| {
+        workspace
+            .update(cx, |workspace, cx| workspace.dismiss_toast(&id, cx))
+            .log_err();
+    });
+}
+
+/// Local projects only: the diagnostics are merged into the language server store of this process.
+pub fn init(cx: &mut App) {
+    cx.observe_new(|workspace: &mut Workspace, _, cx| {
+        let project = workspace.project().clone();
+        if !project.read(cx).is_local() {
+            return;
+        }
+        let weak_workspace = cx.entity().downgrade();
+        let problems = cx.new(|cx| BuildProblems::new(weak_workspace.clone(), project.clone(), cx));
+        let restorer = cx.new(|cx| Restorer::new(weak_workspace, project, cx));
+        cx.observe(&problems, |_, _, cx| cx.notify()).detach();
+        workspace.register_action_renderer(move |div, _, _, cx| {
+            if !problems.read(cx).has_dotnet_root {
+                return div;
+            }
+            div.on_action(cx.listener({
+                let problems = problems.clone();
+                move |_, _: &BuildSolution, _, cx| {
+                    problems.update(cx, |problems, cx| problems.build_solution(cx))
+                }
+            }))
+            .on_action(cx.listener({
+                let problems = problems.clone();
+                move |workspace, _: &BuildProject, _, cx| {
+                    let active = workspace
+                        .active_item(cx)
+                        .and_then(|item| item.project_path(cx));
+                    problems.update(cx, |problems, cx| problems.build_project(active, cx))
+                }
+            }))
+            .on_action(cx.listener({
+                let problems = problems.clone();
+                move |_, _: &ClearBuildProblems, _, cx| {
+                    problems.update(cx, |problems, cx| problems.clear(cx))
+                }
+            }))
+            .on_action(cx.listener({
+                let restorer = restorer.clone();
+                move |_, _: &Restore, _, cx| restorer.update(cx, |restorer, cx| restorer.run(cx))
+            }))
+        });
+    })
+    .detach();
+}
+
+/// Whether a visible worktree root holds a solution file or a `.csproj`.
+pub(crate) fn has_dotnet_root(project: &Project, cx: &App) -> bool {
+    project.visible_worktrees(cx).any(|worktree| {
+        let snapshot = worktree.read(cx).snapshot();
+        let names: Vec<&str> = snapshot
+            .child_entries(RelPath::empty())
+            .filter(|entry| entry.is_file())
+            .filter_map(|entry| entry.path.file_name())
+            .collect();
+        is_dotnet_directory(&names)
+    })
+}
+
+pub(crate) struct BuildProblems {
+    project: Entity<Project>,
+    workspace: WeakEntity<Workspace>,
+    pub(crate) has_dotnet_root: bool,
+    state: BuildState,
+    /// Absolute path -> what the build diagnostics hold for it right now (after the duplicates of
+    /// the language server were retired). Only paths with at least one diagnostic.
+    published: HashMap<PathBuf, Vec<lsp::Diagnostic>>,
+    _subscription: Subscription,
+}
+
+enum BuildState {
+    Idle,
+    Running {
+        kill: Option<futures::channel::mpsc::UnboundedSender<()>>,
+        cancelled: bool,
+        /// Paths edited or changed on disk since the build started: the build read an older file.
+        changed: HashSet<PathBuf>,
+        _task: Task<()>,
+    },
+}
+
+impl BuildProblems {
+    fn new(
+        workspace: WeakEntity<Workspace>,
+        project: Entity<Project>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let subscription = cx.subscribe(&project, Self::on_project_event);
+        let has_dotnet_root = has_dotnet_root(project.read(cx), cx);
+        Self {
+            project,
+            workspace,
+            has_dotnet_root,
+            state: BuildState::Idle,
+            published: HashMap::default(),
+            _subscription: subscription,
+        }
+    }
+
+    fn on_project_event(
+        &mut self,
+        _: Entity<Project>,
+        event: &project::Event,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            project::Event::WorktreeAdded(_) | project::Event::WorktreeRemoved(_) => {
+                self.refresh_root_flag(cx);
+            }
+            project::Event::WorktreeUpdatedEntries(worktree_id, changes) => {
+                self.on_entries_changed(*worktree_id, changes, cx);
+            }
+            project::Event::BufferEdited { .. } => self.on_buffer_edited(cx),
+            project::Event::DiagnosticsUpdated {
+                language_server_id,
+                paths,
+            } if *language_server_id != BUILD_SERVER_ID => {
+                self.retire_after_update(paths, cx);
+            }
+            _ => {}
+        }
+    }
+
+    fn refresh_root_flag(&mut self, cx: &mut Context<Self>) {
+        let found = has_dotnet_root(self.project.read(cx), cx);
+        if found != self.has_dotnet_root {
+            self.has_dotnet_root = found;
+            cx.notify();
+        }
+    }
+
+    /// A change on disk makes the build's diagnostics of that file untrue. The initial scan of a
+    /// worktree (`Loaded`) is not a change.
+    fn on_entries_changed(
+        &mut self,
+        worktree_id: WorktreeId,
+        changes: &UpdatedEntriesSet,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(worktree) = self.project.read(cx).worktree_for_id(worktree_id, cx) else {
+            return;
+        };
+        if changes
+            .iter()
+            .any(|(path, _, _)| path.parent().is_none_or(RelPath::is_empty))
+        {
+            self.refresh_root_flag(cx);
+        }
+        let paths: Vec<PathBuf> = changes
+            .iter()
+            .filter(|(_, _, change)| !matches!(change, PathChange::Loaded))
+            .map(|(path, _, _)| worktree.read(cx).absolutize(path))
+            .collect();
+        self.record_changed(paths, cx);
+    }
+
+    /// The event carries no buffer, so every open buffer with unsaved edits is looked at.
+    fn on_buffer_edited(&mut self, cx: &mut Context<Self>) {
+        if self.published.is_empty() && matches!(self.state, BuildState::Idle) {
+            return;
+        }
+        let paths: Vec<PathBuf> = self
+            .project
+            .read(cx)
+            .opened_buffers(cx)
+            .into_iter()
+            .filter_map(|buffer| {
+                let buffer = buffer.read(cx);
+                if !buffer.is_dirty() {
+                    return None;
+                }
+                Some(buffer.file()?.as_local()?.abs_path(cx))
+            })
+            .collect();
+        self.record_changed(paths, cx);
+    }
+
+    fn record_changed(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        match &mut self.state {
+            BuildState::Running { changed, .. } => changed.extend(paths),
+            BuildState::Idle => self.drop_files(paths, cx),
+        }
+    }
+
+    /// Another language server reported on a path the build also reports: the build's copy of the
+    /// same diagnostic is removed, not hidden.
+    fn retire_after_update(&mut self, paths: &[ProjectPath], cx: &mut Context<Self>) {
+        let mut updates = Vec::new();
+        for project_path in paths {
+            let Some(path) = self.project.read(cx).absolute_path(project_path, cx) else {
+                continue;
+            };
+            let Some(current) = self.published.get(&path) else {
+                continue;
+            };
+            let remaining = self.retire_duplicates(&path, current.clone(), cx);
+            if remaining.len() == current.len() {
+                continue;
+            }
+            if remaining.is_empty() {
+                self.published.remove(&path);
+            } else {
+                self.published.insert(path.clone(), remaining.clone());
+            }
+            updates.push((path, remaining));
+        }
+        self.merge(updates, cx);
+    }
+
+    fn build_solution(&mut self, cx: &mut Context<Self>) {
+        let found = self
+            .project
+            .read(cx)
+            .visible_worktrees(cx)
+            .find_map(|worktree| {
+                let snapshot = worktree.read(cx).snapshot();
+                let names: Vec<&str> = snapshot
+                    .child_entries(RelPath::empty())
+                    .filter(|entry| entry.is_file())
+                    .filter_map(|entry| entry.path.file_name())
+                    .collect();
+                let files: Vec<String> = find_solution_files(&names)
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect();
+                (!files.is_empty()).then(|| (snapshot.abs_path().to_path_buf(), files))
+            });
+        let Some((root, files)) = found else {
+            return self.say("No solution file found in this project.", cx);
+        };
+        let chosen = stored_solution_file(&root, cx);
+        let Some(file) = effective_solution(&files, chosen.as_deref()) else {
+            return self.say("No solution file found in this project.", cx);
+        };
+        self.start(root.join(file), cx);
+    }
+
+    fn build_project(&mut self, active: Option<ProjectPath>, cx: &mut Context<Self>) {
+        let Some(active) = active else {
+            return self.say("Open a file of the project to build first.", cx);
+        };
+        let Some(worktree) = self
+            .project
+            .read(cx)
+            .worktree_for_id(active.worktree_id, cx)
+        else {
+            return self.say("This file is not in a .NET project.", cx);
+        };
+        let snapshot = worktree.read(cx).snapshot();
+        let project_files: Vec<String> = snapshot
+            .files(false, 0)
+            .map(|entry| entry.path.as_unix_str().to_string())
+            .filter(|path| is_project_file(path))
+            .collect();
+        let project_files: Vec<&str> = project_files.iter().map(String::as_str).collect();
+        let Some(project_file) = nearest_project(active.path.as_unix_str(), &project_files) else {
+            return self.say("This file is not in a .NET project.", cx);
+        };
+        self.start(snapshot.abs_path().join(project_file), cx);
+    }
+
+    fn say(&self, message: &str, cx: &mut Context<Self>) {
+        show_toast(
+            &self.workspace,
+            NotificationId::unique::<BuildResult>(),
+            message,
+            true,
+            None,
+            cx,
+        );
+    }
+
+    /// `target` is the `.slnx`/`.sln`/`.csproj` file to build, the same argument the Tests panel
+    /// passes to `project_environment`.
+    fn start(&mut self, target: PathBuf, cx: &mut Context<Self>) {
+        if !matches!(self.state, BuildState::Idle) {
+            return self.say("A build is already running.", cx);
+        }
+        let Some(launcher) = cx.try_global::<TestLauncher>().cloned() else {
+            return self.say(".NET support is not set up.", cx);
+        };
+        let environment = project_environment(&self.project, &target, cx);
+        let label = target
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let weak_problems = cx.weak_entity();
+        show_toast(
+            &self.workspace,
+            NotificationId::unique::<BuildProgress>(),
+            format!("Building {label}..."),
+            false,
+            Some((
+                "Stop",
+                Arc::new(move |_, cx| {
+                    weak_problems
+                        .update(cx, |problems, cx| problems.stop(cx))
+                        .log_err();
+                }),
+            )),
+            cx,
+        );
+        let task = cx.spawn(async move |this, cx| {
+            let result = async {
+                let environment = environment.await;
+                if this.read_with(cx, |this, _| this.is_cancelled())? {
+                    return anyhow::Ok(None);
+                }
+                let directory = target
+                    .parent()
+                    .map(Path::to_path_buf)
+                    .ok_or_else(|| anyhow::anyhow!("the build target has no directory"))?;
+                let invocation = DotnetInvocation {
+                    arguments: build_problems_arguments(&target.to_string_lossy()),
+                    directory,
+                    environment,
+                };
+                let mut process = cx.update(|cx| launcher.0.launch(invocation, cx))?;
+                let killer = process.killer();
+                this.update(cx, |this, _| this.set_killer(killer))?;
+                let mut lines = Vec::new();
+                let mut exit_code = None;
+                while let Some(event) = process.events.next().await {
+                    match event {
+                        ProcessEvent::Line(line) => lines.push(line),
+                        ProcessEvent::Exited(code) => {
+                            exit_code = code;
+                            break;
+                        }
+                    }
+                }
+                anyhow::Ok(Some((lines, exit_code)))
+            }
+            .await;
+            this.update(cx, |this, cx| match result {
+                Ok(Some((lines, exit_code))) => this.finish(&target, lines, exit_code, cx),
+                Ok(None) => this.finish(&target, Vec::new(), None, cx),
+                Err(error) => this.fail_to_start(&error, cx),
+            })
+            .log_err();
+        });
+        self.state = BuildState::Running {
+            kill: None,
+            cancelled: false,
+            changed: HashSet::default(),
+            _task: task,
+        };
+    }
+
+    fn is_cancelled(&self) -> bool {
+        matches!(
+            self.state,
+            BuildState::Running {
+                cancelled: true,
+                ..
+            }
+        )
+    }
+
+    fn set_killer(&mut self, killer: futures::channel::mpsc::UnboundedSender<()>) {
+        if let BuildState::Running {
+            kill, cancelled, ..
+        } = &mut self.state
+        {
+            if *cancelled {
+                killer.unbounded_send(()).ok();
+            }
+            *kill = Some(killer);
+        }
+    }
+
+    fn stop(&mut self, _cx: &mut Context<Self>) {
+        if let BuildState::Running {
+            kill, cancelled, ..
+        } = &mut self.state
+        {
+            *cancelled = true;
+            if let Some(kill) = kill {
+                kill.unbounded_send(()).ok();
+            }
+        }
+    }
+
+    fn fail_to_start(&mut self, error: &anyhow::Error, cx: &mut Context<Self>) {
+        self.state = BuildState::Idle;
+        dismiss_toast(
+            &self.workspace,
+            NotificationId::unique::<BuildProgress>(),
+            cx,
+        );
+        log::error!("dotnet build problems: {error:#}");
+        self.say(
+            &format!("Could not start dotnet: {}", error.root_cause()),
+            cx,
+        );
+    }
+
+    fn finish(
+        &mut self,
+        target: &Path,
+        lines: Vec<String>,
+        exit_code: Option<i32>,
+        cx: &mut Context<Self>,
+    ) {
+        let BuildState::Running {
+            cancelled, changed, ..
+        } = std::mem::replace(&mut self.state, BuildState::Idle)
+        else {
+            return;
+        };
+        dismiss_toast(
+            &self.workspace,
+            NotificationId::unique::<BuildProgress>(),
+            cx,
+        );
+        if cancelled {
+            return self.say("Build stopped.", cx);
+        }
+        let directory = target.parent().unwrap_or(target).to_string_lossy();
+        let report = build_report(parse_build_output(&lines), &directory);
+        let outcome = self.publish(&report, exit_code, &changed, cx);
+        log::info!(
+            "dotnet build problems: {} errors, {} warnings, {} hidden, {} files, exit {:?}",
+            outcome.errors,
+            outcome.warnings,
+            outcome.hidden,
+            report.files.len(),
+            exit_code
+        );
+        let show_problems: Option<(&'static str, ToastAction)> = (outcome.errors > 0).then(|| {
+            let action: ToastAction = Arc::new(|window, cx| {
+                window.dispatch_action(diagnostics::Deploy.boxed_clone(), cx);
+            });
+            ("Show problems", action)
+        });
+        show_toast(
+            &self.workspace,
+            NotificationId::unique::<BuildResult>(),
+            build_summary(&outcome),
+            exit_code == Some(0),
+            show_problems,
+            cx,
+        );
+    }
+
+    /// Replaces everything the previous build published with this build's diagnostics.
+    fn publish(
+        &mut self,
+        report: &BuildReport,
+        exit_code: Option<i32>,
+        changed: &HashSet<PathBuf>,
+        cx: &mut Context<Self>,
+    ) -> BuildOutcome {
+        let mut outcome = BuildOutcome {
+            exit_code,
+            first_unattached_error: report
+                .unattached
+                .iter()
+                .find(|diagnostic| diagnostic.severity == BuildSeverity::Error)
+                .map(|diagnostic| format!("{}: {}", diagnostic.code, diagnostic.message)),
+            ..BuildOutcome::default()
+        };
+        count(&mut outcome, &report.unattached);
+
+        let mut shown: HashMap<PathBuf, Vec<lsp::Diagnostic>> = HashMap::default();
+        let mut updates: Vec<(PathBuf, Vec<lsp::Diagnostic>)> = Vec::new();
+        for file in &report.files {
+            let path = PathBuf::from(&file.path);
+            if !self.is_showable(&path, changed, cx) {
+                outcome.hidden += file.diagnostics.len();
+                continue;
+            }
+            count(&mut outcome, &file.diagnostics);
+            let diagnostics = file.diagnostics.iter().map(to_lsp_diagnostic).collect();
+            let remaining = self.retire_duplicates(&path, diagnostics, cx);
+            updates.push((path.clone(), remaining.clone()));
+            if !remaining.is_empty() {
+                shown.insert(path, remaining);
+            }
+        }
+        for path in self.published.keys() {
+            if !updates.iter().any(|(updated, _)| updated == path) {
+                updates.push((path.clone(), Vec::new()));
+            }
+        }
+        self.merge(updates, cx);
+        self.published = shown;
+        outcome
+    }
+
+    /// A file is shown when the status bar would count it (it has a visible, non-ignored worktree
+    /// entry) and the build still describes it: no unsaved edits, no change since the build began.
+    fn is_showable(&self, path: &Path, changed: &HashSet<PathBuf>, cx: &App) -> bool {
+        if changed.contains(path) {
+            return false;
+        }
+        let project = self.project.read(cx);
+        let Some((worktree, relative)) = project.find_worktree(path, cx) else {
+            return false;
+        };
+        let worktree_ref = worktree.read(cx);
+        let is_listed = worktree_ref.is_visible()
+            && worktree_ref
+                .entry_for_path(&relative)
+                .is_some_and(|entry| !entry.is_ignored);
+        if !is_listed {
+            return false;
+        }
+        let project_path = ProjectPath {
+            worktree_id: worktree_ref.id(),
+            path: relative,
+        };
+        !project
+            .get_open_buffer(&project_path, cx)
+            .is_some_and(|buffer| buffer.read(cx).is_dirty())
+    }
+
+    /// Removes the diagnostics another server reports in the open, unedited buffer of `path`: the
+    /// same code at the same start row and column. A closed file has no buffer to compare with.
+    fn retire_duplicates(
+        &self,
+        path: &Path,
+        mut diagnostics: Vec<lsp::Diagnostic>,
+        cx: &App,
+    ) -> Vec<lsp::Diagnostic> {
+        let project = self.project.read(cx);
+        let Some((worktree, relative)) = project.find_worktree(path, cx) else {
+            return diagnostics;
+        };
+        let project_path = ProjectPath {
+            worktree_id: worktree.read(cx).id(),
+            path: relative,
+        };
+        let Some(buffer) = project.get_open_buffer(&project_path, cx) else {
+            return diagnostics;
+        };
+        let buffer = buffer.read(cx);
+        if buffer.is_dirty() {
+            return diagnostics;
+        }
+        let snapshot = buffer.snapshot();
+        let reported_elsewhere: Vec<(String, u32, u32)> = snapshot
+            .diagnostic_groups(None)
+            .into_iter()
+            .filter(|(server_id, _)| *server_id != BUILD_SERVER_ID)
+            .filter_map(|(_, group)| {
+                let group = group.resolve::<PointUtf16>(&snapshot);
+                let entry = group.entries.get(group.primary_ix)?;
+                Some((
+                    code_text(entry.diagnostic.code.as_ref()?),
+                    entry.range.start.row,
+                    entry.range.start.column,
+                ))
+            })
+            .collect();
+        diagnostics.retain(|diagnostic| {
+            let Some(code) = diagnostic.code.as_ref().map(code_text) else {
+                return true;
+            };
+            !reported_elsewhere.contains(&(
+                code,
+                diagnostic.range.start.line,
+                diagnostic.range.start.character,
+            ))
+        });
+        diagnostics
+    }
+
+    /// One empty update per path that was published.
+    fn drop_files(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let updates: Vec<_> = paths
+            .into_iter()
+            .filter(|path| self.published.remove(path).is_some())
+            .map(|path| (path, Vec::new()))
+            .collect();
+        self.merge(updates, cx);
+    }
+
+    fn clear(&mut self, cx: &mut Context<Self>) {
+        if self.published.is_empty() {
+            return;
+        }
+        let paths = self.published.keys().cloned().collect();
+        self.drop_files(paths, cx);
+        self.say("Build problems cleared.", cx);
+    }
+
+    /// One `merge_lsp_diagnostics` call that replaces, per path, whatever the build server id held.
+    fn merge(&self, updates: Vec<(PathBuf, Vec<lsp::Diagnostic>)>, cx: &mut Context<Self>) {
+        if updates.is_empty() {
+            return;
+        }
+        let updates: Vec<DocumentDiagnosticsUpdate<lsp::PublishDiagnosticsParams>> = updates
+            .into_iter()
+            .filter_map(|(path, diagnostics)| {
+                let uri = lsp::Uri::from_file_path(&path)
+                    .map_err(|()| log::warn!("not a file path: {}", path.display()))
+                    .ok()?;
+                Some(DocumentDiagnosticsUpdate {
+                    diagnostics: lsp::PublishDiagnosticsParams {
+                        uri,
+                        diagnostics,
+                        version: None,
+                    },
+                    result_id: None,
+                    registration_id: None,
+                    server_id: BUILD_SERVER_ID,
+                    disk_based_sources: Cow::Borrowed(&[]),
+                })
+            })
+            .collect();
+        self.project
+            .update(cx, |project, cx| {
+                project.lsp_store().update(cx, |store, cx| -> Result<()> {
+                    store.merge_lsp_diagnostics(
+                        DiagnosticSourceKind::Other,
+                        updates,
+                        |_, _, _| false,
+                        cx,
+                    )
+                })
+            })
+            .log_err();
+    }
+}
+
+fn count(outcome: &mut BuildOutcome, diagnostics: &[BuildDiagnostic]) {
+    for diagnostic in diagnostics {
+        match diagnostic.severity {
+            BuildSeverity::Error => outcome.errors += 1,
+            BuildSeverity::Warning => outcome.warnings += 1,
+        }
+    }
+}
+
+fn code_text(code: &lsp::NumberOrString) -> String {
+    match code {
+        lsp::NumberOrString::String(code) => code.clone(),
+        lsp::NumberOrString::Number(number) => number.to_string(),
+    }
+}
+
+/// A position-less diagnostic stays at (0, 0), the start of the file.
+fn to_lsp_diagnostic(diagnostic: &BuildDiagnostic) -> lsp::Diagnostic {
+    let ((start_line, start_column), (end_line, end_column)) = diagnostic
+        .position
+        .map(|position| position.zero_based())
+        .unwrap_or_default();
+    lsp::Diagnostic {
+        range: lsp::Range::new(
+            lsp::Position::new(start_line, start_column),
+            lsp::Position::new(end_line, end_column),
+        ),
+        severity: Some(match diagnostic.severity {
+            BuildSeverity::Error => lsp::DiagnosticSeverity::ERROR,
+            BuildSeverity::Warning => lsp::DiagnosticSeverity::WARNING,
+        }),
+        code: Some(lsp::NumberOrString::String(diagnostic.code.clone())),
+        source: Some("dotnet build".to_string()),
+        message: lsp::DiagnosticMessage::String(diagnostic.message.clone()),
+        ..lsp::Diagnostic::default()
+    }
+}

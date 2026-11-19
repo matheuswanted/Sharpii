@@ -1,8 +1,14 @@
+mod build_problems;
+#[cfg(test)]
+mod build_problems_tests;
 mod endpoint_index;
 mod endpoint_picker;
 #[cfg(test)]
 mod endpoint_tests;
 mod launch_profiles;
+mod restore;
+#[cfg(test)]
+mod restore_tests;
 mod solution_view;
 mod test_lens;
 mod test_panel;
@@ -19,6 +25,7 @@ pub fn init(cx: &mut App) {
     )));
     test_panel::init(cx);
     endpoint_picker::init(cx);
+    build_problems::init(cx);
 }
 
 pub use dotnet::{LaunchSelection, ProjectFilesMode, RowState};
