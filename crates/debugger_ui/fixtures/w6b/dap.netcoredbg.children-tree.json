@@ -1,0 +1,573 @@
+{
+ "order": [
+  {
+   "evaluateName": "order.Id",
+   "name": "Id",
+   "type": "int",
+   "value": "9",
+   "variablesReference": 0
+  },
+  {
+   "evaluateName": "order.Buyer",
+   "name": "Buyer",
+   "namedVariables": 5,
+   "type": "DebugVarsApp.Person",
+   "value": "{DebugVarsApp.Person}",
+   "variablesReference": 5
+  },
+  {
+   "evaluateName": "order.Tag",
+   "name": "Tag",
+   "namedVariables": 2,
+   "type": "DebugVarsApp.Label",
+   "value": "{DebugVarsApp.Label}",
+   "variablesReference": 6
+  },
+  {
+   "evaluateName": "order.Total",
+   "name": "Total",
+   "namedVariables": 2,
+   "type": "DebugVarsApp.Money",
+   "value": "{DebugVarsApp.Money}",
+   "variablesReference": 7
+  },
+  {
+   "evaluateName": "order.People",
+   "name": "People",
+   "namedVariables": 13,
+   "type": "System.Collections.Generic.List<DebugVarsApp.Person>",
+   "value": "{System.Collections.Generic.List<DebugVarsApp.Person>}",
+   "variablesReference": 8
+  },
+  {
+   "evaluateName": "order.Quantities",
+   "name": "Quantities",
+   "namedVariables": 28,
+   "type": "System.Collections.Generic.Dictionary<string, int>",
+   "value": "{System.Collections.Generic.Dictionary<string, int>}",
+   "variablesReference": 9
+  }
+ ],
+ "order/Buyer": [
+  {
+   "evaluateName": "order.Buyer.Id",
+   "name": "Id",
+   "type": "int",
+   "value": "42",
+   "variablesReference": 0
+  },
+  {
+   "evaluateName": "order.Buyer.Name",
+   "name": "Name",
+   "type": "string",
+   "value": "\"Ada\"",
+   "variablesReference": 0
+  },
+  {
+   "evaluateName": "order.Buyer.Age",
+   "name": "Age",
+   "type": "int",
+   "value": "36",
+   "variablesReference": 0
+  },
+  {
+   "evaluateName": "order.Buyer.Home",
+   "name": "Home",
+   "namedVariables": 2,
+   "type": "DebugVarsApp.Address",
+   "value": "{DebugVarsApp.Address}",
+   "variablesReference": 10
+  },
+  {
+   "evaluateName": "order.Buyer.Manager",
+   "name": "Manager",
+   "namedVariables": 5,
+   "type": "DebugVarsApp.Person",
+   "value": "{DebugVarsApp.Person}",
+   "variablesReference": 11
+  }
+ ],
+ "order/Buyer/Home": [
+  {
+   "evaluateName": "order.Buyer.Home.Street",
+   "name": "Street",
+   "type": "string",
+   "value": "\"1 Main St\"",
+   "variablesReference": 0
+  },
+  {
+   "evaluateName": "order.Buyer.Home.City",
+   "name": "City",
+   "type": "string",
+   "value": "\"Lisbon\"",
+   "variablesReference": 0
+  }
+ ],
+ "order/Buyer/Manager": [
+  {
+   "evaluateName": "order.Buyer.Manager.Id",
+   "name": "Id",
+   "type": "int",
+   "value": "1",
+   "variablesReference": 0
+  },
+  {
+   "evaluateName": "order.Buyer.Manager.Name",
+   "name": "Name",
+   "type": "string",
+   "value": "\"Grace\"",
+   "variablesReference": 0
+  },
+  {
+   "evaluateName": "order.Buyer.Manager.Age",
+   "name": "Age",
+   "type": "int",
+   "value": "50",
+   "variablesReference": 0
+  },
+  {
+   "evaluateName": "order.Buyer.Manager.Home",
+   "name": "Home",
+   "namedVariables": 2,
+   "type": "DebugVarsApp.Address",
+   "value": "{DebugVarsApp.Address}",
+   "variablesReference": 12
+  },
+  {
+   "evaluateName": "order.Buyer.Manager.Manager",
+   "name": "Manager",
+   "type": "DebugVarsApp.Person",
+   "value": "null",
+   "variablesReference": 0
+  }
+ ],
+ "order/Buyer/Manager/Home": [
+  {
+   "evaluateName": "order.Buyer.Manager.Home.Street",
+   "name": "Street",
+   "type": "string",
+   "value": "\"1 Main St\"",
+   "variablesReference": 0
+  },
+  {
+   "evaluateName": "order.Buyer.Manager.Home.City",
+   "name": "City",
+   "type": "string",
+   "value": "\"Lisbon\"",
+   "variablesReference": 0
+  }
+ ],
+ "order/Tag": [
+  {
+   "evaluateName": "order.Tag.Code",
+   "name": "Code",
+   "type": "string",
+   "value": "\"LBL-7\"",
+   "variablesReference": 0
+  },
+  {
+   "evaluateName": "order.Tag.Count",
+   "name": "Count",
+   "type": "int",
+   "value": "3",
+   "variablesReference": 0
+  }
+ ],
+ "order/Total": [
+  {
+   "evaluateName": "order.Total.Amount",
+   "name": "Amount",
+   "type": "decimal",
+   "value": "12.5",
+   "variablesReference": 0
+  },
+  {
+   "evaluateName": "order.Total.Currency",
+   "name": "Currency",
+   "type": "string",
+   "value": "\"EUR\"",
+   "variablesReference": 0
+  }
+ ],
+ "order/People": [
+  {
+   "evaluateName": "order.People._items",
+   "name": "_items",
+   "namedVariables": 4,
+   "type": "DebugVarsApp.Person[]",
+   "value": "{DebugVarsApp.Person[4]}",
+   "variablesReference": 13
+  },
+  {
+   "evaluateName": "order.People._size",
+   "name": "_size",
+   "type": "int",
+   "value": "2",
+   "variablesReference": 0
+  },
+  {
+   "evaluateName": "order.People._version",
+   "name": "_version",
+   "type": "int",
+   "value": "2",
+   "variablesReference": 0
+  },
+  {
+   "evaluateName": "order.People.Capacity",
+   "name": "Capacity",
+   "type": "int",
+   "value": "4",
+   "variablesReference": 0
+  },
+  {
+   "evaluateName": "order.People.Count",
+   "name": "Count",
+   "type": "int",
+   "value": "2",
+   "variablesReference": 0
+  },
+  {
+   "evaluateName": "order.People.System.Collections.IList.IsFixedSize",
+   "name": "System.Collections.IList.IsFixedSize",
+   "type": "bool",
+   "value": "false",
+   "variablesReference": 0
+  },
+  {
+   "evaluateName": "order.People.System.Collections.Generic.ICollection<T>.IsReadOnly",
+   "name": "System.Collections.Generic.ICollection<T>.IsReadOnly",
+   "type": "bool",
+   "value": "false",
+   "variablesReference": 0
+  },
+  {
+   "evaluateName": "order.People.System.Collections.IList.IsReadOnly",
+   "name": "System.Collections.IList.IsReadOnly",
+   "type": "bool",
+   "value": "false",
+   "variablesReference": 0
+  },
+  {
+   "evaluateName": "order.People.System.Collections.ICollection.IsSynchronized",
+   "name": "System.Collections.ICollection.IsSynchronized",
+   "type": "bool",
+   "value": "false",
+   "variablesReference": 0
+  },
+  {
+   "evaluateName": "order.People.System.Collections.ICollection.SyncRoot",
+   "name": "System.Collections.ICollection.SyncRoot",
+   "namedVariables": 13,
+   "type": "System.Collections.Generic.List<DebugVarsApp.Person>",
+   "value": "{System.Collections.Generic.List<DebugVarsApp.Person>}",
+   "variablesReference": 14
+  },
+  {
+   "evaluateName": "order.People.Item",
+   "name": "Item",
+   "namedVariables": 26,
+   "type": "System.Reflection.TargetParameterCountException",
+   "value": "{System.Reflection.TargetParameterCountException}",
+   "variablesReference": 15
+  },
+  {
+   "evaluateName": "order.People.System.Collections.IList.Item",
+   "name": "System.Collections.IList.Item",
+   "namedVariables": 26,
+   "type": "System.Reflection.TargetParameterCountException",
+   "value": "{System.Reflection.TargetParameterCountException}",
+   "variablesReference": 16
+  },
+  {
+   "evaluateName": "System.Collections.Generic.List<DebugVarsApp.Person>",
+   "name": "Static members",
+   "namedVariables": 1,
+   "type": "",
+   "value": "",
+   "variablesReference": 17
+  }
+ ],
+ "order/Quantities": [
+  {
+   "evaluateName": "order.Quantities._buckets",
+   "name": "_buckets",
+   "namedVariables": 3,
+   "type": "int[]",
+   "value": "{int[3]}",
+   "variablesReference": 18
+  },
+  {
+   "evaluateName": "order.Quantities._entries",
+   "name": "_entries",
+   "namedVariables": 3,
+   "type": "System.Collections.Generic.Dictionary<string, int>.Entry[]",
+   "value": "{System.Collections.Generic.Dictionary<string, int>.Entry[3]}",
+   "variablesReference": 19
+  },
+  {
+   "evaluateName": "order.Quantities._fastModMultiplier",
+   "name": "_fastModMultiplier",
+   "type": "ulong",
+   "value": "6148914691236517206",
+   "variablesReference": 0
+  },
+  {
+   "evaluateName": "order.Quantities._count",
+   "name": "_count",
+   "type": "int",
+   "value": "2",
+   "variablesReference": 0
+  },
+  {
+   "evaluateName": "order.Quantities._freeList",
+   "name": "_freeList",
+   "type": "int",
+   "value": "-1",
+   "variablesReference": 0
+  },
+  {
+   "evaluateName": "order.Quantities._freeCount",
+   "name": "_freeCount",
+   "type": "int",
+   "value": "0",
+   "variablesReference": 0
+  },
+  {
+   "evaluateName": "order.Quantities._version",
+   "name": "_version",
+   "type": "int",
+   "value": "2",
+   "variablesReference": 0
+  },
+  {
+   "evaluateName": "order.Quantities._comparer",
+   "name": "_comparer",
+   "namedVariables": 2,
+   "type": "System.Collections.Generic.NonRandomizedStringEqualityComparer.OrdinalComparer",
+   "value": "{System.Collections.Generic.NonRandomizedStringEqualityComparer.OrdinalComparer}",
+   "variablesReference": 20
+  },
+  {
+   "evaluateName": "order.Quantities._keys",
+   "name": "_keys",
+   "type": "System.Collections.Generic.Dictionary<string, int>.KeyCollection",
+   "value": "null",
+   "variablesReference": 0
+  },
+  {
+   "evaluateName": "order.Quantities._values",
+   "name": "_values",
+   "type": "System.Collections.Generic.Dictionary<string, int>.ValueCollection",
+   "value": "null",
+   "variablesReference": 0
+  },
+  {
+   "evaluateName": "order.Quantities.Comparer",
+   "name": "Comparer",
+   "namedVariables": 1,
+   "type": "System.Collections.Generic.StringEqualityComparer",
+   "value": "{System.Collections.Generic.StringEqualityComparer}",
+   "variablesReference": 21
+  },
+  {
+   "evaluateName": "order.Quantities.Count",
+   "name": "Count",
+   "type": "int",
+   "value": "2",
+   "variablesReference": 0
+  },
+  {
+   "evaluateName": "order.Quantities.Capacity",
+   "name": "Capacity",
+   "type": "int",
+   "value": "3",
+   "variablesReference": 0
+  },
+  {
+   "evaluateName": "order.Quantities.Keys",
+   "name": "Keys",
+   "namedVariables": 5,
+   "type": "System.Collections.Generic.Dictionary<string, int>.KeyCollection",
+   "value": "{System.Collections.Generic.Dictionary<string, int>.KeyCollection}",
+   "variablesReference": 22
+  },
+  {
+   "evaluateName": "order.Quantities.System.Collections.Generic.IDictionary<TKey,TValue>.Keys",
+   "name": "System.Collections.Generic.IDictionary<TKey,TValue>.Keys",
+   "namedVariables": 5,
+   "type": "System.Collections.Generic.Dictionary<string, int>.KeyCollection",
+   "value": "{System.Collections.Generic.Dictionary<string, int>.KeyCollection}",
+   "variablesReference": 23
+  },
+  {
+   "evaluateName": "order.Quantities.System.Collections.Generic.IReadOnlyDictionary<TKey,TValue>.Keys",
+   "name": "System.Collections.Generic.IReadOnlyDictionary<TKey,TValue>.Keys",
+   "namedVariables": 5,
+   "type": "System.Collections.Generic.Dictionary<string, int>.KeyCollection",
+   "value": "{System.Collections.Generic.Dictionary<string, int>.KeyCollection}",
+   "variablesReference": 24
+  },
+  {
+   "evaluateName": "order.Quantities.Values",
+   "name": "Values",
+   "namedVariables": 5,
+   "type": "System.Collections.Generic.Dictionary<string, int>.ValueCollection",
+   "value": "{System.Collections.Generic.Dictionary<string, int>.ValueCollection}",
+   "variablesReference": 25
+  },
+  {
+   "evaluateName": "order.Quantities.System.Collections.Generic.IDictionary<TKey,TValue>.Values",
+   "name": "System.Collections.Generic.IDictionary<TKey,TValue>.Values",
+   "namedVariables": 5,
+   "type": "System.Collections.Generic.Dictionary<string, int>.ValueCollection",
+   "value": "{System.Collections.Generic.Dictionary<string, int>.ValueCollection}",
+   "variablesReference": 26
+  },
+  {
+   "evaluateName": "order.Quantities.System.Collections.Generic.IReadOnlyDictionary<TKey,TValue>.Values",
+   "name": "System.Collections.Generic.IReadOnlyDictionary<TKey,TValue>.Values",
+   "namedVariables": 5,
+   "type": "System.Collections.Generic.Dictionary<string, int>.ValueCollection",
+   "value": "{System.Collections.Generic.Dictionary<string, int>.ValueCollection}",
+   "variablesReference": 27
+  },
+  {
+   "evaluateName": "order.Quantities.Item",
+   "name": "Item",
+   "namedVariables": 26,
+   "type": "System.Reflection.TargetParameterCountException",
+   "value": "{System.Reflection.TargetParameterCountException}",
+   "variablesReference": 28
+  },
+  {
+   "evaluateName": "order.Quantities.System.Collections.Generic.ICollection<System.Collections.Generic.KeyValuePair<TKey,TValue>>.IsReadOnly",
+   "name": "System.Collections.Generic.ICollection<System.Collections.Generic.KeyValuePair<TKey,TValue>>.IsReadOnly",
+   "type": "bool",
+   "value": "false",
+   "variablesReference": 0
+  },
+  {
+   "evaluateName": "order.Quantities.System.Collections.ICollection.IsSynchronized",
+   "name": "System.Collections.ICollection.IsSynchronized",
+   "type": "bool",
+   "value": "false",
+   "variablesReference": 0
+  },
+  {
+   "evaluateName": "order.Quantities.System.Collections.ICollection.SyncRoot",
+   "name": "System.Collections.ICollection.SyncRoot",
+   "namedVariables": 28,
+   "type": "System.Collections.Generic.Dictionary<string, int>",
+   "value": "{System.Collections.Generic.Dictionary<string, int>}",
+   "variablesReference": 29
+  },
+  {
+   "evaluateName": "order.Quantities.System.Collections.IDictionary.IsFixedSize",
+   "name": "System.Collections.IDictionary.IsFixedSize",
+   "type": "bool",
+   "value": "false",
+   "variablesReference": 0
+  },
+  {
+   "evaluateName": "order.Quantities.System.Collections.IDictionary.IsReadOnly",
+   "name": "System.Collections.IDictionary.IsReadOnly",
+   "type": "bool",
+   "value": "false",
+   "variablesReference": 0
+  },
+  {
+   "evaluateName": "order.Quantities.System.Collections.IDictionary.Keys",
+   "name": "System.Collections.IDictionary.Keys",
+   "namedVariables": 5,
+   "type": "System.Collections.Generic.Dictionary<string, int>.KeyCollection",
+   "value": "{System.Collections.Generic.Dictionary<string, int>.KeyCollection}",
+   "variablesReference": 30
+  },
+  {
+   "evaluateName": "order.Quantities.System.Collections.IDictionary.Values",
+   "name": "System.Collections.IDictionary.Values",
+   "namedVariables": 5,
+   "type": "System.Collections.Generic.Dictionary<string, int>.ValueCollection",
+   "value": "{System.Collections.Generic.Dictionary<string, int>.ValueCollection}",
+   "variablesReference": 31
+  },
+  {
+   "evaluateName": "order.Quantities.System.Collections.IDictionary.Item",
+   "name": "System.Collections.IDictionary.Item",
+   "namedVariables": 26,
+   "type": "System.Reflection.TargetParameterCountException",
+   "value": "{System.Reflection.TargetParameterCountException}",
+   "variablesReference": 32
+  }
+ ],
+ "manager": [
+  {
+   "evaluateName": "manager.Id",
+   "name": "Id",
+   "type": "int",
+   "value": "1",
+   "variablesReference": 0
+  },
+  {
+   "evaluateName": "manager.Name",
+   "name": "Name",
+   "type": "string",
+   "value": "\"Grace\"",
+   "variablesReference": 0
+  },
+  {
+   "evaluateName": "manager.Age",
+   "name": "Age",
+   "type": "int",
+   "value": "50",
+   "variablesReference": 0
+  },
+  {
+   "evaluateName": "manager.Home",
+   "name": "Home",
+   "namedVariables": 2,
+   "type": "DebugVarsApp.Address",
+   "value": "{DebugVarsApp.Address}",
+   "variablesReference": 33
+  },
+  {
+   "evaluateName": "manager.Manager",
+   "name": "Manager",
+   "type": "DebugVarsApp.Person",
+   "value": "null",
+   "variablesReference": 0
+  }
+ ],
+ "manager/Home": [
+  {
+   "evaluateName": "manager.Home.Street",
+   "name": "Street",
+   "type": "string",
+   "value": "\"1 Main St\"",
+   "variablesReference": 0
+  },
+  {
+   "evaluateName": "manager.Home.City",
+   "name": "City",
+   "type": "string",
+   "value": "\"Lisbon\"",
+   "variablesReference": 0
+  }
+ ],
+ "price": [
+  {
+   "evaluateName": "price.Amount",
+   "name": "Amount",
+   "type": "decimal",
+   "value": "3.25",
+   "variablesReference": 0
+  },
+  {
+   "evaluateName": "price.Currency",
+   "name": "Currency",
+   "type": "string",
+   "value": "\"USD\"",
+   "variablesReference": 0
+  }
+ ]
+}

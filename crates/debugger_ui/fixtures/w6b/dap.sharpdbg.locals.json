@@ -1,0 +1,30 @@
+[
+ {
+  "name": "manager",
+  "value": "{DebugVarsApp.Person}",
+  "type": "DebugVarsApp.Person",
+  "evaluateName": "manager",
+  "variablesReference": 2
+ },
+ {
+  "name": "order",
+  "value": "{DebugVarsApp.Order}",
+  "type": "DebugVarsApp.Order",
+  "evaluateName": "order",
+  "variablesReference": 3
+ },
+ {
+  "name": "count",
+  "value": "2",
+  "type": "int",
+  "evaluateName": "count",
+  "variablesReference": 0
+ },
+ {
+  "name": "price",
+  "value": "{DebugVarsApp.Money}",
+  "type": "DebugVarsApp.Money",
+  "evaluateName": "price",
+  "variablesReference": 4
+ }
+]

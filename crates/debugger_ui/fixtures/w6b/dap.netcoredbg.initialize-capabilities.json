@@ -1,0 +1,23 @@
+{
+ "exceptionBreakpointFilters": [
+  {
+   "filter": "user-unhandled",
+   "label": "user-unhandled"
+  },
+  {
+   "filter": "all",
+   "label": "all"
+  }
+ ],
+ "supportTerminateDebuggee": true,
+ "supportsCancelRequest": true,
+ "supportsConditionalBreakpoints": true,
+ "supportsConfigurationDoneRequest": true,
+ "supportsExceptionFilterOptions": true,
+ "supportsExceptionInfoRequest": true,
+ "supportsExceptionOptions": false,
+ "supportsFunctionBreakpoints": true,
+ "supportsSetExpression": true,
+ "supportsSetVariable": true,
+ "supportsTerminateRequest": true
+}

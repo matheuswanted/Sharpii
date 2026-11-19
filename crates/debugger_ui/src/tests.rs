@@ -37,6 +37,15 @@ mod set_next_statement;
 mod stack_frame_list;
 #[cfg(test)]
 mod variable_list;
+// dotnet-fork:
+#[cfg(test)]
+mod exception_banner;
+// dotnet-fork:
+#[cfg(test)]
+mod variable_pins;
+// dotnet-fork:
+#[cfg(test)]
+mod watches;
 
 pub fn init_test(cx: &mut gpui::TestAppContext) {
     #[cfg(test)]

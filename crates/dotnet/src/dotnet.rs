@@ -1,3 +1,5 @@
+// dotnet-fork:
+mod debug_variables;
 mod endpoint_search;
 mod endpoints;
 mod launch;
@@ -18,6 +20,8 @@ mod test_tree;
 mod trx;
 mod xml;
 
+// dotnet-fork:
+pub use debug_variables::{Pins, is_bare_type_name, is_pinnable_member, type_suffix};
 pub use endpoint_search::{
     Alignment, EndpointQuery, IndexedEndpoint, MAX_SOURCE_BYTES, MatchRank, UrlMatch, browse,
     is_dotnet_directory, is_endpoint_source, is_project_file, match_urls, scan_source,

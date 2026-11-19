@@ -1,0 +1,29 @@
+{
+ "success": true,
+ "message": null,
+ "body": {
+  "breakMode": "always",
+  "description": "Exception thrown: 'System.InvalidOperationException' in DebugVarsApp.dll: 'outer problem'\n Inner exceptions found, see $exception in variables window for more details.\n Innermost exception: System.ArgumentException",
+  "details": {
+   "evaluateName": "$exception",
+   "formattedDescription": "**System.InvalidOperationException** 'outer problem'",
+   "fullTypeName": "System.InvalidOperationException",
+   "innerException": [
+    {
+     "evaluateName": "$exception",
+     "formattedDescription": "**System.ArgumentException** 'inner problem'",
+     "fullTypeName": "System.ArgumentException",
+     "message": "inner problem",
+     "source": "DebugVarsApp",
+     "stackTrace": "   at DebugVarsApp.Program.ThrowCaught() in /Users/matheussantos/Projects/zed-dotnet-plan/fixtures/DebugVarsApp/Program.cs:line 65",
+     "typeName": "ArgumentException"
+    }
+   ],
+   "message": "outer problem",
+   "source": "DebugVarsApp",
+   "stackTrace": "   at DebugVarsApp.Program.ThrowCaught() in /Users/matheussantos/Projects/zed-dotnet-plan/fixtures/DebugVarsApp/Program.cs:line 69",
+   "typeName": "InvalidOperationException"
+  },
+  "exceptionId": "CLR/System.InvalidOperationException"
+ }
+}

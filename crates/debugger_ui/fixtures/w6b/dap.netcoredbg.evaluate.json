@@ -1,0 +1,75 @@
+{
+ "good-watch": {
+  "expression": "order.Id",
+  "context": "watch",
+  "success": true,
+  "message": null,
+  "body": {
+   "result": "9",
+   "type": "int",
+   "variablesReference": 0
+  }
+ },
+ "object-watch": {
+  "expression": "order.Buyer",
+  "context": "watch",
+  "success": true,
+  "message": null,
+  "body": {
+   "namedVariables": 5,
+   "result": "{DebugVarsApp.Person}",
+   "type": "DebugVarsApp.Person",
+   "variablesReference": 56
+  }
+ },
+ "expr-watch": {
+  "expression": "count + 1",
+  "context": "watch",
+  "success": true,
+  "message": null,
+  "body": {
+   "result": "3",
+   "type": "int",
+   "variablesReference": 0
+  }
+ },
+ "bad-member-watch": {
+  "expression": "order.Nope",
+  "context": "watch",
+  "success": false,
+  "message": "error: The name 'order.Nope' does not exist in the current context",
+  "body": null
+ },
+ "bad-name-watch": {
+  "expression": "nothere",
+  "context": "watch",
+  "success": false,
+  "message": "error: The name 'nothere' does not exist in the current context",
+  "body": null
+ },
+ "syntax-watch": {
+  "expression": "order.",
+  "context": "watch",
+  "success": false,
+  "message": "error CS1001: Identifier expected\n",
+  "body": null
+ },
+ "hover": {
+  "expression": "order.Buyer.Name",
+  "context": "hover",
+  "success": true,
+  "message": null,
+  "body": {
+   "result": "\"Ada\"",
+   "type": "string",
+   "variablesReference": 0
+  }
+ },
+ "repl-bad": {
+  "expression": "nothere",
+  "context": "repl",
+  "success": false,
+  "message": "error: The name 'nothere' does not exist in the current context",
+  "body": null
+ }
+}

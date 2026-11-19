@@ -1,0 +1,311 @@
+{
+ "order": [
+  {
+   "name": "Id",
+   "value": "9",
+   "type": "int",
+   "evaluateName": "order.Id",
+   "variablesReference": 0
+  },
+  {
+   "name": "Buyer",
+   "value": "{DebugVarsApp.Person}",
+   "type": "DebugVarsApp.Person",
+   "evaluateName": "order.Buyer",
+   "variablesReference": 5
+  },
+  {
+   "name": "Tag",
+   "value": "\"LBL-7\" x3",
+   "type": "DebugVarsApp.Label",
+   "evaluateName": "order.Tag",
+   "variablesReference": 6
+  },
+  {
+   "name": "Total",
+   "value": "{DebugVarsApp.Money}",
+   "type": "DebugVarsApp.Money",
+   "evaluateName": "order.Total",
+   "variablesReference": 7
+  },
+  {
+   "name": "People",
+   "value": "Count = 2",
+   "type": "System.Collections.Generic.List<DebugVarsApp.Person>",
+   "evaluateName": "order.People",
+   "variablesReference": 8
+  },
+  {
+   "name": "Quantities",
+   "value": "Count = 2",
+   "type": "System.Collections.Generic.Dictionary<string, int>",
+   "evaluateName": "order.Quantities",
+   "variablesReference": 9
+  }
+ ],
+ "order/Buyer": [
+  {
+   "name": "Id",
+   "value": "42",
+   "type": "int",
+   "evaluateName": "order.Buyer.Id",
+   "variablesReference": 0
+  },
+  {
+   "name": "Name",
+   "value": "\"Ada\"",
+   "type": "string",
+   "evaluateName": "order.Buyer.Name",
+   "variablesReference": 0
+  },
+  {
+   "name": "Age",
+   "value": "36",
+   "type": "int",
+   "evaluateName": "order.Buyer.Age",
+   "variablesReference": 0
+  },
+  {
+   "name": "Home",
+   "value": "{DebugVarsApp.Address}",
+   "type": "DebugVarsApp.Address",
+   "evaluateName": "order.Buyer.Home",
+   "variablesReference": 10
+  },
+  {
+   "name": "Manager",
+   "value": "{DebugVarsApp.Person}",
+   "type": "DebugVarsApp.Person",
+   "evaluateName": "order.Buyer.Manager",
+   "variablesReference": 11
+  }
+ ],
+ "order/Buyer/Home": [
+  {
+   "name": "Street",
+   "value": "\"1 Main St\"",
+   "type": "string",
+   "evaluateName": "order.Buyer.Home.Street",
+   "variablesReference": 0
+  },
+  {
+   "name": "City",
+   "value": "\"Lisbon\"",
+   "type": "string",
+   "evaluateName": "order.Buyer.Home.City",
+   "variablesReference": 0
+  }
+ ],
+ "order/Buyer/Manager": [
+  {
+   "name": "Id",
+   "value": "1",
+   "type": "int",
+   "evaluateName": "order.Buyer.Manager.Id",
+   "variablesReference": 0
+  },
+  {
+   "name": "Name",
+   "value": "\"Grace\"",
+   "type": "string",
+   "evaluateName": "order.Buyer.Manager.Name",
+   "variablesReference": 0
+  },
+  {
+   "name": "Age",
+   "value": "50",
+   "type": "int",
+   "evaluateName": "order.Buyer.Manager.Age",
+   "variablesReference": 0
+  },
+  {
+   "name": "Home",
+   "value": "{DebugVarsApp.Address}",
+   "type": "DebugVarsApp.Address",
+   "evaluateName": "order.Buyer.Manager.Home",
+   "variablesReference": 12
+  },
+  {
+   "name": "Manager",
+   "value": "null",
+   "type": "DebugVarsApp.Person",
+   "evaluateName": "order.Buyer.Manager.Manager",
+   "variablesReference": 0
+  }
+ ],
+ "order/Buyer/Manager/Home": [
+  {
+   "name": "Street",
+   "value": "\"1 Main St\"",
+   "type": "string",
+   "evaluateName": "order.Buyer.Manager.Home.Street",
+   "variablesReference": 0
+  },
+  {
+   "name": "City",
+   "value": "\"Lisbon\"",
+   "type": "string",
+   "evaluateName": "order.Buyer.Manager.Home.City",
+   "variablesReference": 0
+  }
+ ],
+ "order/Tag": [
+  {
+   "name": "Code",
+   "value": "\"LBL-7\"",
+   "type": "string",
+   "evaluateName": "order.Tag.Code",
+   "variablesReference": 0
+  },
+  {
+   "name": "Count",
+   "value": "3",
+   "type": "int",
+   "evaluateName": "order.Tag.Count",
+   "variablesReference": 0
+  }
+ ],
+ "order/Total": [
+  {
+   "name": "Amount",
+   "value": "12.5",
+   "type": "decimal",
+   "evaluateName": "order.Total.Amount",
+   "variablesReference": 0
+  },
+  {
+   "name": "Currency",
+   "value": "\"EUR\"",
+   "type": "string",
+   "evaluateName": "order.Total.Currency",
+   "variablesReference": 0
+  }
+ ],
+ "order/People": [
+  {
+   "name": "[0]",
+   "value": "{DebugVarsApp.Person}",
+   "type": "DebugVarsApp.Person",
+   "presentationHint": {
+    "kind": "data"
+   },
+   "variablesReference": 13
+  },
+  {
+   "name": "[1]",
+   "value": "{DebugVarsApp.Person}",
+   "type": "DebugVarsApp.Person",
+   "presentationHint": {
+    "kind": "data"
+   },
+   "variablesReference": 14
+  },
+  {
+   "name": "Raw View",
+   "value": "",
+   "type": "",
+   "presentationHint": {
+    "kind": "class"
+   },
+   "variablesReference": 15
+  }
+ ],
+ "order/Quantities": [
+  {
+   "name": "[0]",
+   "value": "[\"apple\"] = 2",
+   "type": "System.Collections.Generic.DebugViewDictionaryItem<string, int>",
+   "presentationHint": {
+    "kind": "data"
+   },
+   "variablesReference": 16
+  },
+  {
+   "name": "[1]",
+   "value": "[\"pear\"] = 5",
+   "type": "System.Collections.Generic.DebugViewDictionaryItem<string, int>",
+   "presentationHint": {
+    "kind": "data"
+   },
+   "variablesReference": 17
+  },
+  {
+   "name": "Raw View",
+   "value": "",
+   "type": "",
+   "presentationHint": {
+    "kind": "class"
+   },
+   "variablesReference": 18
+  }
+ ],
+ "manager": [
+  {
+   "name": "Id",
+   "value": "1",
+   "type": "int",
+   "evaluateName": "manager.Id",
+   "variablesReference": 0
+  },
+  {
+   "name": "Name",
+   "value": "\"Grace\"",
+   "type": "string",
+   "evaluateName": "manager.Name",
+   "variablesReference": 0
+  },
+  {
+   "name": "Age",
+   "value": "50",
+   "type": "int",
+   "evaluateName": "manager.Age",
+   "variablesReference": 0
+  },
+  {
+   "name": "Home",
+   "value": "{DebugVarsApp.Address}",
+   "type": "DebugVarsApp.Address",
+   "evaluateName": "manager.Home",
+   "variablesReference": 19
+  },
+  {
+   "name": "Manager",
+   "value": "null",
+   "type": "DebugVarsApp.Person",
+   "evaluateName": "manager.Manager",
+   "variablesReference": 0
+  }
+ ],
+ "manager/Home": [
+  {
+   "name": "Street",
+   "value": "\"1 Main St\"",
+   "type": "string",
+   "evaluateName": "manager.Home.Street",
+   "variablesReference": 0
+  },
+  {
+   "name": "City",
+   "value": "\"Lisbon\"",
+   "type": "string",
+   "evaluateName": "manager.Home.City",
+   "variablesReference": 0
+  }
+ ],
+ "price": [
+  {
+   "name": "Amount",
+   "value": "3.25",
+   "type": "decimal",
+   "evaluateName": "price.Amount",
+   "variablesReference": 0
+  },
+  {
+   "name": "Currency",
+   "value": "\"USD\"",
+   "type": "string",
+   "evaluateName": "price.Currency",
+   "variablesReference": 0
+  }
+ ]
+}

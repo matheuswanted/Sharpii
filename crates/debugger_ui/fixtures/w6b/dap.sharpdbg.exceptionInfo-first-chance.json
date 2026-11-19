@@ -1,0 +1,19 @@
+{
+ "success": true,
+ "message": null,
+ "body": {
+  "exceptionId": "CLR/System.ArgumentException",
+  "description": "Exception thrown: 'System.ArgumentException' in DebugVarsApp.dll: 'inner problem (Parameter 'quantity')'",
+  "breakMode": "always",
+  "details": {
+   "message": "inner problem (Parameter 'quantity')",
+   "typeName": "ArgumentException",
+   "fullTypeName": "System.ArgumentException",
+   "evaluateName": "$exception",
+   "stackTrace": "   at DebugVarsApp.Program.ThrowCaught() in /Users/matheussantos/Projects/zed-dotnet-plan/fixtures/DebugVarsApp/Program.cs:line 65",
+   "formattedDescription": "**System.ArgumentException:** 'inner problem (Parameter 'quantity')'",
+   "hresult": -2147024809,
+   "source": "DebugVarsApp"
+  }
+ }
+}

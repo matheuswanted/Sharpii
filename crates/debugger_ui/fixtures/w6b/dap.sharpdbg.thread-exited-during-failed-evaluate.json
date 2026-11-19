@@ -1,0 +1,4 @@
+{
+  "source": "Raw DAP traffic of Zed's dev build with sharpdbg (tee wrapper around SharpDbg.Cli) on fixtures/DebugVarsApp, stopped at line 54, after typing `order.Nope` in the watch input; captured 2026-11-19. This is the event as the adapter sent it, seq 23, between the answer to `variables` (seq 22) and the answer to `evaluate` (seq 25). No `thread started` for this id was ever sent.",
+  "event": {"seq":23,"type":"event","event":"thread","body":{"reason":"exited","threadId":61249990}}
+}

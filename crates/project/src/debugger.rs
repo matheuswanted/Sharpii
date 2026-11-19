@@ -15,6 +15,8 @@ pub mod breakpoint_store;
 pub mod dap_command;
 pub mod dap_store;
 // dotnet-fork:
+mod exception_info;
+// dotnet-fork:
 mod goto;
 pub mod locators;
 pub mod memory;

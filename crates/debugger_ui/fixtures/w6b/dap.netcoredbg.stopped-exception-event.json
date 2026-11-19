@@ -1,0 +1,11 @@
+{
+ "body": {
+  "allThreadsStopped": true,
+  "reason": "exception",
+  "text": "Exception thrown: 'System.ArgumentException' in DebugVarsApp.dll",
+  "threadId": 60843205
+ },
+ "event": "stopped",
+ "seq": 18,
+ "type": "event"
+}

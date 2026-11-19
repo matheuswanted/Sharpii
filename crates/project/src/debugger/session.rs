@@ -142,6 +142,63 @@ pub struct Watcher {
     pub value: SharedString,
     pub variables_reference: u64,
     pub presentation_hint: Option<VariablePresentationHint>,
+    // dotnet-fork:
+    pub type_: Option<SharedString>,
+    // dotnet-fork:
+    /// Why the expression could not be evaluated in the current frame. A failed watch has an empty `value`.
+    pub error: Option<SharedString>,
+}
+
+// dotnet-fork:
+impl Watcher {
+    /// The row of a watch whose first answer has not arrived: it keeps the watch in the order it was added.
+    fn pending(expression: SharedString) -> Self {
+        Self {
+            expression,
+            value: SharedString::default(),
+            variables_reference: 0,
+            presentation_hint: None,
+            type_: None,
+            error: None,
+        }
+    }
+
+    fn failed(expression: SharedString, error: impl Into<SharedString>) -> Self {
+        Self {
+            error: Some(error.into()),
+            ..Self::pending(expression)
+        }
+    }
+
+    fn from_response(expression: SharedString, response: dap::EvaluateResponse) -> Self {
+        if failed_evaluation(&response) {
+            return Self::failed(expression, response.result);
+        }
+        Self {
+            expression,
+            value: response.result.into(),
+            variables_reference: response.variables_reference,
+            presentation_hint: response.presentation_hint,
+            type_: response.type_.map(Into::into),
+            error: None,
+        }
+    }
+}
+
+// dotnet-fork:
+/// SharpDbg answers a failed expression as a success whose `result` is the error text, marked with the
+/// attribute `failedEvaluation`, which `dap-types` reads as `Unknown`. A result with a `type` or children is
+/// a value, whatever its attributes say.
+fn failed_evaluation(response: &dap::EvaluateResponse) -> bool {
+    response.type_.is_none()
+        && response.variables_reference == 0
+        && response
+            .presentation_hint
+            .as_ref()
+            .and_then(|hint| hint.attributes.as_ref())
+            .is_some_and(|attributes| {
+                attributes.contains(&dap::VariablePresentationHintAttributes::Unknown)
+            })
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -695,6 +752,11 @@ pub struct Session {
     selected_snapshot_index: Option<usize>,
     // dotnet-fork:
     last_stopped_thread: Option<ThreadId>,
+    // dotnet-fork:
+    last_stop_reason: Option<dap::StoppedEventReason>,
+    // dotnet-fork:
+    /// The thread of the latest `stopped` event, `None` when that event did not name one.
+    last_stop_thread: Option<ThreadId>,
     id: SessionId,
     label: Option<SharedString>,
     adapter: DebugAdapterName,
@@ -703,7 +765,8 @@ pub struct Session {
     parent_session: Option<Entity<Session>>,
     output_token: OutputToken,
     output: VecDeque<dap::OutputEvent>,
-    watchers: HashMap<SharedString, Watcher>,
+    // dotnet-fork:
+    watchers: IndexMap<SharedString, Watcher>,
     is_session_terminated: bool,
     requests: TypeIdHashMap<HashMap<RequestSlot, Shared<Task<Option<()>>>>>,
     pub(crate) breakpoint_store: Entity<BreakpointStore>,
@@ -871,12 +934,17 @@ impl Session {
                 selected_snapshot_index: None,
                 // dotnet-fork:
                 last_stopped_thread: None,
+                // dotnet-fork:
+                last_stop_reason: None,
+                // dotnet-fork:
+                last_stop_thread: None,
                 active_snapshot: Default::default(),
                 id: session_id,
                 child_session_ids: HashSet::default(),
                 parent_session,
                 capabilities: Capabilities::default(),
-                watchers: HashMap::default(),
+                // dotnet-fork:
+                watchers: IndexMap::default(),
                 output_token: OutputToken(0),
                 output: VecDeque::with_capacity(MAX_TRACKED_OUTPUT_EVENTS),
                 requests: Default::default(),
@@ -1399,6 +1467,50 @@ impl Session {
     }
 
     // dotnet-fork:
+    /// Why the latest `stopped` event stopped the program.
+    pub fn last_stop_reason(&self) -> Option<&dap::StoppedEventReason> {
+        self.last_stop_reason.as_ref()
+    }
+
+    // dotnet-fork:
+    /// Whether `thread_id` was announced by a `thread` event, listed by the adapter, or stopped.
+    fn is_known_thread(&self, thread_id: ThreadId) -> bool {
+        self.active_snapshot.threads.contains_key(&thread_id)
+            || self
+                .active_snapshot
+                .thread_states
+                .known_thread_states
+                .contains_key(&thread_id)
+    }
+
+    // dotnet-fork:
+    /// The thread named by the latest `stopped` event, unlike `last_stopped_thread`, which keeps the
+    /// thread of an earlier stop when the event names none.
+    pub fn last_stop_thread(&self) -> Option<ThreadId> {
+        self.last_stop_thread
+    }
+
+    // dotnet-fork:
+    /// What exception `thread_id` is stopped on. Only meaningful right after a `stopped` event with
+    /// reason `exception`: SharpDbg answers with the previous exception at any other stop.
+    pub fn exception_info(
+        &mut self,
+        thread_id: ThreadId,
+    ) -> Task<Result<dap::ExceptionInfoResponse>> {
+        if !self
+            .capabilities
+            .supports_exception_info_request
+            .unwrap_or_default()
+        {
+            return Task::ready(Err(anyhow!("the debug adapter cannot describe exceptions")));
+        }
+        self.state
+            .request_dap(super::exception_info::ExceptionInfoCommand {
+                thread_id: thread_id.0,
+            })
+    }
+
+    // dotnet-fork:
     /// Moves the next statement of a stopped thread to a target from `goto_targets`. The adapter
     /// answers first and then sends a `stopped` event with reason `goto`, which refreshes the views.
     pub fn goto(&mut self, thread_id: ThreadId, target_id: u64) -> Task<Result<()>> {
@@ -1520,6 +1632,10 @@ impl Session {
     fn handle_stopped_event(&mut self, event: StoppedEvent, cx: &mut Context<Self>) {
         self.push_to_history();
 
+        // dotnet-fork:
+        self.last_stop_reason = Some(event.reason.clone());
+        // dotnet-fork:
+        self.last_stop_thread = event.thread_id.map(ThreadId);
         self.state.stopped();
         // todo(debugger): Find a clean way to get around the clone
         let breakpoint_store = self.breakpoint_store.clone();
@@ -1607,6 +1723,16 @@ impl Session {
             }
             Events::Thread(event) => {
                 let thread_id = ThreadId(event.thread_id);
+
+                // dotnet-fork:
+                // SharpDbg reports the exit of a helper thread it never announced when it evaluates an
+                // expression that fails. Refreshing the thread list for it reloads the stack frame, which
+                // moves keyboard focus from the watch input to the code editor.
+                if matches!(event.reason, dap::ThreadEventReason::Exited)
+                    && !self.is_known_thread(thread_id)
+                {
+                    return;
+                }
 
                 match event.reason {
                     dap::ThreadEventReason::Started => {
@@ -2701,16 +2827,26 @@ impl Session {
             .collect()
     }
 
-    pub fn watchers(&self) -> &HashMap<SharedString, Watcher> {
+    // dotnet-fork:
+    pub fn watchers(&self) -> &IndexMap<SharedString, Watcher> {
         &self.watchers
     }
 
+    // dotnet-fork:
+    /// Watches `expression` in `frame_id`. The row exists at once (empty value) so watches keep the order
+    /// they were added in; the answer, or the error, replaces it. A watch removed meanwhile stays removed.
     pub fn add_watcher(
         &mut self,
         expression: SharedString,
         frame_id: u64,
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
+        if !self.watchers.contains_key(&expression) {
+            self.watchers
+                .insert(expression.clone(), Watcher::pending(expression.clone()));
+            cx.emit(SessionEvent::Watchers);
+        }
+
         let request = self.state.request_dap(EvaluateCommand {
             expression: expression.to_string(),
             context: Some(EvaluateArgumentsContext::Watch),
@@ -2719,21 +2855,51 @@ impl Session {
         });
 
         cx.spawn(async move |this, cx| {
-            let response = request.await?;
+            let outcome = request.await;
 
+            // The error is still returned to the caller (the hover popup shows it) next to the failed row.
             this.update(cx, |session, cx| {
-                session.watchers.insert(
-                    expression.clone(),
-                    Watcher {
-                        expression,
-                        value: response.result.into(),
-                        variables_reference: response.variables_reference,
-                        presentation_hint: response.presentation_hint,
-                    },
-                );
+                let (watcher, failure) = match outcome {
+                    Ok(response) => (Watcher::from_response(expression.clone(), response), None),
+                    Err(error) => (
+                        Watcher::failed(expression.clone(), format!("{error:#}")),
+                        Some(error),
+                    ),
+                };
+                if let Some(slot) = session.watchers.get_mut(&expression) {
+                    *slot = watcher;
+                }
                 cx.emit(SessionEvent::Watchers);
-            })
+                failure
+            })?
+            .map_or(Ok(()), Err)
         })
+    }
+
+    // dotnet-fork:
+    /// Replaces the expression `old` by `new` at the same position of the list and evaluates it.
+    /// When `new` is already watched, `old` is just removed.
+    pub fn replace_watcher(
+        &mut self,
+        old: &SharedString,
+        new: SharedString,
+        frame_id: u64,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        if *old == new {
+            return self.add_watcher(new, frame_id, cx);
+        }
+        if self.watchers.contains_key(&new) {
+            self.watchers.shift_remove(old);
+            cx.emit(SessionEvent::Watchers);
+            return Task::ready(Ok(()));
+        }
+        if let Some(index) = self.watchers.get_index_of(old) {
+            self.watchers.shift_remove_index(index);
+            self.watchers
+                .shift_insert(index, new.clone(), Watcher::pending(new.clone()));
+        }
+        self.add_watcher(new, frame_id, cx)
     }
 
     pub fn evaluate_hover_expression(
@@ -2855,7 +3021,8 @@ impl Session {
     }
 
     pub fn remove_watcher(&mut self, expression: SharedString) {
-        self.watchers.remove(&expression);
+        // dotnet-fork:
+        self.watchers.shift_remove(&expression);
     }
 
     pub fn variables(
@@ -2895,6 +3062,18 @@ impl Session {
             .get(&variables_reference)
             .cloned()
             .unwrap_or_default()
+    }
+
+    // dotnet-fork:
+    /// The children of `variables_reference` if they have been fetched, without asking the adapter.
+    pub fn cached_variables(
+        &self,
+        variables_reference: VariableReference,
+    ) -> Option<&[dap::Variable]> {
+        self.session_state()
+            .variables
+            .get(&variables_reference)
+            .map(Vec::as_slice)
     }
 
     pub fn data_breakpoint_info(
