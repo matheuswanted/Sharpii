@@ -276,6 +276,9 @@ pub struct SettingsContent {
 
     pub outline_panel: Option<OutlinePanelSettingsContent>,
 
+    // dotnet-fork:
+    pub test_explorer_panel: Option<TestExplorerPanelSettingsContent>,
+
     pub project_panel: Option<ProjectPanelSettingsContent>,
 
     /// Configuration for Node-related features
@@ -414,6 +417,8 @@ fallible_options::flattened_deserialize!(SettingsContent {
         node, proxy, reduce_motion, server_url, credentials_url, session, telemetry, terminal,
         title_bar, vim_mode, calls, which_key, vim, modeline_lines, feature_flags,
         instrumentation,
+        // dotnet-fork:
+        test_explorer_panel,
     },
     defaults: {},
 });
@@ -1225,6 +1230,20 @@ pub enum HourFormat {
     #[default]
     Hour12,
     Hour24,
+}
+
+// dotnet-fork:
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct TestExplorerPanelSettingsContent {
+    /// Where to dock the test explorer.
+    ///
+    /// Default: left
+    pub dock: Option<DockSide>,
+    /// Default width (in pixels) taken by the test explorer.
+    ///
+    /// Default: 320
+    pub default_width: Option<PixelSetting>,
 }
 
 #[with_fallible_options]
