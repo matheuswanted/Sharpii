@@ -1,6 +1,8 @@
 mod launch_profiles;
 mod solution_view;
 mod test_lens;
+mod test_panel;
+mod test_runner;
 #[cfg(test)]
 mod test_support;
 
@@ -8,6 +10,10 @@ use gpui::App;
 
 pub fn init(cx: &mut App) {
     editor::register_client_command_handler(test_lens::handle_client_command, cx);
+    cx.set_global(test_runner::TestLauncher(std::sync::Arc::new(
+        test_runner::SystemLauncher,
+    )));
+    test_panel::init(cx);
 }
 
 pub use dotnet::{LaunchSelection, ProjectFilesMode, RowState};
@@ -17,3 +23,4 @@ pub use solution_view::{
     SolutionView, extend_context_menu, open_project_file, project_icon, render_root_toggle,
     root_label, solution_icon,
 };
+pub use test_panel::TestPanel;
