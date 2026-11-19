@@ -1,0 +1,13 @@
+{
+ "params": {
+  "projectFilePaths": [
+   "/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/W7/restore-sample/App/App.csproj",
+   "/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/W7/restore-sample/Lib/Lib.csproj"
+  ]
+ },
+ "result": {
+  "success": true
+ },
+ "error": null,
+ "ms": 406
+}

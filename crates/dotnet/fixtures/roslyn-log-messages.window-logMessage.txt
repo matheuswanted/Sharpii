@@ -1,0 +1,8 @@
+[initialized] [LanguageServerProjectSystem] Project /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/W7/restore-sample/App/App.csproj has unresolved dependencies
+[initialized] [LanguageServerProjectSystem] Project /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/W7/restore-sample/Lib/Lib.csproj has unresolved dependencies
+[initialized] [LanguageServerProjectSystem] Restoring solution '/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/W7/restore-sample/R.slnx' instead of 2 individual project(s).
+[initialized] [LanguageServerProjectSystem] Restoring R.slnx: Running dotnet restore on /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/W7/restore-sample/R.slnx
+[initialized] [LanguageServerProjectSystem] Restoring R.slnx:   Determining projects to restore...
+[initialized] [LanguageServerProjectSystem] Restoring R.slnx:   Restored /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/W7/restore-sample/Lib/Lib.csproj (in 17 ms).
+[initialized] [LanguageServerProjectSystem] Restoring R.slnx:   Restored /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/W7/restore-sample/App/App.csproj (in 17 ms).
+[initialized] [LanguageServerProjectSystem] Restore complete

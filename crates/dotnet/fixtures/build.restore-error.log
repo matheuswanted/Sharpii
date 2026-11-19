@@ -1,0 +1,9 @@
+/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/W7/sample/Broken/Broken.csproj : error NU1101: Unable to find package No.Such.Package. No packages exist with this id in source(s): empty
+
+Build FAILED.
+
+/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/W7/sample/Broken/Broken.csproj : error NU1101: Unable to find package No.Such.Package. No packages exist with this id in source(s): empty
+    0 Warning(s)
+    1 Error(s)
+
+Time Elapsed 00:00:00.03
