@@ -1352,6 +1352,36 @@ mod tests {
     }
 
     #[test]
+    fn the_first_row_after_an_expanded_row_is_exactly_one_deeper_for_root_level_and_nested_projects()
+     {
+        let real = real_solution();
+        let project_files = real_project_files(&real);
+        let entries = target_entries();
+        for mode in [ProjectFilesMode::ProjectFiles, ProjectFilesMode::AllFiles] {
+            let rows = rows_with(&real, &project_files, &entries, mode, &everything);
+
+            let mut root_level_projects = 0;
+            let mut nested_projects = 0;
+            for pair in rows.windows(2) {
+                let (parent, next) = (&pair[0], &pair[1]);
+                if parent.expanded == Some(true) {
+                    assert_eq!(next.depth, parent.depth + 1, "{mode:?}: {:?}", parent.key);
+                } else {
+                    assert!(next.depth <= parent.depth, "{mode:?}: {:?}", parent.key);
+                }
+                if matches!(parent.key, RowKey::Project { .. }) && parent.expanded == Some(true) {
+                    if parent.depth == 1 {
+                        root_level_projects += 1;
+                    } else {
+                        nested_projects += 1;
+                    }
+                }
+            }
+            assert!(root_level_projects > 0 && nested_projects > 0, "{mode:?}");
+        }
+    }
+
+    #[test]
     fn rows_never_repeat_a_path_and_depth_steps_by_at_most_one() {
         let real = real_solution();
         let project_files = real_project_files(&real);
