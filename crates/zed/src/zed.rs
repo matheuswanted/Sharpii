@@ -6331,6 +6331,8 @@ mod tests {
                 "debugger",
                 "dev",
                 "diagnostics",
+                // dotnet-fork:
+                "dotnet",
                 "edit_prediction",
                 "editor",
                 "encoding_selector",
