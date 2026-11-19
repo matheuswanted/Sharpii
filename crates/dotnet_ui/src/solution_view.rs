@@ -221,6 +221,18 @@ impl SolutionView {
     }
 }
 
+/// The solution file the user chose in the project panel for this worktree, if any.
+pub(crate) fn stored_solution_file(worktree_abs_path: &Path, cx: &App) -> Option<String> {
+    KeyValueStore::global(cx)
+        .scoped(STORE_NAMESPACE)
+        .read(&store_key(worktree_abs_path))
+        .log_err()
+        .flatten()
+        .as_deref()
+        .and_then(parse_stored_choice)
+        .map(|choice| choice.solution_file)
+}
+
 fn store_key(worktree_abs_path: &Path) -> String {
     worktree_abs_path.to_string_lossy().into_owned()
 }

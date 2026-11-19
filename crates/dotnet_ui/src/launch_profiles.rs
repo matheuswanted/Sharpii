@@ -61,7 +61,7 @@ enum Loaded {
 }
 
 /// `(path, (mtime, size))` of one watched file; `None` when it has no worktree entry.
-type FileStamp = (String, Option<(MTime, u64)>);
+pub(crate) type FileStamp = (String, Option<(MTime, u64)>);
 
 impl WorktreeLaunch {
     fn new(
@@ -448,7 +448,7 @@ fn read_stored_selection(worktree_abs_path: &Path, cx: &App) -> Option<LaunchSel
         .and_then(parse_stored_selection)
 }
 
-fn fingerprint(snapshot: &Snapshot, watched: &[String]) -> Vec<FileStamp> {
+pub(crate) fn fingerprint(snapshot: &Snapshot, watched: &[String]) -> Vec<FileStamp> {
     watched
         .iter()
         .map(|path| {

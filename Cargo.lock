@@ -5118,6 +5118,7 @@ name = "dotnet_ui"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "collections",
  "dap",
  "db",
@@ -5131,9 +5132,11 @@ dependencies = [
  "log",
  "lsp",
  "menu",
+ "paths",
  "pretty_assertions",
  "project",
  "serde_json",
+ "settings",
  "task",
  "terminal",
  "terminal_view",

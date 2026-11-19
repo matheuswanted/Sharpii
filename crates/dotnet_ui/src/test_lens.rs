@@ -250,13 +250,7 @@ async fn attach_to_test_hosts(
                 continue;
             }
             attached.push(process_id);
-            let scenario = DebugScenario {
-                adapter: SharedString::new_static(DEBUG_ADAPTER),
-                label: format!("{label} (pid {process_id})").into(),
-                build: None,
-                config: serde_json::json!({ "request": "attach", "processId": process_id }),
-                tcp_connection: None,
-            };
+            let scenario = attach_scenario(label, process_id);
             let buffer = buffer.clone();
             workspace.update_in(cx, |workspace, window, cx| {
                 workspace.start_debug_session(
@@ -292,6 +286,17 @@ async fn attach_to_test_hosts(
         ));
     }
     Ok(())
+}
+
+/// Attaches `DEBUG_ADAPTER` to a running test host.
+pub(crate) fn attach_scenario(label: &str, process_id: u32) -> DebugScenario {
+    DebugScenario {
+        adapter: SharedString::new_static(DEBUG_ADAPTER),
+        label: format!("{label} (pid {process_id})").into(),
+        build: None,
+        config: serde_json::json!({ "request": "attach", "processId": process_id }),
+        tcp_connection: None,
+    }
 }
 
 fn task_is_running(terminal: &Terminal) -> bool {

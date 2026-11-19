@@ -21,11 +21,14 @@ dotnet.workspace = true
 editor.workspace = true
 file_icons.workspace = true
 fs.workspace = true
+futures.workspace = true
 gpui.workspace = true
 language.workspace = true
 log.workspace = true
+paths.workspace = true
 project.workspace = true
 serde_json.workspace = true
+settings.workspace = true
 task.workspace = true
 terminal.workspace = true
 terminal_view.workspace = true
@@ -36,10 +39,10 @@ workspace.workspace = true
 worktree.workspace = true
 
 [dev-dependencies]
+async-trait.workspace = true
 db = { workspace = true, features = ["test-support"] }
 editor = { workspace = true, features = ["test-support"] }
 fs = { workspace = true, features = ["test-support"] }
-futures.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 language = { workspace = true, features = ["test-support"] }
 lsp = { workspace = true, features = ["test-support"] }

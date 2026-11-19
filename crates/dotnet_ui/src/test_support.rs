@@ -85,6 +85,7 @@ pub(crate) fn argv_through_shell(task: &SpawnInTerminal, shell: &str) -> Vec<Str
 
 /// What `dotnet` receives when `shell` runs `command_line`, which starts with `dotnet`.
 #[cfg(unix)]
+#[allow(clippy::disallowed_methods)]
 pub(crate) fn argv_of_command_line(command_line: &str, shell: &str) -> Vec<String> {
     let print_arguments = command_line
         .strip_prefix("dotnet")
