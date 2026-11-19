@@ -9,17 +9,36 @@ use task::{DebugScenario, ZedDebugConfig};
 use crate::*;
 
 /// SharpDbg, built from the local fork. Runs as `dotnet SharpDbg.Cli.dll --interpreter=vscode`.
-#[derive(Default)]
 pub(crate) struct SharpDbgDebugAdapter;
 
 impl SharpDbgDebugAdapter {
     const ADAPTER_NAME: &'static str = "sharpdbg";
     const DEFAULT_DLL: &'static str = "Projects/sharpdbg-fork/dist/SharpDbg.Cli.dll";
-    const DOTNET_LOCATIONS: [&'static str; 3] = [
-        "/usr/local/share/dotnet/dotnet",
-        "/opt/homebrew/share/dotnet/dotnet",
-        ".dotnet/dotnet",
-    ];
+}
+
+/// Where `dotnet` is when it is not on `PATH`, as it is for an app started from the Dock.
+fn dotnet_locations(home: &Path) -> [PathBuf; 3] {
+    [
+        PathBuf::from("/usr/local/share/dotnet/dotnet"),
+        PathBuf::from("/opt/homebrew/share/dotnet/dotnet"),
+        home.join(".dotnet/dotnet"),
+    ]
+}
+
+fn locate_dotnet(on_path: Option<PathBuf>, locations: &[PathBuf]) -> Option<PathBuf> {
+    on_path.or_else(|| locations.iter().find(|location| location.exists()).cloned())
+}
+
+fn locate_binary(user_installed_path: Option<PathBuf>, home: &Path) -> Result<PathBuf> {
+    let binary =
+        user_installed_path.unwrap_or_else(|| home.join(SharpDbgDebugAdapter::DEFAULT_DLL));
+    if !binary.exists() {
+        bail!(
+            "SharpDbg was not found at {}. Build it with `dotnet publish src/SharpDbg.Cli -c Release -o dist` in ~/Projects/sharpdbg-fork, or set dap.sharpdbg.binary",
+            binary.display()
+        );
+    }
+    Ok(binary)
 }
 
 /// What to spawn: a `.dll` runs under `dotnet`, anything else is an executable.
@@ -149,29 +168,12 @@ impl DebugAdapter for SharpDbgDebugAdapter {
         user_env: Option<HashMap<String, String>>,
         _: &mut AsyncApp,
     ) -> Result<DebugAdapterBinary> {
-        let binary =
-            user_installed_path.unwrap_or_else(|| paths::home_dir().join(Self::DEFAULT_DLL));
-        if !binary.exists() {
-            bail!(
-                "SharpDbg was not found at {}. Build it with `dotnet publish src/SharpDbg.Cli -c Release -o dist` in ~/Projects/sharpdbg-fork, or set dap.sharpdbg.binary",
-                binary.display()
-            );
-        }
-
-        let dotnet = match delegate.which("dotnet".as_ref()).await {
-            Some(dotnet) => Some(dotnet),
-            None => Self::DOTNET_LOCATIONS
-                .iter()
-                .map(|location| {
-                    let location = Path::new(location);
-                    if location.is_absolute() {
-                        location.to_path_buf()
-                    } else {
-                        paths::home_dir().join(location)
-                    }
-                })
-                .find(|candidate| candidate.exists()),
-        };
+        let home = paths::home_dir();
+        let binary = locate_binary(user_installed_path, home)?;
+        let dotnet = locate_dotnet(
+            delegate.which("dotnet".as_ref()).await,
+            &dotnet_locations(home),
+        );
         let (command, arguments) = adapter_command(&binary, dotnet, user_args.unwrap_or_default())?;
 
         let mut configuration = config.config.clone();
@@ -338,5 +340,126 @@ mod tests {
             adapter_command(Path::new("/fork/dist/SharpDbg.Cli"), None, vec![]).unwrap();
         assert_eq!(command, "/fork/dist/SharpDbg.Cli");
         assert_eq!(arguments, ["--interpreter=vscode"]);
+    }
+
+    // The manifest is a file that exists wherever the tests run; it stands in for an adapter binary.
+    fn existing_file() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")
+    }
+
+    #[test]
+    fn a_missing_default_binary_names_the_path_and_the_setting() {
+        let error = locate_binary(None, Path::new("/nonexistent/home"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(
+                "SharpDbg was not found at /nonexistent/home/Projects/sharpdbg-fork/dist/SharpDbg.Cli.dll"
+            ),
+            "{error}"
+        );
+        assert!(error.contains("dap.sharpdbg.binary"), "{error}");
+    }
+
+    #[test]
+    fn the_binary_setting_replaces_the_default_path() {
+        let binary = locate_binary(Some(existing_file()), Path::new("/nonexistent/home")).unwrap();
+        assert_eq!(binary, existing_file());
+
+        let error = locate_binary(
+            Some(PathBuf::from("/nonexistent/custom/SharpDbg.Cli.dll")),
+            Path::new("/nonexistent/home"),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains("SharpDbg was not found at /nonexistent/custom/SharpDbg.Cli.dll"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn dotnet_on_path_wins_and_known_locations_are_the_fallback() {
+        let on_path = PathBuf::from("/on/path/dotnet");
+        let missing = [PathBuf::from("/nonexistent/dotnet")];
+        assert_eq!(
+            locate_dotnet(Some(on_path.clone()), &[existing_file()]),
+            Some(on_path)
+        );
+        assert_eq!(
+            locate_dotnet(None, &[missing[0].clone(), existing_file()]),
+            Some(existing_file())
+        );
+        assert_eq!(locate_dotnet(None, &missing), None);
+    }
+
+    #[test]
+    fn the_home_relative_location_is_joined_to_the_home_directory() {
+        let locations = dotnet_locations(Path::new("/Users/someone"));
+        assert!(locations.iter().all(|location| location.is_absolute()));
+        assert_eq!(locations[2], Path::new("/Users/someone/.dotnet/dotnet"));
+    }
+
+    #[gpui::test]
+    async fn get_binary_uses_the_settings_and_the_worktree_root(cx: &mut gpui::TestAppContext) {
+        let adapter = SharpDbgDebugAdapter;
+        let definition = DebugTaskDefinition {
+            label: "test".into(),
+            adapter: SharpDbgDebugAdapter::ADAPTER_NAME.into(),
+            config: json!({ "request": "launch", "program": "App.dll" }),
+            tcp_connection: None,
+        };
+        let binary = adapter
+            .get_binary(
+                &test_mocks::MockDelegate::new(),
+                &definition,
+                Some(existing_file()),
+                Some(vec!["--engineLogging=/tmp/log".into()]),
+                Some(
+                    [("SHARPDBG_TEST".to_string(), "1".to_string())]
+                        .into_iter()
+                        .collect(),
+                ),
+                &mut cx.to_async(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            binary.command.as_deref(),
+            Some(existing_file().to_str().unwrap())
+        );
+        assert_eq!(
+            binary.arguments,
+            ["--interpreter=vscode", "--engineLogging=/tmp/log"]
+        );
+        assert_eq!(
+            binary.envs.get("SHARPDBG_TEST").map(String::as_str),
+            Some("1")
+        );
+        assert_eq!(binary.cwd.as_deref(), Some(Path::new("/tmp/test")));
+        assert_eq!(binary.request_args.configuration["cwd"], "/tmp/test");
+    }
+
+    #[gpui::test]
+    async fn get_binary_reports_a_missing_binary(cx: &mut gpui::TestAppContext) {
+        let definition = DebugTaskDefinition {
+            label: "test".into(),
+            adapter: SharpDbgDebugAdapter::ADAPTER_NAME.into(),
+            config: json!({ "request": "launch", "program": "App.dll" }),
+            tcp_connection: None,
+        };
+        let error = SharpDbgDebugAdapter
+            .get_binary(
+                &test_mocks::MockDelegate::new(),
+                &definition,
+                Some(PathBuf::from("/nonexistent/custom/SharpDbg.Cli.dll")),
+                None,
+                None,
+                &mut cx.to_async(),
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("SharpDbg was not found at"), "{error}");
     }
 }

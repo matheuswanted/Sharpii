@@ -1,19 +1,22 @@
-use std::{any::TypeId, collections::HashSet};
+use std::{any::TypeId, collections::HashSet, path::Path};
 
 use anyhow::{Context as _, Result, anyhow};
 use dap::Source;
 use editor::{Editor, actions::SetNextStatement};
 use gpui::{
-    App, AsyncWindowContext, DispatchPhase, Entity, EntityId, Global, PromptLevel, WeakEntity,
-    Window,
+    App, AppContext as _, AsyncWindowContext, DispatchPhase, Entity, EntityId, Global, PromptLevel,
+    WeakEntity, Window,
 };
 use language::{Buffer, Point, ToTreeSitterPoint as _};
 use project::debugger::{
     breakpoint_store::BreakpointStore,
     session::{Session, ThreadId},
 };
-use text::PointUtf16;
-use workspace::{Toast, Workspace, notifications::NotificationId};
+use text::{Bias, PointUtf16, Unclipped};
+use workspace::{
+    Workspace,
+    notifications::{NotificationId, simple_message_notification::MessageNotification},
+};
 
 use crate::session::DebugSession;
 
@@ -21,6 +24,7 @@ const CSHARP: &str = "CSharp";
 const PROMPT_MOVE: &str = "Set Next Statement";
 const PROMPT_MOVE_AND_REMEMBER: &str = "Set Next Statement, Don't Ask Again";
 const PROMPT_CANCEL: &str = "Cancel";
+const NOT_IN_THIS_FILE: &str = "The thread is not stopped in this file";
 
 struct SetNextStatementError;
 
@@ -102,7 +106,10 @@ fn read_request(
     let path = BreakpointStore::abs_path_from_buffer(&buffer, cx)?;
     let running_state = active_session.read(cx).running_state.clone();
     let session = running_state.read(cx).session().clone();
-    let thread_id = running_state.read(cx).selected_thread_id()?;
+    let thread_id = session
+        .read(cx)
+        .last_stopped_thread()
+        .or_else(|| running_state.read(cx).selected_thread_id())?;
     Some(Request {
         workspace,
         session,
@@ -125,14 +132,14 @@ fn read_request(
 }
 
 fn point_from_dap(line: u64, column: u64) -> PointUtf16 {
-    PointUtf16::new(
-        line.saturating_sub(1) as u32,
-        column.saturating_sub(1) as u32,
-    )
+    let zero_based =
+        |one_based: u64| u32::try_from(one_based.saturating_sub(1)).unwrap_or(u32::MAX);
+    PointUtf16::new(zero_based(line), zero_based(column))
 }
 
 async fn move_next_statement(request: Request, cx: &mut AsyncWindowContext) -> Result<()> {
     let line = request.line;
+    let current = current_statement_point(&request, cx).await?;
     let targets = request
         .session
         .update(cx, |session, _| {
@@ -145,17 +152,13 @@ async fn move_next_statement(request: Request, cx: &mut AsyncWindowContext) -> R
         .with_context(|| format!("There is no statement to move to on line {line}"))?;
 
     let session_key = request.session.entity_id();
-    let skipped = cx.update(|_, cx| {
-        cx.default_global::<SkippedWarnings>()
+    let needs_confirmation = cx.update(|_, cx| {
+        let skipped = cx
+            .default_global::<SkippedWarnings>()
             .0
-            .contains(&session_key)
+            .contains(&session_key);
+        !skipped && skips_finally(&request, current, target, cx)
     })?;
-    let needs_confirmation = if skipped {
-        false
-    } else {
-        let current = current_statement_point(&request, cx).await?;
-        cx.update(|_, cx| skips_finally(&request, current, target, cx))?
-    };
     if needs_confirmation {
         let answer = cx
             .update(|window, cx| {
@@ -185,8 +188,10 @@ async fn move_next_statement(request: Request, cx: &mut AsyncWindowContext) -> R
         .map_err(adapter_message)
 }
 
-/// Where the thread is now, when it is in this buffer: zero-based row, UTF-16 column. Asked from the
-/// adapter, not read from the cached stack, so the answer is right straight after a step.
+/// Where the thread is now: zero-based row, UTF-16 column. Asked from the adapter, not read from the
+/// cached stack, so the answer is right straight after a step. The adapter resolves goto targets by
+/// file name, so a thread stopped in another file is refused here: the move would land in that file.
+/// A failed or empty answer only loses the try warning, so the move goes on.
 async fn current_statement_point(
     request: &Request,
     cx: &mut AsyncWindowContext,
@@ -194,17 +199,45 @@ async fn current_statement_point(
     let frames = request
         .session
         .update(cx, |session, _| session.top_frames(request.thread_id))
-        .await
-        .map_err(adapter_message)?;
-    let path = request.source.path.as_deref().map(std::path::Path::new);
-    Ok(frames.into_iter().next().and_then(|frame| {
-        let frame_path = frame.source.as_ref()?.path.as_deref()?;
-        (Some(std::path::Path::new(frame_path)) == path)
-            .then(|| point_from_dap(frame.line, frame.column))
-    }))
+        .await;
+    let frame = match frames {
+        Ok(frames) => frames.into_iter().next(),
+        Err(error) => {
+            log::warn!("set next statement: could not read the top frame: {error:#}");
+            return Ok(None);
+        }
+    };
+    let Some(frame) = frame else {
+        return Ok(None);
+    };
+    let fs = request.workspace.read_with(cx, |workspace, cx| {
+        workspace.project().read(cx).fs().clone()
+    });
+    let buffer_path = request.source.path.as_deref().map(Path::new);
+    let frame_path = frame
+        .source
+        .as_ref()
+        .and_then(|source| source.path.as_deref())
+        .map(Path::new);
+    let (Some(buffer_path), Some(frame_path)) = (buffer_path, frame_path) else {
+        return Err(anyhow!(NOT_IN_THIS_FILE));
+    };
+    let same_file = buffer_path == frame_path
+        || match (
+            fs.canonicalize(buffer_path).await,
+            fs.canonicalize(frame_path).await,
+        ) {
+            (Ok(buffer_path), Ok(frame_path)) => buffer_path == frame_path,
+            _ => false,
+        };
+    if !same_file {
+        return Err(anyhow!(NOT_IN_THIS_FILE));
+    }
+    Ok(Some(point_from_dap(frame.line, frame.column)))
 }
 
-/// C# only: the thread is in a `try` block with a `finally` and the target is outside it.
+/// C# only: the thread is in a `try` block with a `finally` and the target is outside it. The adapter
+/// positions come from the compiled program, so after an edit they can lie outside the buffer.
 fn skips_finally(
     request: &Request,
     current: Option<PointUtf16>,
@@ -215,9 +248,11 @@ fn skips_finally(
         return false;
     };
     let snapshot = request.buffer.read(cx).snapshot();
-    let target_point =
-        snapshot.point_utf16_to_point(point_from_dap(target.line, target.column.unwrap_or(1)));
-    let current_point = snapshot.point_utf16_to_point(current);
+    let to_point = |position: PointUtf16| {
+        snapshot.point_utf16_to_point(snapshot.clip_point_utf16(Unclipped(position), Bias::Left))
+    };
+    let target_point = to_point(point_from_dap(target.line, target.column.unwrap_or(1)));
+    let current_point = to_point(current);
     let Some(layer) = snapshot.syntax_layer_at(current_point) else {
         return false;
     };
@@ -246,6 +281,8 @@ fn show_error(workspace: &Entity<Workspace>, error: &anyhow::Error, cx: &mut Asy
     let message = format!("{error:#}");
     log::error!("set next statement: {message}");
     workspace.update(cx, |workspace, cx| {
-        workspace.show_toast(Toast::new(error_notification_id(), message).autohide(), cx);
+        workspace.show_notification(error_notification_id(), cx, |cx| {
+            cx.new(|cx| MessageNotification::new(message.clone(), cx).copy_text(message))
+        });
     });
 }

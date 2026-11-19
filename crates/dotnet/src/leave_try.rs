@@ -241,4 +241,126 @@ mod tests {
         assert!(!leaves(SHAPES, "inLambda();", "afterLambdaTry();"));
         assert!(!leaves(SHAPES, "inLambda();", "alsoInLambda();"));
     }
+
+    // Added by the Test stage (W6a round 1). Synthetic sources, one try per shape.
+    const EXTRA: &str = "class C
+{
+    void InLambda()
+    {
+        Run(() =>
+        {
+            try
+            {
+                inside();
+            }
+            finally
+            {
+                cleanup();
+            }
+            afterInLambdaTry();
+        });
+    }
+
+    void Filtered()
+    {
+        try
+        {
+            work();
+        }
+        catch (System.Exception e) when (e.Message.Length > 0)
+        {
+            filtered();
+        }
+        finally
+        {
+            done();
+        }
+        afterFiltered();
+    }
+
+    int Property
+    {
+        get
+        {
+            try
+            {
+                return inGetter();
+            }
+            finally
+            {
+                getterCleanup();
+            }
+        }
+    }
+
+    void Local()
+    {
+        try
+        {
+            outerWork();
+            void Inner()
+            {
+                innerWork();
+            }
+        }
+        finally
+        {
+            outerCleanup();
+        }
+        afterLocal();
+    }
+}
+";
+
+    #[test]
+    fn a_try_finally_inside_a_lambda_is_left_by_moving_out_of_it() {
+        assert!(leaves(EXTRA, "inside();", "afterInLambdaTry();"));
+    }
+
+    #[test]
+    fn a_catch_with_a_filter_still_belongs_to_the_protected_region() {
+        assert!(leaves(EXTRA, "filtered();", "afterFiltered();"));
+        assert!(!leaves(EXTRA, "work();", "filtered();"));
+    }
+
+    #[test]
+    fn a_try_finally_in_a_property_getter_is_found() {
+        assert!(leaves(EXTRA, "inGetter();", "getterCleanup();"));
+    }
+
+    #[test]
+    fn a_local_function_inside_a_try_does_not_leave_the_enclosing_try() {
+        assert!(!leaves(EXTRA, "innerWork();", "afterLocal();"));
+        assert!(leaves(EXTRA, "outerWork();", "afterLocal();"));
+    }
+
+    #[test]
+    fn a_point_past_the_end_of_the_file_or_an_empty_file_is_not_an_error() {
+        let tree = parse("");
+        let origin = Point { row: 0, column: 0 };
+        assert!(!leaves_try_with_finally(tree.root_node(), origin, origin));
+        let tree = parse(GOTO_APP);
+        let past_end = Point {
+            row: 10_000,
+            column: 10_000,
+        };
+        assert!(!leaves_try_with_finally(
+            tree.root_node(),
+            past_end,
+            at(GOTO_APP, "g = 2;")
+        ));
+    }
+
+    #[test]
+    fn broken_syntax_does_not_panic_and_still_finds_a_complete_try() {
+        let broken = "class C { void M() { try { a(); } finally { b(); } c(); } void N( { ";
+        assert!(leaves(broken, "a();", "c();"));
+        let unfinished = "class C { void M() { try { a(); } finally";
+        let tree = parse(unfinished);
+        let _ = leaves_try_with_finally(
+            tree.root_node(),
+            at(unfinished, "a();"),
+            at(unfinished, "class"),
+        );
+    }
 }
