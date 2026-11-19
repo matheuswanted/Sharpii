@@ -1,0 +1,1310 @@
+use std::{
+    cell::RefCell,
+    collections::VecDeque,
+    path::PathBuf,
+    rc::Rc,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+
+use anyhow::{Context as _, Result, anyhow, bail};
+use dotnet::build_problems_arguments;
+use fs::{FakeFs, Fs as _};
+use futures::{StreamExt as _, channel::oneshot};
+use gpui::{App, AppContext as _, Entity, TestAppContext, VisualTestContext};
+use language::{
+    Buffer, DiagnosticSourceKind, FakeLspAdapter, Language, LanguageConfig, LanguageMatcher,
+};
+use lsp::LanguageServerId;
+use pretty_assertions::assert_eq;
+use project::Project;
+use serde_json::json;
+use text::Point;
+use workspace::{AppState, MultiWorkspace, Workspace, notifications::NotificationId};
+
+use crate::{
+    build_problems::{
+        BUILD_SERVER_ID, BuildProgress, BuildProject, BuildResult, BuildSolution,
+        ClearBuildProblems, Restore, ShownToasts,
+    },
+    test_runner::{DotnetInvocation, ProcessEvent, ProcessLauncher, RunningProcess, TestLauncher},
+    test_support::toast_shown,
+};
+
+// Real: `dotnet build Sample.slnx -nologo -v q -tl:off --no-incremental` on a two-project solution
+// (Lib targets net10.0 and net11.0; 2 errors, 2 warnings in Lib/Greeter.cs), the syntax project and
+// the project with a package no source has. Sources: zed-dotnet-plan/design/fixtures/W7/
+// sample-build.log, sample-syntax-build.log, sample-restore-error-build.log, no-project-build.log.
+// The paths of the sample solution are rewritten to /root with `rooted`.
+const SAMPLE: &str = include_str!("../../dotnet/fixtures/build.sample.log");
+const SYNTAX: &str = include_str!("../../dotnet/fixtures/build.syntax.log");
+const RESTORE_ERROR: &str = include_str!("../../dotnet/fixtures/build.restore-error.log");
+const NO_PROJECT: &str = include_str!("../../dotnet/fixtures/build.no-project.log");
+const SAMPLE_ROOT: &str = "/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/W7/sample";
+
+const GREETER: &str = "/root/Lib/Greeter.cs";
+const PROGRAM: &str = "/root/Syntax/Program.cs";
+
+fn rooted(text: &str) -> String {
+    text.replace(SAMPLE_ROOT, "/root")
+}
+
+/// SYNTHETIC source text: every line is 43 characters, so every position of the real logs (the
+/// widest is column 27 on line 11) lies inside the file and survives clipping.
+fn source_text() -> String {
+    (0..14)
+        .map(|line| format!("//{line:02} {}\n", "x".repeat(38)))
+        .collect()
+}
+
+/// SYNTHETIC tree shaped like the sample solution of the logs, plus a gitignored `obj/gen.g.cs`, a
+/// file outside every project and a second, non-.NET root.
+fn tree() -> serde_json::Value {
+    json!({
+        ".gitignore": "obj/\nbin/\n*.g.cs\n",
+        "App.slnx": "<Solution><Project Path=\"Lib/Lib.csproj\" /></Solution>",
+        "Lib": {
+            "Lib.csproj": "<Project />\n",
+            "Greeter.cs": source_text(),
+            "Generated.g.cs": source_text(),
+        },
+        "Syntax": { "Syntax.csproj": "<Project />\n", "Program.cs": source_text() },
+        "Broken": { "Broken.csproj": "<Project />\n" },
+        "Loose": { "Loose.cs": source_text() },
+        "obj": { "gen.g.cs": source_text() },
+    })
+}
+
+struct Script {
+    lines: Vec<String>,
+    exit_code: Option<i32>,
+    release: Option<oneshot::Receiver<()>>,
+    fail_to_start: bool,
+}
+
+impl Script {
+    fn of(text: &str, exit_code: i32) -> Script {
+        Script {
+            lines: text.lines().map(str::to_string).collect(),
+            exit_code: Some(exit_code),
+            release: None,
+            fail_to_start: false,
+        }
+    }
+
+    /// The failed build of the sample solution: 2 errors and 2 warnings in `Lib/Greeter.cs`.
+    fn sample() -> Script {
+        Script::of(&rooted(SAMPLE), 1)
+    }
+
+    /// The sample build and the syntax build in one log: `Lib/Greeter.cs` and `Syntax/Program.cs`.
+    fn both() -> Script {
+        Script::of(&format!("{}\n{}", rooted(SAMPLE), rooted(SYNTAX)), 1)
+    }
+
+    fn clean() -> Script {
+        Script::of("", 0)
+    }
+
+    fn held(mut self) -> (Script, oneshot::Sender<()>) {
+        let (sender, receiver) = oneshot::channel();
+        self.release = Some(receiver);
+        (self, sender)
+    }
+
+    fn failing_to_start() -> Script {
+        Script {
+            fail_to_start: true,
+            ..Script::of("", 0)
+        }
+    }
+}
+
+struct ScriptedLauncher {
+    scripts: Mutex<VecDeque<Script>>,
+    launched: Mutex<Vec<DotnetInvocation>>,
+    kills: Arc<AtomicUsize>,
+}
+
+impl ProcessLauncher for ScriptedLauncher {
+    fn launch(&self, invocation: DotnetInvocation, cx: &App) -> Result<RunningProcess> {
+        self.launched
+            .lock()
+            .map_err(|_| anyhow!("poisoned"))?
+            .push(invocation);
+        let script = self
+            .scripts
+            .lock()
+            .map_err(|_| anyhow!("poisoned"))?
+            .pop_front()
+            .context("no script for this launch")?;
+        if script.fail_to_start {
+            bail!("could not start dotnet: No such file or directory");
+        }
+        let (events_sender, events) = futures::channel::mpsc::unbounded();
+        let (kill_sender, mut kill_receiver) = futures::channel::mpsc::unbounded::<()>();
+        let kills = self.kills.clone();
+        cx.background_spawn(async move {
+            for line in script.lines {
+                events_sender.unbounded_send(ProcessEvent::Line(line)).ok();
+            }
+            let mut exit_code = script.exit_code;
+            if let Some(release) = script.release {
+                let released = async {
+                    release.await.ok();
+                };
+                let killed = async { kill_receiver.next().await.is_some() };
+                if let futures::future::Either::Right((true, _)) =
+                    futures::future::select(Box::pin(released), Box::pin(killed)).await
+                {
+                    kills.fetch_add(1, Ordering::SeqCst);
+                    exit_code = None;
+                }
+            }
+            events_sender
+                .unbounded_send(ProcessEvent::Exited(exit_code))
+                .ok();
+        })
+        .detach();
+        Ok(RunningProcess::new(events, kill_sender))
+    }
+}
+
+struct Harness {
+    workspace: Entity<Workspace>,
+    project: Entity<Project>,
+    fs: Arc<FakeFs>,
+    launcher: Arc<ScriptedLauncher>,
+}
+
+/// The production wiring: `build_problems::init` before the workspace exists, so that
+/// `observe_new` creates the entities, and a scripted launcher in place of `dotnet`.
+async fn setup(cx: &mut TestAppContext, scripts: Vec<Script>) -> (Harness, &mut VisualTestContext) {
+    setup_tree(cx, tree(), scripts).await
+}
+
+async fn setup_tree(
+    cx: &mut TestAppContext,
+    root_tree: serde_json::Value,
+    scripts: Vec<Script>,
+) -> (Harness, &mut VisualTestContext) {
+    let launcher = Arc::new(ScriptedLauncher {
+        scripts: Mutex::new(scripts.into()),
+        launched: Mutex::default(),
+        kills: Arc::default(),
+    });
+    cx.update(|cx| {
+        AppState::test(cx);
+        editor::init(cx);
+        diagnostics::init(cx);
+        cx.set_global(db::AppDatabase::test_new());
+        cx.set_global(TestLauncher(launcher.clone()));
+        crate::build_problems::init(cx);
+    });
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree("/root", root_tree).await;
+    fs.insert_tree("/plain", json!({ "notes.txt": "not a .NET folder" }))
+        .await;
+    let project = Project::test(fs.clone(), ["/root".as_ref()], cx).await;
+    let (multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    let workspace =
+        multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
+    cx.run_until_parked();
+    (
+        Harness {
+            workspace,
+            project,
+            fs,
+            launcher,
+        },
+        cx,
+    )
+}
+
+impl Harness {
+    fn launched(&self) -> Vec<DotnetInvocation> {
+        self.launcher
+            .launched
+            .lock()
+            .expect("the launch record is not poisoned")
+            .clone()
+    }
+
+    fn kills(&self) -> usize {
+        self.launcher.kills.load(Ordering::SeqCst)
+    }
+
+    fn build(&self, cx: &mut VisualTestContext) {
+        cx.dispatch_action(BuildSolution);
+        cx.run_until_parked();
+    }
+
+    /// (errors, warnings) as the status bar counts them.
+    fn counts(&self, cx: &VisualTestContext) -> (usize, usize) {
+        self.project.read_with(cx, |project, cx| {
+            let summary = project.diagnostic_summary(false, cx);
+            (summary.error_count, summary.warning_count)
+        })
+    }
+
+    /// The paths, relative to the worktree, that hold diagnostics of the build server.
+    fn build_paths(&self, cx: &VisualTestContext) -> Vec<String> {
+        self.project.read_with(cx, |project, cx| {
+            let mut paths: Vec<String> = project
+                .diagnostic_summaries(true, cx)
+                .filter(|(_, server_id, _)| *server_id == BUILD_SERVER_ID)
+                .map(|(path, _, _)| path.path.as_unix_str().to_string())
+                .collect();
+            paths.sort();
+            paths
+        })
+    }
+
+    async fn open(&self, path: &str, cx: &mut VisualTestContext) -> Entity<Buffer> {
+        self.project
+            .update(cx, |project, cx| project.open_local_buffer(path, cx))
+            .await
+            .expect("the file opens")
+    }
+
+    /// `build CS0103@10:26` or `server CS0103@10:26` for every diagnostic group of the buffer,
+    /// sorted. Rows and columns are 0-based.
+    fn groups(&self, buffer: &Entity<Buffer>, cx: &VisualTestContext) -> Vec<String> {
+        buffer.read_with(cx, |buffer, _| {
+            let snapshot = buffer.snapshot();
+            let mut groups: Vec<String> = snapshot
+                .diagnostic_groups(None)
+                .into_iter()
+                .map(|(server_id, group)| {
+                    let group = group.resolve::<Point>(&snapshot);
+                    let entry = &group.entries[group.primary_ix];
+                    format!(
+                        "{} {}@{}:{}",
+                        if server_id == BUILD_SERVER_ID {
+                            "build"
+                        } else {
+                            "server"
+                        },
+                        entry
+                            .diagnostic
+                            .code
+                            .as_ref()
+                            .map(|code| match code {
+                                lsp::NumberOrString::String(code) => code.clone(),
+                                lsp::NumberOrString::Number(number) => number.to_string(),
+                            })
+                            .unwrap_or_default(),
+                        entry.range.start.row,
+                        entry.range.start.column
+                    )
+                })
+                .collect();
+            groups.sort();
+            groups
+        })
+    }
+
+    /// What another language server (id 1) pushes for `path`.
+    fn push(&self, path: &str, diagnostics: Vec<lsp::Diagnostic>, cx: &mut VisualTestContext) {
+        self.project.update(cx, |project, cx| {
+            project.lsp_store().update(cx, |store, cx| {
+                store
+                    .update_diagnostics(
+                        LanguageServerId(1),
+                        lsp::PublishDiagnosticsParams {
+                            uri: lsp::Uri::from_file_path(path).expect("a file uri"),
+                            diagnostics,
+                            version: None,
+                        },
+                        None,
+                        DiagnosticSourceKind::Pushed,
+                        &[],
+                        cx,
+                    )
+                    .expect("the push is accepted");
+            })
+        });
+        cx.run_until_parked();
+    }
+
+    fn toast(&self, id: &NotificationId, cx: &mut VisualTestContext) -> Option<String> {
+        if !toast_shown(&self.workspace, id, cx) {
+            return None;
+        }
+        recorded_toast(id, cx).map(|toast| toast.0)
+    }
+
+    fn click_toast(&self, id: &NotificationId, label: &str, cx: &mut VisualTestContext) {
+        let (_, _, button) = recorded_toast(id, cx).expect("the toast was shown");
+        let (found, action) = button.expect("the toast has a button");
+        assert_eq!(found, label);
+        cx.update(|window, cx| action(window, cx));
+        cx.run_until_parked();
+    }
+}
+
+pub(crate) type RecordedToast = (
+    String,
+    bool,
+    Option<(&'static str, crate::build_problems::ToastAction)>,
+);
+
+/// The text, autohide flag and button of the last toast shown with `id`.
+pub(crate) fn recorded_toast(id: &NotificationId, cx: &VisualTestContext) -> Option<RecordedToast> {
+    cx.read(|cx| {
+        cx.try_global::<ShownToasts>()?
+            .0
+            .iter()
+            .rev()
+            .find(|toast| toast.id == *id)
+            .map(|toast| (toast.message.clone(), toast.autohide, toast.button.clone()))
+    })
+}
+
+fn result_id() -> NotificationId {
+    NotificationId::unique::<BuildResult>()
+}
+
+fn progress_id() -> NotificationId {
+    NotificationId::unique::<BuildProgress>()
+}
+
+fn lsp_diagnostic(
+    row: u32,
+    column: u32,
+    severity: lsp::DiagnosticSeverity,
+    code: &str,
+) -> lsp::Diagnostic {
+    lsp::Diagnostic {
+        range: lsp::Range::new(
+            lsp::Position::new(row, column),
+            lsp::Position::new(row, column + 4),
+        ),
+        severity: Some(severity),
+        code: Some(lsp::NumberOrString::String(code.to_string())),
+        source: Some("csharp".to_string()),
+        message: lsp::DiagnosticMessage::String(format!("{code} reported by the server")),
+        ..lsp::Diagnostic::default()
+    }
+}
+
+const ERROR: lsp::DiagnosticSeverity = lsp::DiagnosticSeverity::ERROR;
+const WARNING: lsp::DiagnosticSeverity = lsp::DiagnosticSeverity::WARNING;
+
+#[gpui::test]
+async fn build_solution_runs_dotnet_build_with_the_documented_arguments_in_the_solution_directory(
+    cx: &mut TestAppContext,
+) {
+    let (harness, cx) = setup(cx, vec![Script::clean()]).await;
+
+    harness.build(cx);
+
+    let launched = harness.launched();
+    assert_eq!(launched.len(), 1);
+    assert_eq!(
+        launched[0].arguments,
+        build_problems_arguments("/root/App.slnx")
+    );
+    assert_eq!(launched[0].directory, PathBuf::from("/root"));
+    let expected_environment = cx
+        .update(|_, cx| {
+            crate::test_runner::project_environment(
+                &harness.project,
+                std::path::Path::new("/root/App.slnx"),
+                cx,
+            )
+        })
+        .await;
+    assert_eq!(launched[0].environment, expected_environment);
+}
+
+#[gpui::test]
+async fn a_build_publishes_under_the_build_server_id(cx: &mut TestAppContext) {
+    let (harness, cx) = setup(cx, vec![Script::sample()]).await;
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let _subscription = cx.update(|_, cx| {
+        let events = events.clone();
+        cx.subscribe(&harness.project, move |_, event: &project::Event, _| {
+            if let project::Event::DiagnosticsUpdated {
+                language_server_id, ..
+            } = event
+            {
+                events.borrow_mut().push(*language_server_id);
+            }
+        })
+    });
+
+    harness.build(cx);
+
+    assert_eq!(harness.build_paths(cx), vec!["Lib/Greeter.cs"]);
+    assert_eq!(harness.counts(cx), (2, 2));
+    assert_eq!(*events.borrow(), vec![BUILD_SERVER_ID]);
+    let servers = harness.project.read_with(cx, |project, cx| {
+        project
+            .lsp_store()
+            .read(cx)
+            .language_server_statuses()
+            .count()
+    });
+    assert_eq!(servers, 0, "the build id adds no server to the status bar");
+}
+
+#[gpui::test]
+async fn the_diagnostics_have_source_code_and_severity(cx: &mut TestAppContext) {
+    let (harness, cx) = setup(cx, vec![Script::sample()]).await;
+    let buffer = harness.open(GREETER, cx).await;
+
+    harness.build(cx);
+
+    buffer.read_with(cx, |buffer, _| {
+        let snapshot = buffer.snapshot();
+        let groups = snapshot.diagnostic_groups(None);
+        let entry = groups
+            .iter()
+            .flat_map(|(_, group)| group.entries.iter())
+            .find(|entry| {
+                entry.diagnostic.code == Some(lsp::NumberOrString::String("CS0103".into()))
+            })
+            .expect("the CS0103 error");
+        assert_eq!(entry.diagnostic.source.as_deref(), Some("dotnet build"));
+        assert_eq!(entry.diagnostic.severity, ERROR);
+        assert!(!entry.diagnostic.is_disk_based);
+        assert_eq!(
+            entry.diagnostic.message.to_string(),
+            "The name 'missing' does not exist in the current context"
+        );
+    });
+}
+
+#[gpui::test]
+async fn a_zero_width_position_shows_one_character(cx: &mut TestAppContext) {
+    let (harness, cx) = setup(cx, vec![Script::sample()]).await;
+    let buffer = harness.open(GREETER, cx).await;
+
+    harness.build(cx);
+
+    buffer.read_with(cx, |buffer, _| {
+        let snapshot = buffer.snapshot();
+        let entry = snapshot
+            .diagnostics_in_range::<_, Point>(Point::zero()..snapshot.max_point(), false)
+            .find(|entry| {
+                entry.diagnostic.code == Some(lsp::NumberOrString::String("CS0029".into()))
+            })
+            .expect("the CS0029 error");
+        assert_eq!(entry.range.start, Point::new(9, 22), "(10,23) of the log");
+        assert_eq!(entry.range.end, Point::new(9, 23));
+    });
+}
+
+#[gpui::test]
+async fn a_second_build_replaces_the_first_and_clears_paths_it_no_longer_reports(
+    cx: &mut TestAppContext,
+) {
+    let (harness, cx) = setup(cx, vec![Script::both(), Script::of(&rooted(SYNTAX), 1)]).await;
+    let buffer = harness.open(GREETER, cx).await;
+
+    harness.build(cx);
+    assert_eq!(
+        harness.build_paths(cx),
+        vec!["Lib/Greeter.cs", "Syntax/Program.cs"]
+    );
+    assert_eq!(harness.counts(cx), (5, 2));
+    assert!(!harness.groups(&buffer, cx).is_empty());
+
+    harness.build(cx);
+
+    assert_eq!(harness.build_paths(cx), vec!["Syntax/Program.cs"]);
+    assert_eq!(harness.counts(cx), (3, 0));
+    assert_eq!(harness.groups(&buffer, cx), Vec::<String>::new());
+}
+
+#[gpui::test]
+async fn clear_build_problems_clears_everything_and_a_later_build_publishes_again(
+    cx: &mut TestAppContext,
+) {
+    let (harness, cx) = setup(cx, vec![Script::both(), Script::both()]).await;
+
+    cx.dispatch_action(ClearBuildProblems);
+    cx.run_until_parked();
+    assert_eq!(
+        harness.toast(&result_id(), cx),
+        None,
+        "clearing with nothing published says nothing"
+    );
+
+    harness.build(cx);
+    assert_eq!(harness.counts(cx), (5, 2));
+    cx.dispatch_action(ClearBuildProblems);
+    cx.run_until_parked();
+
+    assert_eq!(harness.counts(cx), (0, 0));
+    assert_eq!(harness.build_paths(cx), Vec::<String>::new());
+    assert_eq!(
+        harness.toast(&result_id(), cx).as_deref(),
+        Some("Build problems cleared.")
+    );
+
+    harness.build(cx);
+    assert_eq!(harness.counts(cx), (5, 2));
+}
+
+#[gpui::test]
+async fn a_stopped_build_keeps_the_previous_problems(cx: &mut TestAppContext) {
+    let (second, release) = Script::sample().held();
+    let (harness, cx) = setup(cx, vec![Script::sample(), second]).await;
+    harness.build(cx);
+    assert_eq!(harness.counts(cx), (2, 2));
+
+    harness.build(cx);
+    assert_eq!(
+        harness.toast(&progress_id(), cx).as_deref(),
+        Some("Building App.slnx...")
+    );
+    harness.click_toast(&progress_id(), "Stop", cx);
+
+    assert_eq!(harness.kills(), 1);
+    assert_eq!(harness.counts(cx), (2, 2));
+    assert_eq!(
+        harness.toast(&result_id(), cx).as_deref(),
+        Some("Build stopped.")
+    );
+    assert_eq!(harness.toast(&progress_id(), cx), None);
+    drop(release);
+}
+
+#[gpui::test]
+async fn a_build_that_cannot_start_keeps_the_previous_problems_and_says_so(
+    cx: &mut TestAppContext,
+) {
+    let (harness, cx) = setup(cx, vec![Script::sample(), Script::failing_to_start()]).await;
+    harness.build(cx);
+
+    harness.build(cx);
+
+    let message = harness
+        .toast(&result_id(), cx)
+        .expect("a toast about the failure");
+    assert!(message.starts_with("Could not start dotnet"), "{message}");
+    assert_eq!(harness.toast(&progress_id(), cx), None);
+    assert_eq!(harness.counts(cx), (2, 2));
+
+    harness
+        .launcher
+        .scripts
+        .lock()
+        .expect("scripts")
+        .push_back(Script::clean());
+    harness.build(cx);
+    assert_eq!(
+        harness.toast(&result_id(), cx).as_deref(),
+        Some("Build succeeded")
+    );
+}
+
+#[gpui::test]
+async fn project_level_diagnostics_attach_to_the_project_file_at_line_one(cx: &mut TestAppContext) {
+    let (harness, cx) = setup(cx, vec![Script::of(&rooted(RESTORE_ERROR), 1)]).await;
+    let buffer = harness.open("/root/Broken/Broken.csproj", cx).await;
+
+    harness.build(cx);
+
+    assert_eq!(harness.build_paths(cx), vec!["Broken/Broken.csproj"]);
+    assert_eq!(harness.counts(cx), (1, 0));
+    buffer.read_with(cx, |buffer, _| {
+        let snapshot = buffer.snapshot();
+        let entry = snapshot
+            .diagnostics_in_range::<_, Point>(Point::zero()..snapshot.max_point(), false)
+            .next()
+            .expect("the NU1101 error");
+        assert_eq!(entry.range.start, Point::new(0, 0));
+        assert_eq!(entry.range.end, Point::new(0, 1));
+    });
+}
+
+#[gpui::test]
+async fn generated_ignored_and_outside_files_are_hidden_and_counted(cx: &mut TestAppContext) {
+    // SYNTHETIC lines: a warning in the gitignored obj/gen.g.cs (whose directory is not scanned, so
+    // it has no worktree entry), one in the gitignored file Lib/Generated.g.cs (which has an entry
+    // marked ignored) and one in a file that no worktree holds.
+    let lines = "/root/obj/gen.g.cs(1,1): warning CS0618: generated [/root/Lib/Lib.csproj]\n\
+                 /root/Lib/Generated.g.cs(1,1): warning CS0618: generated [/root/Lib/Lib.csproj]\n\
+                 /elsewhere/Other.cs(1,1): warning CS0001: outside [/root/Lib/Lib.csproj]";
+    let (harness, cx) = setup(cx, vec![Script::of(lines, 0)]).await;
+
+    harness.build(cx);
+
+    assert_eq!(harness.counts(cx), (0, 0));
+    assert_eq!(harness.build_paths(cx), Vec::<String>::new());
+    assert_eq!(
+        harness.toast(&result_id(), cx).as_deref(),
+        Some("Build succeeded (3 not shown: generated or edited files, or outside this project)")
+    );
+}
+
+#[gpui::test]
+async fn an_unattached_error_is_in_the_toast_and_not_in_the_panel(cx: &mut TestAppContext) {
+    let (harness, cx) = setup(cx, vec![Script::of(NO_PROJECT, 1)]).await;
+
+    harness.build(cx);
+
+    assert_eq!(harness.counts(cx), (0, 0));
+    let message = harness.toast(&result_id(), cx).expect("a result toast");
+    assert!(
+        message.starts_with(
+            "Build failed: 1 error, 0 warnings. MSB1003: Specify a project or solution file."
+        ),
+        "{message}"
+    );
+    let (_, _, button) = recorded_toast(&result_id(), cx).expect("recorded");
+    assert_eq!(
+        button.map(|(label, _)| label),
+        Some("Show problems"),
+        "an error is something to show"
+    );
+}
+
+#[gpui::test]
+async fn a_failed_build_offers_show_problems_and_a_clean_one_autohides(cx: &mut TestAppContext) {
+    let (harness, cx) = setup(cx, vec![Script::sample(), Script::clean()]).await;
+
+    harness.build(cx);
+
+    assert_eq!(
+        harness.toast(&result_id(), cx).as_deref(),
+        Some("Build failed: 2 errors, 2 warnings")
+    );
+    let (_, autohide, button) = recorded_toast(&result_id(), cx).expect("recorded");
+    assert!(!autohide, "a failure stays until it is dismissed");
+    assert_eq!(
+        button.as_ref().map(|(label, _)| *label),
+        Some("Show problems")
+    );
+
+    harness.click_toast(&result_id(), "Show problems", cx);
+
+    let title = harness.workspace.update(cx, |workspace, cx| {
+        workspace
+            .active_item(cx)
+            .map(|item| item.tab_content_text(0, cx))
+    });
+    assert_eq!(title.as_deref(), Some("Diagnostics"));
+
+    harness.build(cx);
+    assert_eq!(
+        harness.toast(&result_id(), cx).as_deref(),
+        Some("Build succeeded")
+    );
+    let (_, autohide, button) = recorded_toast(&result_id(), cx).expect("recorded");
+    assert!(autohide);
+    assert!(button.is_none(), "nothing to show after a clean build");
+    cx.executor().advance_clock(Duration::from_secs(6));
+    cx.run_until_parked();
+    assert_eq!(harness.toast(&result_id(), cx), None);
+}
+
+#[gpui::test]
+async fn a_build_while_one_runs_is_refused(cx: &mut TestAppContext) {
+    let (script, release) = Script::sample().held();
+    let (harness, cx) = setup(cx, vec![script]).await;
+
+    harness.build(cx);
+    harness.build(cx);
+
+    assert_eq!(harness.launched().len(), 1);
+    assert_eq!(
+        harness.toast(&result_id(), cx).as_deref(),
+        Some("A build is already running.")
+    );
+    assert!(toast_shown(&harness.workspace, &progress_id(), cx));
+    release.send(()).ok();
+    cx.run_until_parked();
+    assert_eq!(harness.counts(cx), (2, 2));
+}
+
+async fn open_in_workspace(harness: &Harness, path: &str, cx: &mut VisualTestContext) {
+    let project_path = harness.project.read_with(cx, |project, cx| {
+        project
+            .find_project_path(path, cx)
+            .expect("the path is in the project")
+    });
+    harness
+        .workspace
+        .update_in(cx, |workspace, window, cx| {
+            workspace.open_path(project_path, None, true, window, cx)
+        })
+        .await
+        .expect("the file opens");
+}
+
+#[gpui::test]
+async fn build_project_builds_the_project_of_the_active_file(cx: &mut TestAppContext) {
+    let (harness, cx) = setup(cx, vec![Script::clean()]).await;
+    open_in_workspace(&harness, GREETER, cx).await;
+
+    cx.dispatch_action(BuildProject);
+    cx.run_until_parked();
+
+    let launched = harness.launched();
+    assert_eq!(launched.len(), 1);
+    assert_eq!(
+        launched[0].arguments,
+        build_problems_arguments("/root/Lib/Lib.csproj")
+    );
+    assert_eq!(launched[0].directory, PathBuf::from("/root/Lib"));
+}
+
+#[gpui::test]
+async fn build_project_without_an_open_file_says_so(cx: &mut TestAppContext) {
+    let (harness, cx) = setup(cx, vec![]).await;
+
+    cx.dispatch_action(BuildProject);
+    cx.run_until_parked();
+
+    assert!(harness.launched().is_empty());
+    assert_eq!(
+        harness.toast(&result_id(), cx).as_deref(),
+        Some("Open a file of the project to build first.")
+    );
+}
+
+#[gpui::test]
+async fn build_project_for_a_file_outside_any_project_says_so(cx: &mut TestAppContext) {
+    let (harness, cx) = setup(cx, vec![]).await;
+    open_in_workspace(&harness, "/root/Loose/Loose.cs", cx).await;
+
+    cx.dispatch_action(BuildProject);
+    cx.run_until_parked();
+
+    assert!(harness.launched().is_empty());
+    assert_eq!(
+        harness.toast(&result_id(), cx).as_deref(),
+        Some("This file is not in a .NET project.")
+    );
+}
+
+#[gpui::test]
+async fn build_solution_without_a_solution_says_so(cx: &mut TestAppContext) {
+    let (harness, cx) = setup_tree(
+        cx,
+        json!({ "Lib.csproj": "<Project />\n", "Greeter.cs": source_text() }),
+        vec![],
+    )
+    .await;
+
+    harness.build(cx);
+
+    assert!(harness.launched().is_empty());
+    assert_eq!(
+        harness.toast(&result_id(), cx).as_deref(),
+        Some("No solution file found in this project.")
+    );
+}
+
+#[gpui::test]
+async fn a_build_diagnostic_the_language_server_also_reports_is_retired(cx: &mut TestAppContext) {
+    let (harness, cx) = setup(cx, vec![Script::sample()]).await;
+    let buffer = harness.open(GREETER, cx).await;
+    harness.build(cx);
+    assert_eq!(
+        harness.groups(&buffer, cx),
+        vec![
+            "build CS0029@9:22",
+            "build CS0103@10:26",
+            "build CS0219@8:12",
+            "build CS8618@4:18"
+        ]
+    );
+    assert_eq!(harness.counts(cx), (2, 2));
+
+    harness.push(GREETER, vec![lsp_diagnostic(10, 26, ERROR, "CS0103")], cx);
+
+    assert_eq!(
+        harness.groups(&buffer, cx),
+        vec![
+            "build CS0029@9:22",
+            "build CS0219@8:12",
+            "build CS8618@4:18",
+            "server CS0103@10:26"
+        ]
+    );
+    assert_eq!(
+        harness.counts(cx),
+        (2, 2),
+        "one real error counts once, not twice"
+    );
+
+    harness.push(GREETER, vec![], cx);
+
+    assert_eq!(
+        harness.groups(&buffer, cx),
+        vec![
+            "build CS0029@9:22",
+            "build CS0219@8:12",
+            "build CS8618@4:18"
+        ],
+        "the retired copy does not come back when the server clears its own"
+    );
+}
+
+#[gpui::test]
+async fn a_build_diagnostic_the_server_already_reported_is_retired_at_publish(
+    cx: &mut TestAppContext,
+) {
+    let (harness, cx) = setup(cx, vec![Script::sample()]).await;
+    let buffer = harness.open(GREETER, cx).await;
+    harness.push(GREETER, vec![lsp_diagnostic(10, 26, ERROR, "CS0103")], cx);
+
+    harness.build(cx);
+
+    assert_eq!(
+        harness.groups(&buffer, cx),
+        vec![
+            "build CS0029@9:22",
+            "build CS0219@8:12",
+            "build CS8618@4:18",
+            "server CS0103@10:26"
+        ]
+    );
+    assert_eq!(harness.counts(cx), (2, 2));
+}
+
+#[gpui::test]
+async fn a_diagnostic_with_another_code_or_column_is_kept(cx: &mut TestAppContext) {
+    let (harness, cx) = setup(cx, vec![Script::sample()]).await;
+    let buffer = harness.open(GREETER, cx).await;
+    harness.build(cx);
+
+    harness.push(
+        GREETER,
+        vec![
+            lsp_diagnostic(10, 20, ERROR, "CS0103"),
+            lsp_diagnostic(10, 26, ERROR, "CS9999"),
+        ],
+        cx,
+    );
+
+    let groups = harness.groups(&buffer, cx);
+    assert!(
+        groups.contains(&"build CS0103@10:26".to_string()),
+        "{groups:?}"
+    );
+    assert_eq!(groups.len(), 6, "{groups:?}");
+    assert_eq!(harness.counts(cx), (4, 2));
+}
+
+#[gpui::test]
+async fn the_first_edit_drops_the_build_diagnostics_of_the_file(cx: &mut TestAppContext) {
+    let (harness, cx) = setup(cx, vec![Script::both(), Script::both()]).await;
+    let buffer = harness.open(GREETER, cx).await;
+    harness.build(cx);
+    assert_eq!(harness.counts(cx), (5, 2));
+
+    buffer.update(cx, |buffer, cx| {
+        buffer.edit([(0..0, "// added\n")], None, cx)
+    });
+    cx.run_until_parked();
+
+    assert_eq!(harness.groups(&buffer, cx), Vec::<String>::new());
+    assert_eq!(harness.build_paths(cx), vec!["Syntax/Program.cs"]);
+    assert_eq!(
+        harness.counts(cx),
+        (3, 0),
+        "the other file keeps its diagnostics"
+    );
+
+    harness
+        .project
+        .update(cx, |project, cx| project.save_buffer(buffer.clone(), cx))
+        .await
+        .expect("the buffer saves");
+    cx.run_until_parked();
+    harness.build(cx);
+    assert_eq!(harness.counts(cx), (5, 2), "a later build publishes again");
+}
+
+#[gpui::test]
+async fn an_insert_above_then_save_then_a_language_server_pull_does_not_bring_them_back(
+    cx: &mut TestAppContext,
+) {
+    let (harness, cx) = setup(cx, vec![Script::sample()]).await;
+    let buffer = harness.open(GREETER, cx).await;
+    harness.build(cx);
+    harness.push(GREETER, vec![lsp_diagnostic(10, 26, ERROR, "CS0103")], cx);
+
+    buffer.update(cx, |buffer, cx| {
+        buffer.edit([(0..0, "// added\n")], None, cx)
+    });
+    harness
+        .project
+        .update(cx, |project, cx| project.save_buffer(buffer.clone(), cx))
+        .await
+        .expect("the buffer saves");
+    cx.run_until_parked();
+    harness.push(
+        GREETER,
+        vec![
+            lsp_diagnostic(11, 26, ERROR, "CS0103"),
+            lsp_diagnostic(2, 0, WARNING, "CS0168"),
+        ],
+        cx,
+    );
+
+    assert_eq!(
+        harness.groups(&buffer, cx),
+        vec!["server CS0103@11:26", "server CS0168@2:0"]
+    );
+    assert_eq!(harness.counts(cx), (1, 1));
+}
+
+#[gpui::test]
+async fn a_fixed_error_does_not_come_back_when_the_language_server_clears_it(
+    cx: &mut TestAppContext,
+) {
+    let (harness, cx) = setup(cx, vec![Script::sample()]).await;
+    let buffer = harness.open(GREETER, cx).await;
+    harness.build(cx);
+    harness.push(GREETER, vec![lsp_diagnostic(10, 26, ERROR, "CS0103")], cx);
+
+    buffer.update(cx, |buffer, cx| {
+        buffer.edit([(0..0, "// fixed\n")], None, cx)
+    });
+    cx.run_until_parked();
+    harness.push(GREETER, vec![], cx);
+
+    assert_eq!(harness.groups(&buffer, cx), Vec::<String>::new());
+    assert_eq!(harness.counts(cx), (0, 0));
+}
+
+#[gpui::test]
+async fn a_pull_that_swaps_which_error_is_reported_does_not_resurrect_the_build_copy(
+    cx: &mut TestAppContext,
+) {
+    // SYNTHETIC: error A on row 1 and error B on row 5 of Greeter.cs.
+    let lines = "/root/Lib/Greeter.cs(2,4): error CS0001: A [/root/Lib/Lib.csproj]\n\
+                 /root/Lib/Greeter.cs(6,4): error CS0002: B [/root/Lib/Lib.csproj]";
+    let (harness, cx) = setup(cx, vec![Script::of(lines, 1)]).await;
+    let buffer = harness.open(GREETER, cx).await;
+    harness.build(cx);
+
+    harness.push(GREETER, vec![lsp_diagnostic(1, 3, ERROR, "CS0001")], cx);
+    harness.push(GREETER, vec![lsp_diagnostic(5, 3, ERROR, "CS0002")], cx);
+
+    assert_eq!(harness.groups(&buffer, cx), vec!["server CS0002@5:3"]);
+    assert_eq!(harness.counts(cx), (1, 0));
+}
+
+#[gpui::test]
+async fn a_buffer_with_unsaved_edits_at_publish_time_is_not_published_and_is_counted_as_hidden(
+    cx: &mut TestAppContext,
+) {
+    let (harness, cx) = setup(cx, vec![Script::sample()]).await;
+    let buffer = harness.open(GREETER, cx).await;
+    buffer.update(cx, |buffer, cx| {
+        buffer.edit([(0..0, "// added\n")], None, cx)
+    });
+
+    harness.build(cx);
+
+    assert_eq!(harness.build_paths(cx), Vec::<String>::new());
+    assert_eq!(harness.groups(&buffer, cx), Vec::<String>::new());
+    assert_eq!(
+        harness.toast(&result_id(), cx).as_deref(),
+        Some(
+            "Build failed: dotnet build exited with code 1 (4 not shown: generated or edited files, or outside this project)"
+        )
+    );
+}
+
+#[gpui::test]
+async fn a_file_changed_on_disk_after_the_build_loses_its_diagnostics(cx: &mut TestAppContext) {
+    let (harness, cx) = setup(cx, vec![Script::both()]).await;
+    harness.build(cx);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert_eq!(
+        harness.build_paths(cx),
+        vec!["Lib/Greeter.cs", "Syntax/Program.cs"],
+        "the scan of the worktree is not a change"
+    );
+
+    harness
+        .fs
+        .save(GREETER.as_ref(), &"changed\n".into(), Default::default())
+        .await
+        .expect("the file saves");
+    cx.run_until_parked();
+
+    assert_eq!(harness.build_paths(cx), vec!["Syntax/Program.cs"]);
+    assert_eq!(harness.counts(cx), (3, 0));
+}
+
+#[gpui::test]
+async fn a_file_edited_or_saved_during_the_build_is_not_published(cx: &mut TestAppContext) {
+    let (script, release) = Script::both().held();
+    let (harness, cx) = setup(cx, vec![script]).await;
+    let buffer = harness.open(GREETER, cx).await;
+    harness.build(cx);
+
+    buffer.update(cx, |buffer, cx| {
+        buffer.edit([(0..0, "// added\n")], None, cx)
+    });
+    harness
+        .fs
+        .save(PROGRAM.as_ref(), &"changed\n".into(), Default::default())
+        .await
+        .expect("the file saves");
+    cx.run_until_parked();
+    release.send(()).ok();
+    cx.run_until_parked();
+
+    assert_eq!(harness.build_paths(cx), Vec::<String>::new());
+    assert_eq!(harness.counts(cx), (0, 0));
+    assert_eq!(
+        harness.toast(&result_id(), cx).as_deref(),
+        Some(
+            "Build failed: dotnet build exited with code 1 (7 not shown: generated or edited files, or outside this project)"
+        )
+    );
+}
+
+#[gpui::test]
+async fn closing_a_buffer_does_not_remove_build_diagnostics(cx: &mut TestAppContext) {
+    let (harness, cx) = setup(cx, vec![Script::sample()]).await;
+    let buffer = harness.open(GREETER, cx).await;
+    harness.build(cx);
+
+    drop(buffer);
+    cx.run_until_parked();
+
+    let still_open = harness.project.read_with(cx, |project, cx| {
+        let path = project.find_project_path(GREETER, cx).expect("a path");
+        project.get_open_buffer(&path, cx).is_some()
+    });
+    assert!(!still_open, "the buffer is closed");
+    assert_eq!(harness.build_paths(cx), vec!["Lib/Greeter.cs"]);
+    assert_eq!(harness.counts(cx), (2, 2));
+}
+
+fn offered_actions(cx: &mut VisualTestContext) -> Vec<&'static str> {
+    cx.update(|window, cx| {
+        let mut names: Vec<&'static str> = window
+            .available_actions(cx)
+            .iter()
+            .map(|action| action.name())
+            .filter(|name| name.starts_with("dotnet::"))
+            .collect();
+        names.sort_unstable();
+        names
+    })
+}
+
+const FOUR_ACTIONS: [&str; 4] = [
+    "dotnet::BuildProject",
+    "dotnet::BuildSolution",
+    "dotnet::ClearBuildProblems",
+    "dotnet::Restore",
+];
+
+#[gpui::test]
+async fn the_actions_are_offered_only_when_a_worktree_has_a_dotnet_root(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        AppState::test(cx);
+        editor::init(cx);
+        cx.set_global(db::AppDatabase::test_new());
+        crate::build_problems::init(cx);
+    });
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree("/root", tree()).await;
+    fs.insert_tree("/plain", json!({ "notes.txt": "not a .NET folder" }))
+        .await;
+    let dotnet_project = Project::test(fs.clone(), ["/root".as_ref()], cx).await;
+    let (multi_workspace, dotnet_cx) = cx
+        .add_window_view(|window, cx| MultiWorkspace::test_new(dotnet_project.clone(), window, cx));
+    let _ = multi_workspace;
+    dotnet_cx.run_until_parked();
+    assert_eq!(offered_actions(dotnet_cx), FOUR_ACTIONS);
+
+    let plain_project = Project::test(fs.clone(), ["/plain".as_ref()], cx).await;
+    let (_multi_workspace, plain_cx) = cx
+        .add_window_view(|window, cx| MultiWorkspace::test_new(plain_project.clone(), window, cx));
+    plain_cx.run_until_parked();
+    assert_eq!(offered_actions(plain_cx), Vec::<&str>::new());
+
+    fs.insert_file("/plain/P.csproj", b"<Project />".to_vec())
+        .await;
+    plain_cx.run_until_parked();
+    assert_eq!(offered_actions(plain_cx), FOUR_ACTIONS);
+
+    fs.remove_file("/plain/P.csproj".as_ref(), Default::default())
+        .await
+        .expect("the file is removed");
+    plain_cx.run_until_parked();
+    assert_eq!(offered_actions(plain_cx), Vec::<&str>::new());
+}
+
+#[gpui::test]
+async fn no_process_is_started_in_a_plain_workspace(cx: &mut TestAppContext) {
+    let launcher = Arc::new(ScriptedLauncher {
+        scripts: Mutex::new(VecDeque::from([Script::clean()])),
+        launched: Mutex::default(),
+        kills: Arc::default(),
+    });
+    cx.update(|cx| {
+        AppState::test(cx);
+        editor::init(cx);
+        cx.set_global(db::AppDatabase::test_new());
+        cx.set_global(TestLauncher(launcher.clone()));
+        crate::build_problems::init(cx);
+    });
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree("/plain", json!({ "notes.txt": "not a .NET folder" }))
+        .await;
+    let project = Project::test(fs, ["/plain".as_ref()], cx).await;
+    let (_multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    cx.run_until_parked();
+
+    cx.dispatch_action(BuildSolution);
+    cx.dispatch_action(Restore);
+    cx.run_until_parked();
+
+    assert!(
+        launcher
+            .launched
+            .lock()
+            .expect("the launch record is not poisoned")
+            .is_empty()
+    );
+}
+
+/// O1 of the design as a test: the Project Diagnostics panel opens a buffer for every path that has
+/// a diagnostic, but only the buffers on screen are registered with the language server.
+#[gpui::test]
+async fn the_panel_registers_only_visible_buffers_with_the_language_server(
+    cx: &mut TestAppContext,
+) {
+    const FILES: usize = 50;
+    // SYNTHETIC: one warning in each of 50 files.
+    let lines: String = (0..FILES)
+        .map(|index| {
+            format!(
+                "/root/Pkg{index}/File{index}.cs(31,4): warning CS8618: Non-nullable property [/root/Lib/Lib.csproj]\n"
+            )
+        })
+        .collect();
+    let mut root_tree = serde_json::Map::new();
+    root_tree.insert("App.slnx".into(), json!("<Solution />"));
+    root_tree.insert("Other.cs".into(), json!(panel_file_text()));
+    for index in 0..FILES {
+        root_tree.insert(
+            format!("Pkg{index}"),
+            json!({ format!("File{index}.cs"): panel_file_text() }),
+        );
+    }
+    let (harness, cx) = setup_tree(
+        cx,
+        serde_json::Value::Object(root_tree),
+        vec![Script::of(&lines, 0)],
+    )
+    .await;
+    let language_registry = harness
+        .project
+        .read_with(cx, |project, _| project.languages().clone());
+    language_registry.add(Arc::new(Language::new(
+        LanguageConfig {
+            name: "CSharp".into(),
+            matcher: Arc::new(LanguageMatcher {
+                path_suffixes: vec!["cs".into()],
+                ..LanguageMatcher::default()
+            }),
+            ..LanguageConfig::default()
+        },
+        None,
+    )));
+    let opened = Arc::new(Mutex::new(Vec::<String>::new()));
+    let mut fake_servers = language_registry.register_fake_lsp(
+        "CSharp",
+        FakeLspAdapter {
+            name: "roslyn",
+            initializer: Some(Box::new({
+                let opened = opened.clone();
+                move |server| {
+                    let opened = opened.clone();
+                    server.handle_notification::<lsp::notification::DidOpenTextDocument, _>(
+                        move |params, _| {
+                            opened
+                                .lock()
+                                .expect("the open record is not poisoned")
+                                .push(params.text_document.uri.to_string());
+                        },
+                    );
+                }
+            })),
+            ..FakeLspAdapter::default()
+        },
+    );
+    let (_other, _handle) = harness
+        .project
+        .update(cx, |project, cx| {
+            project.open_local_buffer_with_lsp("/root/Other.cs", cx)
+        })
+        .await
+        .expect("the file opens");
+    fake_servers.next().await.expect("the server starts");
+    cx.run_until_parked();
+    let panel_files_opened = || {
+        opened
+            .lock()
+            .expect("the open record is not poisoned")
+            .iter()
+            .filter(|uri| uri.contains("/Pkg"))
+            .count()
+    };
+
+    harness.build(cx);
+    assert_eq!(panel_files_opened(), 0, "publishing opens nothing");
+
+    cx.dispatch_action(diagnostics::Deploy);
+    for _ in 0..20 {
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+    }
+    let first_screen = panel_files_opened();
+    println!("W7 panel: {first_screen} of {FILES} files registered after Deploy");
+    assert!(first_screen > 0, "the visible files are registered");
+    assert!(first_screen < FILES, "the files below the screen are not");
+
+    let editor = harness
+        .workspace
+        .update(cx, |workspace, cx| {
+            workspace
+                .active_item(cx)
+                .and_then(|item| item.act_as::<editor::Editor>(cx))
+        })
+        .expect("the diagnostics editor is active");
+    let rows = editor.update_in(cx, |editor, _, cx| editor.max_point(cx).row().0);
+    let mut top = 0.0;
+    while top < f64::from(rows) {
+        top += 20.0;
+        editor.update_in(cx, |editor, window, cx| {
+            editor.set_scroll_position(gpui::point(0.0, top), window, cx);
+        });
+        for _ in 0..3 {
+            cx.executor().advance_clock(Duration::from_millis(100));
+            cx.run_until_parked();
+        }
+    }
+    println!(
+        "W7 panel: {} of {FILES} files registered after scrolling to the end",
+        panel_files_opened()
+    );
+    assert_eq!(panel_files_opened(), FILES);
+}
+
+fn panel_file_text() -> String {
+    (0..60).map(|line| format!("// line {line}\n")).collect()
+}
