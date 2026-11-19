@@ -1559,3 +1559,173 @@ mod tests {
         );
     }
 }
+
+// TEST stage, round 2: checks added by the tester.
+#[cfg(test)]
+mod tester_round_two {
+    use super::*;
+    use crate::{Solution, parse_launch_settings};
+    use pretty_assertions::assert_eq;
+
+    const TARGET_ROOT: &str = "/Users/matheussantos/Projects/zed-dotnet-target";
+
+    fn synthetic(profiles: Vec<LaunchProfile>) -> RunnableProject {
+        let project = ProjectFile::parse(
+            "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><OutputType>Exe</OutputType>\
+             <TargetFramework>net11.0</TargetFramework></PropertyGroup></Project>",
+        )
+        .unwrap();
+        runnable_project("App", "App/App.csproj", &project, Some(Ok(profiles))).unwrap()
+    }
+
+    fn bare_profile(name: &str) -> LaunchProfile {
+        LaunchProfile {
+            name: name.to_string(),
+            command_name: Some("Project".to_string()),
+            application_url: None,
+            environment_variables: Vec::new(),
+            non_string_environment_variables: Vec::new(),
+            launch_browser: false,
+            launch_url: None,
+            command_line_args: None,
+            working_directory: None,
+        }
+    }
+
+    // The whole pipeline on the real files of zed-dotnet-target (read from disk, not fixtures):
+    // the 19 projects of the .slnx give exactly the two runnable ones, each derived dll exists on
+    // disk (the target is built), and debug_launch for every entry is complete.
+    #[test]
+    fn the_real_target_gives_vendorcoreapi_and_apphost_and_their_dlls_exist() {
+        let root = std::path::Path::new(TARGET_ROOT);
+        let solution_text =
+            std::fs::read_to_string(root.join("VendorSmart.Core.Api.slnx")).unwrap();
+        let solution = Solution::parse("VendorSmart.Core.Api.slnx", &solution_text).unwrap();
+        assert_eq!(solution.projects().len(), 19);
+
+        let mut runnable = Vec::new();
+        for solution_project in solution.projects() {
+            let project_text = std::fs::read_to_string(root.join(&solution_project.path)).unwrap();
+            let project = ProjectFile::parse(&project_text).unwrap();
+            let directory = solution_project.path.rsplit_once('/').unwrap().0;
+            let settings = std::fs::read_to_string(
+                root.join(directory).join("Properties/launchSettings.json"),
+            )
+            .ok()
+            .map(|text| parse_launch_settings(&text).map_err(|error| error.to_string()));
+            runnable.extend(runnable_project(
+                &solution_project.name,
+                &solution_project.path,
+                &project,
+                settings,
+            ));
+        }
+
+        let names: Vec<&str> = runnable
+            .iter()
+            .map(|project| project.name.as_str())
+            .collect();
+        assert_eq!(names, vec!["VendorCoreApi", "VendorSmart.Core.Api.AppHost"]);
+        for project in &runnable {
+            let directory = root.join(project.project_path.rsplit_once('/').unwrap().0);
+            for entry in &project.entries {
+                assert!(
+                    entry.unavailable.is_none(),
+                    "{} {}",
+                    project.name,
+                    entry.name
+                );
+                let launch = debug_launch(project, entry, &directory.to_string_lossy(), &|name| {
+                    std::env::var(name).ok()
+                })
+                .unwrap();
+                assert!(
+                    std::path::Path::new(&launch.program).is_file(),
+                    "{} {}: {} does not exist",
+                    project.name,
+                    entry.name,
+                    launch.program
+                );
+                assert!(std::path::Path::new(&launch.cwd).is_dir());
+                assert!(
+                    launch
+                        .env
+                        .iter()
+                        .any(|(name, value)| name == "ASPNETCORE_URLS" && !value.is_empty()),
+                    "{} {} has no ASPNETCORE_URLS",
+                    project.name,
+                    entry.name
+                );
+            }
+        }
+        let default = select(&runnable, None).unwrap();
+        assert_eq!(
+            (default.0.name.as_str(), default.1.name.as_str()),
+            ("VendorCoreApi", "VendorCoreApi")
+        );
+    }
+
+    #[test]
+    fn percent_expansion_keeps_multibyte_text_intact() {
+        // synthetic
+        let environment = |name: &str| (name == "Ünï").then(|| "ü€".to_string());
+        assert_eq!(expand_references("é%Ünï%ß%", &environment), "éü€ß%");
+        assert_eq!(expand_references("日本%語%語", &environment), "日本%語%語");
+        assert_eq!(expand_references("%é", &environment), "%é");
+    }
+
+    #[test]
+    fn an_application_url_with_padding_and_a_trailing_semicolon_is_passed_trimmed_once() {
+        // synthetic
+        let mut padded = bare_profile("p");
+        padded.application_url =
+            Some("  http://localhost:5000;https://localhost:5001;  ".to_string());
+        let project = synthetic(vec![padded]);
+
+        let launch = debug_launch(&project, &project.entries[0], "/r/App", &|_| None).unwrap();
+
+        assert_eq!(
+            launch.env[0],
+            (
+                "ASPNETCORE_URLS".to_string(),
+                "http://localhost:5000;https://localhost:5001;".to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn an_absolute_working_directory_replaces_the_project_directory() {
+        // synthetic
+        let mut absolute = bare_profile("p");
+        absolute.working_directory = Some("/var/data".to_string());
+        let project = synthetic(vec![absolute]);
+
+        assert_eq!(
+            working_directory("/r/App", &project.entries[0]),
+            "/var/data"
+        );
+    }
+
+    #[test]
+    fn a_stored_default_entry_falls_back_when_the_project_now_has_profiles() {
+        // synthetic
+        let project = synthetic(vec![bare_profile("http")]);
+        let stored = LaunchSelection {
+            project_path: "App/App.csproj".to_string(),
+            profile: None,
+        };
+
+        let (_, entry) = select(std::slice::from_ref(&project), Some(&stored)).unwrap();
+
+        assert_eq!(entry.name, "http");
+    }
+
+    #[test]
+    fn an_unbalanced_quote_in_the_arguments_runs_to_the_end_like_dotnet() {
+        // synthetic
+        assert_eq!(split_command_line("--a \"b c"), vec!["--a", "b c"]);
+        assert_eq!(split_command_line("\"\""), vec![""]);
+        assert_eq!(split_command_line("   "), Vec::<String>::new());
+        assert_eq!(split_command_line("--名前=日 本"), vec!["--名前=日", "本"]);
+    }
+}

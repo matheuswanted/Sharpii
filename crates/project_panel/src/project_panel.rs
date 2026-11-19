@@ -16,7 +16,10 @@ use editor::{
     },
 };
 // dotnet-fork:
-use dotnet_ui::{RowRole, RowState, SolutionChoice, SolutionLayouts, SolutionView};
+use dotnet_ui::{
+    LaunchProfiles, RowRole, RowState, SolutionChoice, SolutionLayouts, SolutionView,
+    render_launch_control,
+};
 use file_icons::FileIcons;
 use fs::TrashId;
 use git;
@@ -178,6 +181,8 @@ pub struct ProjectPanel {
     state: State,
     // dotnet-fork:
     solution_view: SolutionView,
+    // dotnet-fork:
+    launch_profiles: Entity<LaunchProfiles>,
 }
 
 struct UpdateVisibleEntriesTask {
@@ -944,6 +949,8 @@ impl ProjectPanel {
                 update_visible_entries_task: Default::default(),
                 // dotnet-fork:
                 solution_view: SolutionView::new(),
+                // dotnet-fork:
+                launch_profiles: cx.new(|_| LaunchProfiles::new(workspace.weak_handle())),
                 undo_manager: UndoManager::new(
                     workspace.weak_handle(),
                     weak_project_panel,
@@ -953,6 +960,9 @@ impl ProjectPanel {
             };
             // dotnet-fork:
             this.restore_solution_choices(cx);
+            // dotnet-fork:
+            cx.observe(&this.launch_profiles, |_, _, cx| cx.notify())
+                .detach();
             this.update_visible_entries(None, false, false, window, cx);
 
             this
@@ -4965,14 +4975,23 @@ impl ProjectPanel {
 
         // dotnet-fork:
         let mut solution_requests = HashMap::default();
+        let mut launch_refreshes = Vec::new();
         for worktree in project.visible_worktrees(cx) {
             let worktree = worktree.read(cx);
             let worktree_id = worktree.id();
             let local_fs = worktree.is_local().then(|| project.fs().clone());
+            let snapshot = worktree.snapshot();
             let (solution_files, request) =
                 self.solution_view
-                    .prepare(worktree_id, &worktree.snapshot(), local_fs, hide_root);
+                    .prepare(worktree_id, &snapshot, local_fs.clone(), hide_root);
             let choice = self.solution_view.choice(worktree_id).cloned();
+            launch_refreshes.push((
+                worktree_id,
+                snapshot,
+                local_fs,
+                solution_files.clone(),
+                choice.as_ref().map(|choice| choice.solution_file.clone()),
+            ));
             if !solution_files.is_empty() || choice.is_some() {
                 new_state
                     .solution
@@ -4981,6 +5000,22 @@ impl ProjectPanel {
             if let Some(request) = request {
                 solution_requests.insert(worktree_id, request);
             }
+        }
+
+        // dotnet-fork:
+        for (worktree_id, snapshot, local_fs, solution_files, chosen_solution) in launch_refreshes {
+            self.launch_profiles
+                .update(cx, |launch, cx| match local_fs {
+                    Some(fs) if !solution_files.is_empty() => launch.refresh(
+                        worktree_id,
+                        &snapshot,
+                        fs,
+                        &solution_files,
+                        chosen_solution.as_deref(),
+                        cx,
+                    ),
+                    _ => launch.forget(worktree_id, cx),
+                });
         }
 
         let visible_entries_task = cx.spawn_in(window, async move |this, cx| {
@@ -6758,6 +6793,11 @@ impl ProjectPanel {
                 )
             });
         // dotnet-fork:
+        let launch_control = (!is_sticky && path.is_empty())
+            .then(|| render_launch_control(&self.launch_profiles, worktree_id, cx))
+            .flatten();
+        let has_launch_control = launch_control.is_some();
+        // dotnet-fork:
         let project_row = match details.solution.as_ref().map(|row| &row.role) {
             Some(RowRole::Project { project_file, .. }) if !is_sticky => Some(*project_file),
             _ => None,
@@ -7164,7 +7204,8 @@ impl ProjectPanel {
                             || diagnostic_count.is_some()
                             || git_indicator.is_some()
                             // dotnet-fork:
-                            || solution_toggle.is_some(),
+                            || solution_toggle.is_some()
+                            || launch_control.is_some(),
                         |this| {
                             let symlink_element = canonical_path.map(|path| {
                                 div()
@@ -7186,7 +7227,10 @@ impl ProjectPanel {
                             this.end_slot::<AnyElement>(
                                 h_flex()
                                     .gap_1()
-                                    .flex_none()
+                                    // dotnet-fork: with the launcher the slot may shrink, down to the
+                                    // control's minimum width (its trigger gives way first).
+                                    .when(!has_launch_control, |this| this.flex_none())
+                                    .when(has_launch_control, |this| this.min_w_0())
                                     .pr_3()
                                     .when_some(diagnostic_count, |this, count| {
                                         this.when(count.error_count > 0, |this| {
@@ -7223,7 +7267,11 @@ impl ProjectPanel {
                                     })
                                     .when_some(symlink_element, |this, el| this.child(el))
                                     // dotnet-fork:
-                                    .when_some(solution_toggle, |this, toggle| this.child(toggle))
+                                    .when_some(launch_control, |this, control| this.child(control))
+                                    // dotnet-fork:
+                                    .when_some(solution_toggle, |this, toggle| {
+                                        this.child(div().flex_none().child(toggle))
+                                    })
                                     .into_any_element(),
                             )
                         },
@@ -7337,6 +7385,14 @@ impl ProjectPanel {
                     } else {
                         h_flex()
                             .h_6()
+                            // dotnet-fork: the launcher's buttons must stay in view, so the root
+                            // label is clipped before they are.
+                            .when(has_launch_control, |this| {
+                                this.w_0()
+                                    .flex_grow_1()
+                                    .overflow_hidden()
+                                    .debug_selector(|| "root-label".into())
+                            })
                             .map(|this| match self.state.ancestors.get(&entry_id) {
                                 Some(folded_ancestors) => {
                                     this.children(self.render_folder_elements(
@@ -9100,6 +9156,9 @@ fn explain_move_error(err: anyhow::Error, names: Option<&(String, String)>) -> a
 
 #[cfg(test)]
 mod project_panel_tests;
+// dotnet-fork:
+#[cfg(test)]
+mod launch_profile_tests;
 // dotnet-fork:
 #[cfg(test)]
 mod solution_mode_tests;
