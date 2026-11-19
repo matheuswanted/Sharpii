@@ -1,0 +1,212 @@
+[
+ {
+  "range": {
+   "start": {
+    "line": 143,
+    "character": 22
+   },
+   "end": {
+    "line": 143,
+    "character": 81
+   }
+  },
+  "command": {
+   "title": "Run Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.IntegrationTest/Endpoint/ManagersTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 143,
+       "character": 22
+      },
+      "end": {
+       "line": 143,
+       "character": 81
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 143,
+    "character": 22
+   },
+   "end": {
+    "line": 143,
+    "character": 81
+   }
+  },
+  "command": {
+   "title": "Debug Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.IntegrationTest/Endpoint/ManagersTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 143,
+       "character": 22
+      },
+      "end": {
+       "line": 143,
+       "character": 81
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 220,
+    "character": 22
+   },
+   "end": {
+    "line": 220,
+    "character": 77
+   }
+  },
+  "command": {
+   "title": "Run Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.IntegrationTest/Endpoint/ManagersTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 220,
+       "character": 22
+      },
+      "end": {
+       "line": 220,
+       "character": 77
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 220,
+    "character": 22
+   },
+   "end": {
+    "line": 220,
+    "character": 77
+   }
+  },
+  "command": {
+   "title": "Debug Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.IntegrationTest/Endpoint/ManagersTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 220,
+       "character": 22
+      },
+      "end": {
+       "line": 220,
+       "character": 77
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 8,
+    "character": 13
+   },
+   "end": {
+    "line": 8,
+    "character": 25
+   }
+  },
+  "command": {
+   "title": "Run All Tests",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.IntegrationTest/Endpoint/ManagersTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 8,
+       "character": 13
+      },
+      "end": {
+       "line": 8,
+       "character": 25
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 8,
+    "character": 13
+   },
+   "end": {
+    "line": 8,
+    "character": 25
+   }
+  },
+  "command": {
+   "title": "Debug All Tests",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.IntegrationTest/Endpoint/ManagersTest.cs"
+     },
+     "range": {
+      "start": {
+       "line": 8,
+       "character": 13
+      },
+      "end": {
+       "line": 8,
+       "character": 25
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ }
+]

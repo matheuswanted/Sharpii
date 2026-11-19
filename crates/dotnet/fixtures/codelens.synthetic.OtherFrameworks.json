@@ -1,0 +1,352 @@
+[
+ {
+  "range": {
+   "start": {
+    "line": 6,
+    "character": 39
+   },
+   "end": {
+    "line": 6,
+    "character": 48
+   }
+  },
+  "command": {
+   "title": "Run Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W1/synthetic-lens-project/OtherFrameworks.cs"
+     },
+     "range": {
+      "start": {
+       "line": 6,
+       "character": 39
+      },
+      "end": {
+       "line": 6,
+       "character": 48
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 6,
+    "character": 39
+   },
+   "end": {
+    "line": 6,
+    "character": 48
+   }
+  },
+  "command": {
+   "title": "Debug Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W1/synthetic-lens-project/OtherFrameworks.cs"
+     },
+     "range": {
+      "start": {
+       "line": 6,
+       "character": 39
+      },
+      "end": {
+       "line": 6,
+       "character": 48
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 10,
+    "character": 16
+   },
+   "end": {
+    "line": 10,
+    "character": 25
+   }
+  },
+  "command": {
+   "title": "Run Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W1/synthetic-lens-project/OtherFrameworks.cs"
+     },
+     "range": {
+      "start": {
+       "line": 10,
+       "character": 16
+      },
+      "end": {
+       "line": 10,
+       "character": 25
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 10,
+    "character": 16
+   },
+   "end": {
+    "line": 10,
+    "character": 25
+   }
+  },
+  "command": {
+   "title": "Debug Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W1/synthetic-lens-project/OtherFrameworks.cs"
+     },
+     "range": {
+      "start": {
+       "line": 10,
+       "character": 16
+      },
+      "end": {
+       "line": 10,
+       "character": 25
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 16,
+    "character": 74
+   },
+   "end": {
+    "line": 16,
+    "character": 86
+   }
+  },
+  "command": {
+   "title": "Run Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W1/synthetic-lens-project/OtherFrameworks.cs"
+     },
+     "range": {
+      "start": {
+       "line": 16,
+       "character": 74
+      },
+      "end": {
+       "line": 16,
+       "character": 86
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 16,
+    "character": 74
+   },
+   "end": {
+    "line": 16,
+    "character": 86
+   }
+  },
+  "command": {
+   "title": "Debug Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W1/synthetic-lens-project/OtherFrameworks.cs"
+     },
+     "range": {
+      "start": {
+       "line": 16,
+       "character": 74
+      },
+      "end": {
+       "line": 16,
+       "character": 86
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 4,
+    "character": 13
+   },
+   "end": {
+    "line": 4,
+    "character": 23
+   }
+  },
+  "command": {
+   "title": "Run All Tests",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W1/synthetic-lens-project/OtherFrameworks.cs"
+     },
+     "range": {
+      "start": {
+       "line": 4,
+       "character": 13
+      },
+      "end": {
+       "line": 4,
+       "character": 23
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 4,
+    "character": 13
+   },
+   "end": {
+    "line": 4,
+    "character": 23
+   }
+  },
+  "command": {
+   "title": "Debug All Tests",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W1/synthetic-lens-project/OtherFrameworks.cs"
+     },
+     "range": {
+      "start": {
+       "line": 4,
+       "character": 13
+      },
+      "end": {
+       "line": 4,
+       "character": 23
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 14,
+    "character": 13
+   },
+   "end": {
+    "line": 14,
+    "character": 24
+   }
+  },
+  "command": {
+   "title": "Run All Tests",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W1/synthetic-lens-project/OtherFrameworks.cs"
+     },
+     "range": {
+      "start": {
+       "line": 14,
+       "character": 13
+      },
+      "end": {
+       "line": 14,
+       "character": 24
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 14,
+    "character": 13
+   },
+   "end": {
+    "line": 14,
+    "character": 24
+   }
+  },
+  "command": {
+   "title": "Debug All Tests",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W1/synthetic-lens-project/OtherFrameworks.cs"
+     },
+     "range": {
+      "start": {
+       "line": 14,
+       "character": 13
+      },
+      "end": {
+       "line": 14,
+       "character": 24
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ }
+]

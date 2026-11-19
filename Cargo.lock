@@ -5113,6 +5113,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "dotnet_ui"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "dap",
+ "dotnet",
+ "editor",
+ "futures 0.3.34",
+ "gpui",
+ "language",
+ "log",
+ "lsp",
+ "project",
+ "serde_json",
+ "task",
+ "terminal",
+ "terminal_view",
+ "text",
+ "util",
+ "workspace",
+ "zed_actions",
+]
+
+[[package]]
 name = "downcast-rs"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -22566,6 +22590,7 @@ dependencies = [
  "debugger_ui",
  "dev_container",
  "diagnostics",
+ "dotnet_ui",
  "edit_prediction",
  "edit_prediction_ui",
  "editor",

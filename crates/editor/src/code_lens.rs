@@ -1,10 +1,13 @@
-use std::sync::Arc;
+// dotnet-fork:
+use std::{rc::Rc, sync::Arc};
 
 use collections::{HashMap, HashSet};
 use futures::{StreamExt as _, stream::FuturesUnordered};
-use gpui::{MouseButton, SharedString, Task, TaskExt, WeakEntity};
+// dotnet-fork:
+use gpui::{App, Entity, Global, MouseButton, SharedString, Task, TaskExt, WeakEntity};
 use itertools::Itertools;
-use language::{BufferId, ClientCommand};
+// dotnet-fork:
+use language::{Anchor as BufferAnchor, Buffer, BufferId, ClientCommand};
 use multi_buffer::{Anchor, BufferOffset, MultiBufferRow, MultiBufferSnapshot, ToPoint as _};
 use project::{CodeAction, TaskSourceKind, lsp_store::code_lens::CodeLensActions};
 use task::TaskContext;
@@ -58,6 +61,32 @@ impl Default for CodeLensState {
     }
 }
 
+// dotnet-fork: lets a crate that depends on `editor` claim a code lens command before the language
+// server adapter is asked.
+pub struct ClientCommandRequest<'a> {
+    pub command: &'a str,
+    pub arguments: &'a [serde_json::Value],
+    pub buffer: Entity<Buffer>,
+    pub position: BufferAnchor,
+    pub workspace: Entity<workspace::Workspace>,
+}
+
+type ClientCommandHandler = Rc<dyn Fn(&ClientCommandRequest, &mut Window, &mut App) -> bool>;
+
+#[derive(Default)]
+struct ClientCommandHandlers(Vec<ClientCommandHandler>);
+
+impl Global for ClientCommandHandlers {}
+
+pub fn register_client_command_handler(
+    handler: impl Fn(&ClientCommandRequest, &mut Window, &mut App) -> bool + 'static,
+    cx: &mut App,
+) {
+    cx.default_global::<ClientCommandHandlers>()
+        .0
+        .push(Rc::new(handler));
+}
+
 pub(super) fn try_handle_client_command(
     action: &CodeAction,
     editor: &mut Editor,
@@ -70,6 +99,24 @@ pub(super) fn try_handle_client_command(
     };
 
     let arguments = command.arguments.as_deref().unwrap_or_default();
+    // dotnet-fork: registered handlers see the command first.
+    if let Some(buffer) = editor
+        .buffer()
+        .read(cx)
+        .buffer(action.range.start.buffer_id)
+    {
+        let request = ClientCommandRequest {
+            command: &command.command,
+            arguments,
+            buffer,
+            position: action.range.start,
+            workspace: workspace.clone(),
+        };
+        let handlers = cx.default_global::<ClientCommandHandlers>().0.clone();
+        if handlers.iter().any(|handler| handler(&request, window, cx)) {
+            return true;
+        }
+    }
     let project = workspace.read(cx).project().clone();
     let path_style = workspace.read(cx).path_style(cx);
     let client_command = project
@@ -739,7 +786,10 @@ fn build_code_lens_renderer(line: CodeLensLine, editor: WeakEntity<Editor>) -> R
 
 #[cfg(test)]
 mod tests {
+    // dotnet-fork:
     use std::{
+        cell::RefCell,
+        rc::Rc,
         sync::{Arc, Mutex},
         time::Duration,
     };
@@ -755,7 +805,8 @@ mod tests {
     use multi_buffer::{MultiBuffer, MultiBufferRow, PathKey, ToPoint as _};
     use text::Point;
 
-    use super::{CODE_LENS_SEPARATOR, displayed_title};
+    // dotnet-fork:
+    use super::{CODE_LENS_SEPARATOR, displayed_title, try_handle_client_command};
     use crate::{
         DisplayRow, Editor, LSP_REQUEST_DEBOUNCE_TIMEOUT,
         display_map::Block,
@@ -836,6 +887,125 @@ mod tests {
                 "both lenses should render their server-provided titles"
             );
         });
+    }
+
+    // dotnet-fork:
+    #[gpui::test]
+    async fn test_client_command_handlers_see_the_command_first(cx: &mut TestAppContext) {
+        init_test(cx, |_| {});
+        update_test_editor_settings(cx, &|settings| {
+            settings.code_lens = Some(CodeLens::On);
+        });
+
+        let mut cx = EditorLspTestContext::new_typescript(
+            lsp::ServerCapabilities {
+                code_lens_provider: Some(lsp::CodeLensOptions {
+                    resolve_provider: None,
+                }),
+                ..lsp::ServerCapabilities::default()
+            },
+            cx,
+        )
+        .await;
+
+        let mut code_lens_request =
+            cx.set_request_handler::<lsp::request::CodeLensRequest, _, _>(move |_, _, _| async {
+                Ok(Some(vec![
+                    lsp::CodeLens {
+                        range: lsp::Range::new(lsp::Position::new(0, 0), lsp::Position::new(0, 19)),
+                        command: Some(lsp::Command {
+                            title: "Run Test".to_owned(),
+                            command: "dotnet.test.run".to_owned(),
+                            arguments: Some(vec![serde_json::json!({ "attachDebugger": true })]),
+                        }),
+                        data: None,
+                    },
+                    lsp::CodeLens {
+                        range: lsp::Range::new(lsp::Position::new(1, 0), lsp::Position::new(1, 19)),
+                        command: Some(lsp::Command {
+                            title: "Other".to_owned(),
+                            command: "other.command".to_owned(),
+                            arguments: None,
+                        }),
+                        data: None,
+                    },
+                ]))
+            });
+
+        cx.set_state("ˇfunction hello() {}\nfunction world() {}");
+        assert!(
+            code_lens_request.next().await.is_some(),
+            "should have received a code lens request"
+        );
+        cx.run_until_parked();
+
+        let (test_action, other_action) = cx.editor(|editor, _, cx| {
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            let mut blocks = editor
+                .code_lens
+                .as_ref()
+                .map(|state| state.blocks.values().flatten().collect::<Vec<_>>())
+                .unwrap_or_default();
+            blocks.sort_by_key(|block| block.anchor.to_point(&snapshot).row);
+            let mut actions = blocks
+                .into_iter()
+                .flat_map(|block| block.line.items.iter().map(|item| item.action.clone()));
+            (
+                actions.next().expect("a lens on the first row"),
+                actions.next().expect("a lens on the second row"),
+            )
+        });
+
+        let workspace = cx.workspace.clone();
+        let handled_by_default = cx.update_editor(|editor, window, cx| {
+            try_handle_client_command(&test_action, editor, &workspace, window, cx)
+        });
+        assert!(
+            !handled_by_default,
+            "with no handler registered the command is not claimed"
+        );
+
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        cx.update(|_, cx| {
+            let seen = seen.clone();
+            crate::register_client_command_handler(
+                move |request, _, _| {
+                    seen.borrow_mut().push((
+                        request.command.to_string(),
+                        request.arguments.to_vec(),
+                        request.position,
+                    ));
+                    request.command == "dotnet.test.run"
+                },
+                cx,
+            );
+        });
+
+        let handled = cx.update_editor(|editor, window, cx| {
+            try_handle_client_command(&test_action, editor, &workspace, window, cx)
+        });
+        assert!(handled, "the registered handler claims dotnet.test.run");
+        assert_eq!(
+            *seen.borrow(),
+            [(
+                "dotnet.test.run".to_string(),
+                vec![serde_json::json!({ "attachDebugger": true })],
+                test_action.range.start,
+            )]
+        );
+
+        let other_handled = cx.update_editor(|editor, window, cx| {
+            try_handle_client_command(&other_action, editor, &workspace, window, cx)
+        });
+        assert!(
+            !other_handled,
+            "a command the handlers do not claim falls through unchanged"
+        );
+        assert_eq!(
+            seen.borrow().len(),
+            2,
+            "the handler was offered both commands"
+        );
     }
 
     #[gpui::test]

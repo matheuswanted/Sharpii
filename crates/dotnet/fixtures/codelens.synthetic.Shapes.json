@@ -1,0 +1,1262 @@
+[
+ {
+  "range": {
+   "start": {
+    "line": 6,
+    "character": 23
+   },
+   "end": {
+    "line": 6,
+    "character": 40
+   }
+  },
+  "command": {
+   "title": "Run Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W1/synthetic-lens-project/Shapes.cs"
+     },
+     "range": {
+      "start": {
+       "line": 6,
+       "character": 23
+      },
+      "end": {
+       "line": 6,
+       "character": 40
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 6,
+    "character": 23
+   },
+   "end": {
+    "line": 6,
+    "character": 40
+   }
+  },
+  "command": {
+   "title": "Debug Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W1/synthetic-lens-project/Shapes.cs"
+     },
+     "range": {
+      "start": {
+       "line": 6,
+       "character": 23
+      },
+      "end": {
+       "line": 6,
+       "character": 40
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 15,
+    "character": 31
+   },
+   "end": {
+    "line": 15,
+    "character": 43
+   }
+  },
+  "command": {
+   "title": "Run Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W1/synthetic-lens-project/Shapes.cs"
+     },
+     "range": {
+      "start": {
+       "line": 15,
+       "character": 31
+      },
+      "end": {
+       "line": 15,
+       "character": 43
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 15,
+    "character": 31
+   },
+   "end": {
+    "line": 15,
+    "character": 43
+   }
+  },
+  "command": {
+   "title": "Debug Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W1/synthetic-lens-project/Shapes.cs"
+     },
+     "range": {
+      "start": {
+       "line": 15,
+       "character": 31
+      },
+      "end": {
+       "line": 15,
+       "character": 43
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 18,
+    "character": 27
+   },
+   "end": {
+    "line": 18,
+    "character": 38
+   }
+  },
+  "command": {
+   "title": "Run Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W1/synthetic-lens-project/Shapes.cs"
+     },
+     "range": {
+      "start": {
+       "line": 18,
+       "character": 27
+      },
+      "end": {
+       "line": 18,
+       "character": 38
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 18,
+    "character": 27
+   },
+   "end": {
+    "line": 18,
+    "character": 38
+   }
+  },
+  "command": {
+   "title": "Debug Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W1/synthetic-lens-project/Shapes.cs"
+     },
+     "range": {
+      "start": {
+       "line": 18,
+       "character": 27
+      },
+      "end": {
+       "line": 18,
+       "character": 38
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 23,
+    "character": 20
+   },
+   "end": {
+    "line": 23,
+    "character": 30
+   }
+  },
+  "command": {
+   "title": "Run Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W1/synthetic-lens-project/Shapes.cs"
+     },
+     "range": {
+      "start": {
+       "line": 23,
+       "character": 20
+      },
+      "end": {
+       "line": 23,
+       "character": 30
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 23,
+    "character": 20
+   },
+   "end": {
+    "line": 23,
+    "character": 30
+   }
+  },
+  "command": {
+   "title": "Debug Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W1/synthetic-lens-project/Shapes.cs"
+     },
+     "range": {
+      "start": {
+       "line": 23,
+       "character": 20
+      },
+      "end": {
+       "line": 23,
+       "character": 30
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 25,
+    "character": 27
+   },
+   "end": {
+    "line": 25,
+    "character": 37
+   }
+  },
+  "command": {
+   "title": "Run Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W1/synthetic-lens-project/Shapes.cs"
+     },
+     "range": {
+      "start": {
+       "line": 25,
+       "character": 27
+      },
+      "end": {
+       "line": 25,
+       "character": 37
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 25,
+    "character": 27
+   },
+   "end": {
+    "line": 25,
+    "character": 37
+   }
+  },
+  "command": {
+   "title": "Debug Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W1/synthetic-lens-project/Shapes.cs"
+     },
+     "range": {
+      "start": {
+       "line": 25,
+       "character": 27
+      },
+      "end": {
+       "line": 25,
+       "character": 37
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 30,
+    "character": 27
+   },
+   "end": {
+    "line": 30,
+    "character": 45
+   }
+  },
+  "command": {
+   "title": "Run Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W1/synthetic-lens-project/Shapes.cs"
+     },
+     "range": {
+      "start": {
+       "line": 30,
+       "character": 27
+      },
+      "end": {
+       "line": 30,
+       "character": 45
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 30,
+    "character": 27
+   },
+   "end": {
+    "line": 30,
+    "character": 45
+   }
+  },
+  "command": {
+   "title": "Debug Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W1/synthetic-lens-project/Shapes.cs"
+     },
+     "range": {
+      "start": {
+       "line": 30,
+       "character": 27
+      },
+      "end": {
+       "line": 30,
+       "character": 45
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 35,
+    "character": 27
+   },
+   "end": {
+    "line": 35,
+    "character": 42
+   }
+  },
+  "command": {
+   "title": "Run Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W1/synthetic-lens-project/Shapes.cs"
+     },
+     "range": {
+      "start": {
+       "line": 35,
+       "character": 27
+      },
+      "end": {
+       "line": 35,
+       "character": 42
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 35,
+    "character": 27
+   },
+   "end": {
+    "line": 35,
+    "character": 42
+   }
+  },
+  "command": {
+   "title": "Debug Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W1/synthetic-lens-project/Shapes.cs"
+     },
+     "range": {
+      "start": {
+       "line": 35,
+       "character": 27
+      },
+      "end": {
+       "line": 35,
+       "character": 42
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 40,
+    "character": 27
+   },
+   "end": {
+    "line": 40,
+    "character": 36
+   }
+  },
+  "command": {
+   "title": "Run Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W1/synthetic-lens-project/Shapes.cs"
+     },
+     "range": {
+      "start": {
+       "line": 40,
+       "character": 27
+      },
+      "end": {
+       "line": 40,
+       "character": 36
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 40,
+    "character": 27
+   },
+   "end": {
+    "line": 40,
+    "character": 36
+   }
+  },
+  "command": {
+   "title": "Debug Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W1/synthetic-lens-project/Shapes.cs"
+     },
+     "range": {
+      "start": {
+       "line": 40,
+       "character": 27
+      },
+      "end": {
+       "line": 40,
+       "character": 36
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 45,
+    "character": 27
+   },
+   "end": {
+    "line": 45,
+    "character": 36
+   }
+  },
+  "command": {
+   "title": "Run Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W1/synthetic-lens-project/Shapes.cs"
+     },
+     "range": {
+      "start": {
+       "line": 45,
+       "character": 27
+      },
+      "end": {
+       "line": 45,
+       "character": 36
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 45,
+    "character": 27
+   },
+   "end": {
+    "line": 45,
+    "character": 36
+   }
+  },
+  "command": {
+   "title": "Debug Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W1/synthetic-lens-project/Shapes.cs"
+     },
+     "range": {
+      "start": {
+       "line": 45,
+       "character": 27
+      },
+      "end": {
+       "line": 45,
+       "character": 36
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 50,
+    "character": 27
+   },
+   "end": {
+    "line": 50,
+    "character": 37
+   }
+  },
+  "command": {
+   "title": "Run Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W1/synthetic-lens-project/Shapes.cs"
+     },
+     "range": {
+      "start": {
+       "line": 50,
+       "character": 27
+      },
+      "end": {
+       "line": 50,
+       "character": 37
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 50,
+    "character": 27
+   },
+   "end": {
+    "line": 50,
+    "character": 37
+   }
+  },
+  "command": {
+   "title": "Debug Test",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W1/synthetic-lens-project/Shapes.cs"
+     },
+     "range": {
+      "start": {
+       "line": 50,
+       "character": 27
+      },
+      "end": {
+       "line": 50,
+       "character": 37
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 4,
+    "character": 13
+   },
+   "end": {
+    "line": 4,
+    "character": 33
+   }
+  },
+  "command": {
+   "title": "Run All Tests",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W1/synthetic-lens-project/Shapes.cs"
+     },
+     "range": {
+      "start": {
+       "line": 4,
+       "character": 13
+      },
+      "end": {
+       "line": 4,
+       "character": 33
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 4,
+    "character": 13
+   },
+   "end": {
+    "line": 4,
+    "character": 33
+   }
+  },
+  "command": {
+   "title": "Debug All Tests",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W1/synthetic-lens-project/Shapes.cs"
+     },
+     "range": {
+      "start": {
+       "line": 4,
+       "character": 13
+      },
+      "end": {
+       "line": 4,
+       "character": 33
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 11,
+    "character": 17
+   },
+   "end": {
+    "line": 11,
+    "character": 22
+   }
+  },
+  "command": {
+   "title": "Run All Tests",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W1/synthetic-lens-project/Shapes.cs"
+     },
+     "range": {
+      "start": {
+       "line": 11,
+       "character": 17
+      },
+      "end": {
+       "line": 11,
+       "character": 22
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 11,
+    "character": 17
+   },
+   "end": {
+    "line": 11,
+    "character": 22
+   }
+  },
+  "command": {
+   "title": "Debug All Tests",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W1/synthetic-lens-project/Shapes.cs"
+     },
+     "range": {
+      "start": {
+       "line": 11,
+       "character": 17
+      },
+      "end": {
+       "line": 11,
+       "character": 22
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 13,
+    "character": 21
+   },
+   "end": {
+    "line": 13,
+    "character": 26
+   }
+  },
+  "command": {
+   "title": "Run All Tests",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W1/synthetic-lens-project/Shapes.cs"
+     },
+     "range": {
+      "start": {
+       "line": 13,
+       "character": 21
+      },
+      "end": {
+       "line": 13,
+       "character": 26
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 13,
+    "character": 21
+   },
+   "end": {
+    "line": 13,
+    "character": 26
+   }
+  },
+  "command": {
+   "title": "Debug All Tests",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W1/synthetic-lens-project/Shapes.cs"
+     },
+     "range": {
+      "start": {
+       "line": 13,
+       "character": 21
+      },
+      "end": {
+       "line": 13,
+       "character": 26
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 28,
+    "character": 17
+   },
+   "end": {
+    "line": 28,
+    "character": 29
+   }
+  },
+  "command": {
+   "title": "Run All Tests",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W1/synthetic-lens-project/Shapes.cs"
+     },
+     "range": {
+      "start": {
+       "line": 28,
+       "character": 17
+      },
+      "end": {
+       "line": 28,
+       "character": 29
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 28,
+    "character": 17
+   },
+   "end": {
+    "line": 28,
+    "character": 29
+   }
+  },
+  "command": {
+   "title": "Debug All Tests",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W1/synthetic-lens-project/Shapes.cs"
+     },
+     "range": {
+      "start": {
+       "line": 28,
+       "character": 17
+      },
+      "end": {
+       "line": 28,
+       "character": 29
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 33,
+    "character": 26
+   },
+   "end": {
+    "line": 33,
+    "character": 35
+   }
+  },
+  "command": {
+   "title": "Run All Tests",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W1/synthetic-lens-project/Shapes.cs"
+     },
+     "range": {
+      "start": {
+       "line": 33,
+       "character": 26
+      },
+      "end": {
+       "line": 33,
+       "character": 35
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 33,
+    "character": 26
+   },
+   "end": {
+    "line": 33,
+    "character": 35
+   }
+  },
+  "command": {
+   "title": "Debug All Tests",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W1/synthetic-lens-project/Shapes.cs"
+     },
+     "range": {
+      "start": {
+       "line": 33,
+       "character": 26
+      },
+      "end": {
+       "line": 33,
+       "character": 35
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 38,
+    "character": 17
+   },
+   "end": {
+    "line": 38,
+    "character": 29
+   }
+  },
+  "command": {
+   "title": "Run All Tests",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W1/synthetic-lens-project/Shapes.cs"
+     },
+     "range": {
+      "start": {
+       "line": 38,
+       "character": 17
+      },
+      "end": {
+       "line": 38,
+       "character": 29
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 38,
+    "character": 17
+   },
+   "end": {
+    "line": 38,
+    "character": 29
+   }
+  },
+  "command": {
+   "title": "Debug All Tests",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W1/synthetic-lens-project/Shapes.cs"
+     },
+     "range": {
+      "start": {
+       "line": 38,
+       "character": 17
+      },
+      "end": {
+       "line": 38,
+       "character": 29
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 43,
+    "character": 25
+   },
+   "end": {
+    "line": 43,
+    "character": 35
+   }
+  },
+  "command": {
+   "title": "Run All Tests",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W1/synthetic-lens-project/Shapes.cs"
+     },
+     "range": {
+      "start": {
+       "line": 43,
+       "character": 25
+      },
+      "end": {
+       "line": 43,
+       "character": 35
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 43,
+    "character": 25
+   },
+   "end": {
+    "line": 43,
+    "character": 35
+   }
+  },
+  "command": {
+   "title": "Debug All Tests",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W1/synthetic-lens-project/Shapes.cs"
+     },
+     "range": {
+      "start": {
+       "line": 43,
+       "character": 25
+      },
+      "end": {
+       "line": 43,
+       "character": 35
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 48,
+    "character": 25
+   },
+   "end": {
+    "line": 48,
+    "character": 35
+   }
+  },
+  "command": {
+   "title": "Run All Tests",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W1/synthetic-lens-project/Shapes.cs"
+     },
+     "range": {
+      "start": {
+       "line": 48,
+       "character": 25
+      },
+      "end": {
+       "line": 48,
+       "character": 35
+      }
+     },
+     "attachDebugger": false,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ },
+ {
+  "range": {
+   "start": {
+    "line": 48,
+    "character": 25
+   },
+   "end": {
+    "line": 48,
+    "character": 35
+   }
+  },
+  "command": {
+   "title": "Debug All Tests",
+   "command": "dotnet.test.run",
+   "arguments": [
+    {
+     "textDocument": {
+      "uri": "file:///Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W1/synthetic-lens-project/Shapes.cs"
+     },
+     "range": {
+      "start": {
+       "line": 48,
+       "character": 25
+      },
+      "end": {
+       "line": 48,
+       "character": 35
+      }
+     },
+     "attachDebugger": true,
+     "runSettingsPath": null
+    }
+   ]
+  }
+ }
+]

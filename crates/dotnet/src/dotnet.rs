@@ -6,6 +6,7 @@ mod solution;
 mod test_filter;
 #[cfg(test)]
 mod test_support;
+mod test_target;
 mod test_tree;
 mod trx;
 mod xml;
@@ -20,5 +21,9 @@ pub use solution::{
     Solution, SolutionFile, SolutionFolder, SolutionItem, SolutionProject, find_solution_files,
 };
 pub use test_filter::{BuiltFilter, build_filter, escape_filter_value};
+pub use test_target::{
+    SourcePosition, SourceSymbol, SourceSymbolKind, TestTarget, nearest_project, process_ids,
+    test_arguments, test_target_at,
+};
 pub use test_tree::{ListedTest, NodeKind, TestNode, build_test_tree, parse_list_tests};
 pub use trx::{Outcome, TestResult, parse_trx};

@@ -1,0 +1,4 @@
+Test run for /Users/matheussantos/Projects/vs-core-api-net11/VendorSmart.Core.Api.UnitTest/bin/Debug/net11.0/VendorSmart.Core.Api.UnitTest.dll (.NETCoreApp,Version=v11.0)
+A total of 1 test files matched the specified pattern.
+Host debugging is enabled. Please attach debugger to testhost process to continue.
+Process Id: 77965, Name: dotnet

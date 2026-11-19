@@ -59,6 +59,8 @@ members = [
     "crates/docs_preprocessor",
     # dotnet-fork:
     "crates/dotnet",
+    # dotnet-fork:
+    "crates/dotnet_ui",
     "crates/edit_prediction",
     "crates/edit_prediction_cli",
     "crates/edit_prediction_context",
@@ -346,6 +348,8 @@ dev_container = { path = "crates/dev_container" }
 diagnostics = { path = "crates/diagnostics" }
 # dotnet-fork:
 dotnet = { path = "crates/dotnet" }
+# dotnet-fork:
+dotnet_ui = { path = "crates/dotnet_ui" }
 edit_prediction = { path = "crates/edit_prediction" }
 edit_prediction_context = { path = "crates/edit_prediction_context" }
 edit_prediction_metrics = { path = "crates/edit_prediction_metrics", features = ["tree-sitter"] }
