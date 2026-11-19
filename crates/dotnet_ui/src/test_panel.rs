@@ -34,7 +34,7 @@ use ui::{
     CommonAnimationExt as _, ContextMenu, IconButtonShape, IconName, IconSize, ListItem,
     ListItemSpacing, Tooltip, prelude::*,
 };
-use util::{ResultExt as _, rel_path::RelPath};
+use util::ResultExt as _;
 use workspace::{
     Toast, Workspace,
     dock::{DockPosition, Panel, PanelEvent},
@@ -44,7 +44,7 @@ use worktree::Snapshot;
 
 use crate::{
     launch_profiles::{FileStamp, fingerprint},
-    solution_view::stored_solution_file,
+    solution_view::{root_file_names, stored_solution_file},
     test_lens::{attach_scenario, debug_adapter},
     test_runner::{DotnetInvocation, ProcessEvent, TestLauncher, project_environment},
 };
@@ -305,12 +305,7 @@ impl TestPanel {
         let found = project.visible_worktrees(cx).find_map(|worktree| {
             let worktree = worktree.read(cx);
             let snapshot = worktree.snapshot();
-            let names: Vec<&str> = snapshot
-                .child_entries(RelPath::empty())
-                .filter(|entry| entry.is_file())
-                .filter_map(|entry| entry.path.file_name())
-                .collect();
-            let files: Vec<String> = find_solution_files(&names)
+            let files: Vec<String> = find_solution_files(&root_file_names(&snapshot))
                 .into_iter()
                 .map(str::to_string)
                 .collect();

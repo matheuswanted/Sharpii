@@ -45,6 +45,12 @@ fn is_unresolved_dependencies_message(message: &str) -> bool {
     message.contains(" has unresolved dependencies")
 }
 
+enum RestoreOutcome {
+    Restored,
+    Failed,
+    NothingToRestore,
+}
+
 pub(crate) struct Restoring;
 pub(crate) struct RestoreResultToast;
 pub(crate) struct UnresolvedDependencies;
@@ -126,6 +132,11 @@ impl Restorer {
             return self.say("The C# language server (roslyn) is not running.", cx);
         }
         self.running = true;
+        dismiss_toast(
+            &self.workspace,
+            NotificationId::unique::<UnresolvedDependencies>(),
+            cx,
+        );
         show_toast(
             &self.workspace,
             NotificationId::unique::<Restoring>(),
@@ -136,11 +147,13 @@ impl Restorer {
         );
         cx.spawn(async move |this, cx| {
             let mut failed = false;
+            let mut restored = false;
             let mut error = None;
             for server in servers {
                 match restore(server).await {
-                    Ok(true) => {}
-                    Ok(false) => failed = true,
+                    Ok(RestoreOutcome::Restored) => restored = true,
+                    Ok(RestoreOutcome::NothingToRestore) => {}
+                    Ok(RestoreOutcome::Failed) => failed = true,
                     Err(request_error) => {
                         error = Some(request_error);
                         break;
@@ -151,15 +164,16 @@ impl Restorer {
                 this.running = false;
                 this.offered = false;
                 dismiss_toast(&this.workspace, NotificationId::unique::<Restoring>(), cx);
-                let message = match (error, failed) {
-                    (Some(error), _) => format!("Restore failed: {error:#}"),
-                    (None, true) => {
+                let message = match (error, failed, restored) {
+                    (Some(error), _, _) => format!("Restore failed: {error:#}"),
+                    (None, true, _) => {
                         "Restore failed. The language server log has the details.".to_string()
                     }
-                    (None, false) => {
+                    (None, false, true) => {
                         "Restore finished. The language server is reloading the projects."
                             .to_string()
                     }
+                    (None, false, false) => "Nothing to restore.".to_string(),
                 };
                 this.say(&message, cx);
             })
@@ -190,15 +204,15 @@ fn roslyn_servers(project: &Project, cx: &App) -> Vec<Arc<LanguageServer>> {
         .collect()
 }
 
-/// Whether the restore succeeded. The project files are poked only after it did: reloading after a
-/// failed restore would load the same stale state.
-async fn restore(server: Arc<LanguageServer>) -> Result<bool> {
+/// The project files are poked only after the restore succeeded: reloading after a failed restore
+/// would load the same stale state.
+async fn restore(server: Arc<LanguageServer>) -> Result<RestoreOutcome> {
     let projects = server
         .request::<RestorableProjects>((), Duration::from_secs(60))
         .await
         .into_response()?;
     if projects.is_empty() {
-        return Ok(true);
+        return Ok(RestoreOutcome::NothingToRestore);
     }
     let result = server
         .request::<RestoreProjects>(
@@ -210,7 +224,7 @@ async fn restore(server: Arc<LanguageServer>) -> Result<bool> {
         .await
         .into_response()?;
     if !result.success {
-        return Ok(false);
+        return Ok(RestoreOutcome::Failed);
     }
     let changes = projects
         .iter()
@@ -223,7 +237,7 @@ async fn restore(server: Arc<LanguageServer>) -> Result<bool> {
     server.notify::<lsp::notification::DidChangeWatchedFiles>(
         lsp::DidChangeWatchedFilesParams { changes },
     )?;
-    Ok(true)
+    Ok(RestoreOutcome::Restored)
 }
 
 #[cfg(test)]

@@ -642,3 +642,58 @@ async fn real_roslyn_restore_reloads_projects(cx: &mut TestAppContext) {
             .count()
     }
 }
+
+// TEST stage additions (W7 round 1).
+
+#[gpui::test]
+async fn a_project_path_with_a_space_reaches_the_server_unchanged_in_the_notification(
+    cx: &mut TestAppContext,
+) {
+    // SYNTHETIC: the server answers with a project folder that has a space in its name; the paths go
+    // back to it as `file://` URIs in `workspace/didChangeWatchedFiles`.
+    let (harness, cx) = setup(cx, &["roslyn"], &[GREETER], RestoreBehavior::Succeed).await;
+    harness.servers[0].set_request_handler::<RestorableProjects, _, _>(|_, _| async {
+        Ok(vec!["/root/My App/Ünï #1/App.csproj".to_string()])
+    });
+
+    harness.restore(cx);
+
+    let calls = harness.calls();
+    assert_eq!(
+        calls.last().map(String::as_str),
+        Some("roslyn: watched changed /root/My App/Ünï #1/App.csproj"),
+        "{calls:?}"
+    );
+}
+
+#[gpui::test]
+async fn nothing_to_restore_sends_no_restore_and_no_notification(cx: &mut TestAppContext) {
+    // SYNTHETIC: Roslyn lists no restorable project (nothing is loaded yet, or all are restored).
+    let (harness, cx) = setup(cx, &["roslyn"], &[GREETER], RestoreBehavior::Succeed).await;
+    harness.servers[0]
+        .set_request_handler::<RestorableProjects, _, _>(|_, _| async { Ok(Vec::new()) });
+
+    harness.restore(cx);
+
+    assert_eq!(
+        harness.calls(),
+        Vec::<String>::new(),
+        "the overriding handler records nothing; neither restore nor watched files may follow"
+    );
+    assert_eq!(harness.result(cx).as_deref(), Some("Nothing to restore."));
+}
+
+#[gpui::test]
+async fn a_restore_from_the_palette_takes_the_offer_down(cx: &mut TestAppContext) {
+    let (harness, cx) = setup(cx, &["roslyn"], &[GREETER], RestoreBehavior::Succeed).await;
+    let offer = NotificationId::unique::<UnresolvedDependencies>();
+    harness.log(0, UNRESOLVED, cx);
+    assert!(
+        harness.toast(&offer, cx).is_some(),
+        "the offer is on screen"
+    );
+
+    harness.restore(cx);
+
+    assert_eq!(harness.toast(&offer, cx), None);
+}

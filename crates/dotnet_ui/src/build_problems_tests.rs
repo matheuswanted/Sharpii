@@ -43,6 +43,13 @@ const SAMPLE: &str = include_str!("../../dotnet/fixtures/build.sample.log");
 const SYNTAX: &str = include_str!("../../dotnet/fixtures/build.syntax.log");
 const RESTORE_ERROR: &str = include_str!("../../dotnet/fixtures/build.restore-error.log");
 const NO_PROJECT: &str = include_str!("../../dotnet/fixtures/build.no-project.log");
+// Real: `dotnet build` of a project with `<TargetFramework>net99.0</TargetFramework>`: one error
+// located in an SDK `.targets` file outside every worktree. Source:
+// zed-dotnet-plan/reports/W7-scrutiny/sdkerr/build.log. Its project is rewritten to
+// /root/Lib/Lib.csproj with `sdk_error`.
+const SDK_ERROR: &str = include_str!("../../dotnet/fixtures/build.sdk-error.log");
+const SDK_ERROR_PROJECT: &str =
+    "/Users/matheussantos/Projects/zed-dotnet-plan/reports/W7-scrutiny/sdkerr/Bad/Bad.csproj";
 const SAMPLE_ROOT: &str = "/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/W7/sample";
 
 const GREETER: &str = "/root/Lib/Greeter.cs";
@@ -1307,4 +1314,413 @@ async fn the_panel_registers_only_visible_buffers_with_the_language_server(
 
 fn panel_file_text() -> String {
     (0..60).map(|line| format!("// line {line}\n")).collect()
+}
+
+// TEST stage additions (W7 round 1).
+
+#[gpui::test]
+async fn paths_with_spaces_unicode_and_a_hash_publish_and_open(cx: &mut TestAppContext) {
+    // SYNTHETIC tree and line: C# repositories have folders with spaces, and file names with a `#`
+    // or accents; the path goes through a `file://` URI on its way into the diagnostics store.
+    let (harness, cx) = setup_tree(
+        cx,
+        json!({
+            "App.slnx": "<Solution />",
+            "My Lib": { "Lib.csproj": "<Project />\n", "Grüße #1.cs": source_text() },
+        }),
+        vec![Script::of(
+            "/root/My Lib/Grüße #1.cs(2,3): warning CS0168: unused [/root/My Lib/Lib.csproj]",
+            0,
+        )],
+    )
+    .await;
+    let buffer = harness.open("/root/My Lib/Grüße #1.cs", cx).await;
+
+    harness.build(cx);
+
+    assert_eq!(harness.build_paths(cx), vec!["My Lib/Grüße #1.cs"]);
+    assert_eq!(harness.counts(cx), (0, 1));
+    assert_eq!(harness.groups(&buffer, cx), vec!["build CS0168@1:2"]);
+}
+
+#[gpui::test]
+async fn a_position_past_the_end_of_the_file_is_clipped_in_open_and_closed_files(
+    cx: &mut TestAppContext,
+) {
+    // SYNTHETIC: both files have 14 lines of 43 characters.
+    let lines = "/root/Lib/Greeter.cs(500,900): error CS0001: far [/root/Lib/Lib.csproj]\n\
+                 /root/Syntax/Program.cs(500,900): warning CS0002: far [/root/Syntax/Syntax.csproj]";
+    let (harness, cx) = setup(cx, vec![Script::of(lines, 1)]).await;
+    let open = harness.open(GREETER, cx).await;
+
+    harness.build(cx);
+
+    assert_eq!(harness.counts(cx), (1, 1));
+    let in_file = |group: &str| -> u32 {
+        let row = group
+            .split('@')
+            .nth(1)
+            .and_then(|position| position.split(':').next())
+            .and_then(|row| row.parse().ok());
+        row.expect("a row in the group text")
+    };
+    let groups = harness.groups(&open, cx);
+    assert_eq!(groups.len(), 1, "{groups:?}");
+    assert!(in_file(&groups[0]) <= 14, "{groups:?}");
+
+    let closed = harness.open(PROGRAM, cx).await;
+    let groups = harness.groups(&closed, cx);
+    assert_eq!(groups.len(), 1, "{groups:?}");
+    assert!(in_file(&groups[0]) <= 14, "{groups:?}");
+}
+
+#[gpui::test]
+async fn build_solution_builds_the_solution_chosen_in_the_project_panel(cx: &mut TestAppContext) {
+    // SYNTHETIC: two solutions; "B.slnx" is chosen the way `solution_view` stores a choice (its
+    // namespace and key are private there: the namespace `dotnet_solution_view`, the key the
+    // worktree path, the value `{"solution":..,"files":..}`).
+    let (harness, cx) = setup_tree(
+        cx,
+        json!({ "A.slnx": "<Solution />", "B.slnx": "<Solution />", "Lib": { "Lib.csproj": "<Project />" } }),
+        vec![Script::clean(), Script::clean()],
+    )
+    .await;
+    harness.build(cx);
+    assert_eq!(
+        harness.launched()[0].arguments,
+        build_problems_arguments("/root/A.slnx"),
+        "without a choice the first solution is built"
+    );
+
+    let store = cx.update(|_, cx| db::kvp::KeyValueStore::global(cx));
+    store
+        .scoped("dotnet_solution_view")
+        .write(
+            "/root".to_string(),
+            r#"{"solution":"B.slnx","files":"project"}"#.to_string(),
+        )
+        .await
+        .expect("the store accepts the choice");
+    harness.build(cx);
+
+    assert_eq!(
+        harness.launched()[1].arguments,
+        build_problems_arguments("/root/B.slnx")
+    );
+}
+
+/// Runs the production arguments through the real `dotnet` against a copy of the sample solution of
+/// the logs, and feeds the real output back through the production code. The fake file system
+/// stands for the copy: the launcher swaps `/root` for the copy's directory in the arguments and
+/// back in the output.
+struct RealDotnet {
+    copy: String,
+}
+
+impl ProcessLauncher for RealDotnet {
+    fn launch(&self, invocation: DotnetInvocation, cx: &App) -> Result<RunningProcess> {
+        let to_copy = |text: &str| {
+            text.replace("/root/App.slnx", &format!("{}/Sample.slnx", self.copy))
+                .replace("/root", &self.copy)
+        };
+        let mut environment = invocation.environment.clone();
+        environment.insert(
+            "PATH".to_string(),
+            format!(
+                "{}:/usr/local/share/dotnet:/usr/local/bin:/usr/bin:/bin",
+                std::env::var("PATH").unwrap_or_default()
+            ),
+        );
+        let mapped = DotnetInvocation {
+            arguments: invocation
+                .arguments
+                .iter()
+                .map(|text| to_copy(text))
+                .collect(),
+            directory: PathBuf::from(to_copy(&invocation.directory.to_string_lossy())),
+            environment,
+        };
+        let mut inner = crate::test_runner::SystemLauncher.launch(mapped, cx)?;
+        let (events_sender, events) = futures::channel::mpsc::unbounded();
+        let (kill_sender, _kill_receiver) = futures::channel::mpsc::unbounded::<()>();
+        let copy = self.copy.clone();
+        cx.background_spawn(async move {
+            while let Some(event) = inner.events.next().await {
+                let event = match event {
+                    ProcessEvent::Line(line) => ProcessEvent::Line(line.replace(&copy, "/root")),
+                    exited => exited,
+                };
+                let last = matches!(event, ProcessEvent::Exited(_));
+                events_sender.unbounded_send(event).ok();
+                if last {
+                    break;
+                }
+            }
+        })
+        .detach();
+        Ok(RunningProcess::new(events, kill_sender))
+    }
+}
+
+/// Run with `dn test dotnet_ui real_dotnet --ignored`. Needs `dotnet` and the sample solution of
+/// `design/proof/W7/sample` (offline: its `nuget.config` points at an empty feed).
+#[gpui::test]
+#[ignore = "runs the real dotnet build on a copy of the W7 sample solution"]
+async fn real_dotnet_build_publishes_the_diagnostics_of_the_sample(cx: &mut TestAppContext) {
+    // Real: the sample solution of zed-dotnet-plan/design/proof/W7/sample (copied without bin/obj).
+    const SAMPLE_DIRECTORY: &str =
+        "/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/W7/sample";
+
+    fn copy_without_build_output(from: &std::path::Path, to: &std::path::Path) {
+        std::fs::create_dir_all(to).expect("create the copy");
+        for entry in std::fs::read_dir(from).expect("read the sample") {
+            let entry = entry.expect("a directory entry");
+            let name = entry.file_name();
+            if name == "obj" || name == "bin" {
+                continue;
+            }
+            let target = to.join(&name);
+            if entry.file_type().expect("a file type").is_dir() {
+                copy_without_build_output(&entry.path(), &target);
+            } else {
+                std::fs::copy(entry.path(), target).expect("copy a file");
+            }
+        }
+    }
+
+    cx.executor().allow_parking();
+    let copy = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target")
+        .join(format!("dotnet-ui-build-sample-{}", std::process::id()));
+    copy_without_build_output(std::path::Path::new(SAMPLE_DIRECTORY), &copy);
+    let copy = std::fs::canonicalize(&copy).expect("the copy exists");
+
+    let (harness, cx) = setup(cx, vec![]).await;
+    cx.update(|_, cx| {
+        cx.set_global(TestLauncher(Arc::new(RealDotnet {
+            copy: copy.to_string_lossy().into_owned(),
+        })));
+    });
+    let buffer = harness.open(GREETER, cx).await;
+
+    cx.dispatch_action(BuildSolution);
+    #[allow(clippy::disallowed_methods)]
+    {
+        let started = std::time::Instant::now();
+        while harness.toast(&result_id(), cx).is_none() && started.elapsed().as_secs() < 180 {
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+
+    assert_eq!(
+        harness.toast(&result_id(), cx).as_deref(),
+        Some("Build failed: 2 errors, 2 warnings")
+    );
+    assert_eq!(harness.counts(cx), (2, 2));
+    assert_eq!(
+        harness.groups(&buffer, cx),
+        vec![
+            "build CS0029@9:22",
+            "build CS0103@10:26",
+            "build CS0219@8:12",
+            "build CS8618@4:18"
+        ]
+    );
+    std::fs::remove_dir_all(&copy).ok();
+}
+
+fn sdk_error() -> String {
+    SDK_ERROR.replace(SDK_ERROR_PROJECT, "/root/Lib/Lib.csproj")
+}
+
+#[gpui::test]
+async fn a_build_that_fails_without_a_diagnostic_keeps_the_previous_problems(
+    cx: &mut TestAppContext,
+) {
+    // SYNTHETIC: `dotnet` exits 145 (SDK not found) with nothing on stdout, and once dies from a
+    // signal (no exit code).
+    let killed = Script {
+        exit_code: None,
+        ..Script::of("", 0)
+    };
+    let (harness, cx) = setup(cx, vec![Script::sample(), Script::of("", 145), killed]).await;
+    harness.build(cx);
+    assert_eq!(harness.counts(cx), (2, 2));
+
+    harness.build(cx);
+
+    assert_eq!(harness.counts(cx), (2, 2));
+    assert_eq!(
+        harness.toast(&result_id(), cx).as_deref(),
+        Some(
+            "Build failed: dotnet build exited with code 145. The problems of the previous build are kept."
+        )
+    );
+
+    harness.build(cx);
+
+    assert_eq!(harness.counts(cx), (2, 2));
+    assert_eq!(
+        harness.toast(&result_id(), cx).as_deref(),
+        Some(
+            "Build failed: dotnet build exited with code none. The problems of the previous build are kept."
+        )
+    );
+}
+
+#[gpui::test]
+async fn an_error_in_an_sdk_file_attaches_to_the_project_that_failed(cx: &mut TestAppContext) {
+    let (harness, cx) = setup(cx, vec![Script::of(&sdk_error(), 1)]).await;
+    let buffer = harness.open("/root/Lib/Lib.csproj", cx).await;
+
+    harness.build(cx);
+
+    assert_eq!(harness.build_paths(cx), vec!["Lib/Lib.csproj"]);
+    assert_eq!(harness.counts(cx), (1, 0));
+    assert_eq!(harness.groups(&buffer, cx), vec!["build NETSDK1045@0:0"]);
+    assert_eq!(
+        harness.toast(&result_id(), cx).as_deref(),
+        Some("Build failed: 1 error, 0 warnings"),
+        "the error is in the panel, so nothing is left out of the toast"
+    );
+}
+
+#[gpui::test]
+async fn an_error_outside_every_project_is_named_in_the_toast(cx: &mut TestAppContext) {
+    // SYNTHETIC: an error in a file no worktree holds and that names no project of the worktree,
+    // and a warning from the same file.
+    let lines = "/elsewhere/Gen.cs(3,4): error CS0001: boom\n\
+                 /elsewhere/Gen.cs(5,4): warning CS0002: noise";
+    let (harness, cx) = setup(cx, vec![Script::of(lines, 1)]).await;
+
+    harness.build(cx);
+
+    assert_eq!(harness.counts(cx), (0, 0));
+    assert_eq!(
+        harness.toast(&result_id(), cx).as_deref(),
+        Some(
+            "Build failed: 1 error, 0 warnings. CS0001: boom (1 not shown: generated or edited files, or outside this project)"
+        )
+    );
+}
+
+#[gpui::test]
+async fn an_unattached_warning_is_not_counted(cx: &mut TestAppContext) {
+    // SYNTHETIC: the shape of a compiler warning that has no file.
+    let lines = "CSC : warning CS8032: An instance of analyzer X cannot be created";
+    let (harness, cx) = setup(cx, vec![Script::of(lines, 0)]).await;
+
+    harness.build(cx);
+
+    assert_eq!(
+        harness.toast(&result_id(), cx).as_deref(),
+        Some("Build succeeded"),
+        "the toast and the status bar agree"
+    );
+}
+
+/// The real `Syntax/Program.cs` of the log `build.syntax.log`: its first and fourth lines are 26
+/// characters long, and the compiler reports the missing `;` and `}` at the end of them.
+const SYNTAX_PROGRAM: &str = "Console.WriteLine(\"hello\")\n\
+    Console.WriteLine(new string[] { \"a\" });\n\
+    class Broken {\n\
+    \x20   void M() { var x = ; }\n";
+
+/// What Roslyn reports for `SYNTAX_PROGRAM` (real, zed-dotnet-plan/reports/W7-scrutiny/out-syntax2/wire.jsonl, line 135): CS1002 and
+/// CS1513 are zero-width at the end of their lines.
+fn roslyn_syntax_errors() -> Vec<lsp::Diagnostic> {
+    let at = |start: (u32, u32), end: (u32, u32), code: &str| lsp::Diagnostic {
+        range: lsp::Range::new(
+            lsp::Position::new(start.0, start.1),
+            lsp::Position::new(end.0, end.1),
+        ),
+        severity: Some(ERROR),
+        code: Some(lsp::NumberOrString::String(code.to_string())),
+        source: Some("csharp".to_string()),
+        message: lsp::DiagnosticMessage::String(format!("{code} reported by the server")),
+        ..lsp::Diagnostic::default()
+    };
+    vec![
+        at((0, 26), (0, 26), "CS1002"),
+        at((3, 23), (3, 24), "CS1525"),
+        at((3, 26), (3, 26), "CS1513"),
+    ]
+}
+
+async fn syntax_harness(
+    cx: &mut TestAppContext,
+) -> (Harness, &mut VisualTestContext, Entity<Buffer>) {
+    let mut root_tree = tree();
+    root_tree["Syntax"]["Program.cs"] = json!(SYNTAX_PROGRAM);
+    let (harness, cx) = setup_tree(cx, root_tree, vec![Script::of(&rooted(SYNTAX), 1)]).await;
+    let buffer = harness.open(PROGRAM, cx).await;
+    (harness, cx, buffer)
+}
+
+const SYNTAX_RETIRED: [&str; 3] = [
+    "server CS1002@0:25",
+    "server CS1513@3:25",
+    "server CS1525@3:23",
+];
+
+#[gpui::test]
+async fn a_zero_width_error_at_the_end_of_a_line_is_retired_when_the_server_reports_it(
+    cx: &mut TestAppContext,
+) {
+    let (harness, cx, buffer) = syntax_harness(cx).await;
+    harness.build(cx);
+    assert_eq!(harness.counts(cx), (3, 0));
+
+    harness.push(PROGRAM, roslyn_syntax_errors(), cx);
+
+    assert_eq!(harness.groups(&buffer, cx), SYNTAX_RETIRED);
+    assert_eq!(harness.counts(cx), (3, 0), "three errors count three times");
+}
+
+#[gpui::test]
+async fn a_zero_width_error_at_the_end_of_a_line_is_retired_at_publish(cx: &mut TestAppContext) {
+    let (harness, cx, buffer) = syntax_harness(cx).await;
+    harness.push(PROGRAM, roslyn_syntax_errors(), cx);
+
+    harness.build(cx);
+
+    assert_eq!(harness.groups(&buffer, cx), SYNTAX_RETIRED);
+    assert_eq!(harness.counts(cx), (3, 0));
+}
+
+#[gpui::test]
+async fn a_file_edited_while_a_later_build_runs_loses_its_old_diagnostics_at_once(
+    cx: &mut TestAppContext,
+) {
+    let (second, release) = Script::both().held();
+    let (harness, cx) = setup(cx, vec![Script::both(), second]).await;
+    let buffer = harness.open(GREETER, cx).await;
+    harness.build(cx);
+    assert_eq!(harness.counts(cx), (5, 2));
+    harness.build(cx);
+
+    buffer.update(cx, |buffer, cx| {
+        buffer.edit([(0..0, "// added\n")], None, cx)
+    });
+    cx.run_until_parked();
+
+    assert_eq!(
+        harness.counts(cx),
+        (3, 0),
+        "at once, not when the build ends"
+    );
+
+    harness
+        .fs
+        .save(PROGRAM.as_ref(), &"changed\n".into(), Default::default())
+        .await
+        .expect("the file saves");
+    cx.run_until_parked();
+    assert_eq!(harness.counts(cx), (0, 0));
+
+    harness.click_toast(&progress_id(), "Stop", cx);
+
+    assert_eq!(harness.counts(cx), (0, 0), "stopping brings nothing back");
+    drop(release);
 }

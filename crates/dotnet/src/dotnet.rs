@@ -24,7 +24,7 @@ mod xml;
 // dotnet-fork:
 pub use build_output::{
     BuildDiagnostic, BuildOutcome, BuildPosition, BuildReport, BuildSeverity, FileProblems,
-    build_problems_arguments, build_report, build_summary, parse_build_line, parse_build_output,
+    build_problems_arguments, build_report, build_summary, parse_build_output,
 };
 pub use debug_variables::{Pins, is_bare_type_name, is_pinnable_member, type_suffix};
 pub use endpoint_search::{

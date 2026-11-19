@@ -281,7 +281,12 @@ pub struct BuildOutcome {
     /// Distinct diagnostics not shown: generated or ignored files, files outside every worktree,
     /// files with unsaved edits or changed since the build started.
     pub hidden: usize,
+    /// The first error that has no place in the panel: one without a file (`MSBUILD`), or one in a
+    /// file outside the project that no project file of the worktree claims.
     pub first_unattached_error: Option<String>,
+    /// The build failed without printing a single located diagnostic (`dotnet` itself could not run),
+    /// so the problems of the previous build were left as they were.
+    pub kept_previous: bool,
 }
 
 /// The text of the result toast.
@@ -309,6 +314,9 @@ pub fn build_summary(outcome: &BuildOutcome) -> String {
             .map_or_else(|| "none".to_string(), |code| code.to_string());
         format!("Build failed: dotnet build exited with code {code}")
     };
+    if outcome.kept_previous {
+        summary.push_str(". The problems of the previous build are kept.");
+    }
     if outcome.hidden > 0 {
         summary.push_str(&format!(
             " ({} not shown: generated or edited files, or outside this project)",
@@ -896,6 +904,18 @@ mod tests {
     }
 
     #[test]
+    fn build_summary_says_when_the_previous_problems_are_kept() {
+        let kept = BuildOutcome {
+            kept_previous: true,
+            ..outcome(Some(145), 0, 0)
+        };
+        assert_eq!(
+            build_summary(&kept),
+            "Build failed: dotnet build exited with code 145. The problems of the previous build are kept."
+        );
+    }
+
+    #[test]
     fn build_summary_with_hidden() {
         let hidden_clean = BuildOutcome {
             hidden: 791,
@@ -927,6 +947,114 @@ mod tests {
                 "q",
                 "-tl:off",
                 "--no-incremental"
+            ]
+        );
+    }
+
+    // TEST stage additions (W7 round 1). SYNTHETIC lines unless a comment says otherwise.
+
+    #[test]
+    fn crlf_line_endings_parse_like_lf() {
+        let lf = parse("/p/a.cs(3,4): error CS1002: ; expected [/p/a.csproj]");
+        let crlf = parse("/p/a.cs(3,4): error CS1002: ; expected [/p/a.csproj]\r");
+        assert_eq!(crlf, lf);
+        let parsed = parse_build_output(&["/p/a.cs(1,1): warning CS0168: m\r".to_string()]);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].message, "m");
+    }
+
+    #[test]
+    fn a_path_with_spaces_unicode_and_a_colon_parses() {
+        let diagnostic = parse(
+            "/p/My Project/Ünï:x/ä.cs(3,4): error CS1002: ¿ expected [/p/My Project/Ü.csproj]",
+        );
+        assert_eq!(diagnostic.file, "/p/My Project/Ünï:x/ä.cs");
+        assert_eq!(diagnostic.position, position(3, 4));
+        assert_eq!(diagnostic.message, "¿ expected");
+        assert_eq!(
+            diagnostic.project.as_deref(),
+            Some("/p/My Project/Ü.csproj")
+        );
+    }
+
+    #[test]
+    fn severity_words_inside_the_message_do_not_change_the_severity() {
+        let diagnostic = parse(
+            "/p/a.cs(1,2): warning CS0618: 'X' is obsolete: error handling moved: error CS1 [/p/a.csproj]",
+        );
+        assert_eq!(diagnostic.severity, BuildSeverity::Warning);
+        assert_eq!(diagnostic.code, "CS0618");
+        assert_eq!(
+            diagnostic.message,
+            "'X' is obsolete: error handling moved: error CS1"
+        );
+    }
+
+    #[test]
+    fn malformed_lines_never_panic_and_are_not_invented_into_diagnostics() {
+        for line in [
+            "",
+            ":",
+            ": error ",
+            ": error : :",
+            "(): error CS0001: m",
+            "(1,2): error CS0001: m",
+            "a.cs(: error CS0001: m",
+            "a.cs(1,2: error CS0001: m",
+            "a.cs(,): error CS0001: m",
+            "a.cs(1,2,3): error CS0001: m",
+            "a.cs(1,2,3,4,5): error CS0001: m",
+            "a.cs(-1,2): error CS0001: m",
+            "a.cs(1,2): error CS0001",
+            "a.cs(1,2): error",
+            "é: warning X1: é",
+            "é: error é: é",
+            "a.cs(1,2): warning CS0001: m [",
+            "a.cs(1,2): warning CS0001: m ]",
+            "a.cs(1,2): warning CS0001: m []",
+            "a.cs(1,2): warning CS0001: m [ ]",
+        ] {
+            // Only that it returns: the shape of the result of the odd ones is not specified.
+            let _ = parse_build_line(line);
+            let _ = build_report(parse_build_output(&[line.to_string()]), "/base");
+        }
+        for line in [
+            "",
+            ":",
+            ": error ",
+            "a.cs(1,2): error",
+            "a.cs(1,2): error CS0001",
+            "Build FAILED.",
+        ] {
+            assert_eq!(parse_build_line(line), None, "{line:?}");
+        }
+    }
+
+    #[test]
+    fn real_sample_lines_survive_the_whole_pipeline_with_the_documented_counts() {
+        // Real: build.sample.log (2 errors, 2 warnings once repeats and `::TargetFramework` go).
+        let report = build_report(parse_build_output(&lines(SAMPLE)), "/unused");
+        assert_eq!((report.errors, report.warnings), (2, 2));
+        assert_eq!(report.files.len(), 1);
+        let positions: Vec<_> = report.files[0]
+            .diagnostics
+            .iter()
+            .map(|diagnostic| {
+                (
+                    diagnostic.code.as_str(),
+                    diagnostic
+                        .position
+                        .map(|position| (position.line, position.column)),
+                )
+            })
+            .collect();
+        assert_eq!(
+            positions,
+            vec![
+                ("CS8618", Some((5, 19))),
+                ("CS0219", Some((9, 13))),
+                ("CS0029", Some((10, 23))),
+                ("CS0103", Some((11, 27))),
             ]
         );
     }
