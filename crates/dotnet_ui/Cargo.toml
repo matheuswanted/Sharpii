@@ -26,11 +26,12 @@ task.workspace = true
 terminal.workspace = true
 terminal_view.workspace = true
 text.workspace = true
+util.workspace = true
 workspace.workspace = true
 
 [dev-dependencies]
-futures.workspace = true
 editor = { workspace = true, features = ["test-support"] }
+futures.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 language = { workspace = true, features = ["test-support"] }
 lsp = { workspace = true, features = ["test-support"] }

@@ -14,9 +14,10 @@ use editor::ClientCommandRequest;
 use gpui::{App, AsyncWindowContext, Entity, SharedString, Window};
 use language::{Buffer, SymbolKind};
 use project::{DocumentSymbol, TaskSourceKind, WorktreeId};
-use task::{DebugScenario, SaveStrategy, TaskContext, TaskTemplate};
+use task::{DebugScenario, SaveStrategy, ShellKind, TaskContext, TaskTemplate};
 use terminal::{TaskStatus, Terminal};
 use terminal_view::terminal_panel::TerminalPanel;
+use util::get_system_shell;
 use workspace::{Toast, Workspace, notifications::NotificationId};
 
 const TEST_COMMAND: &str = "dotnet.test.run";
@@ -91,8 +92,9 @@ async fn run_or_debug(
     let (target, project_file, worktree_id) = workspace.read_with(cx, |workspace, cx| {
         resolve_test_run(workspace, buffer.read(cx), position, symbols, cx)
     })?;
+    let shell_kind = workspace.read_with(cx, |workspace, cx| task_shell_kind(workspace, cx));
 
-    let template = test_task_template(&target, &project_file, debug);
+    let template = test_task_template(&target, &project_file, debug, shell_kind);
     let source_kind = TaskSourceKind::AbsPath {
         id_base: "dotnet-test-lens".into(),
         abs_path: project_file,
@@ -165,7 +167,32 @@ fn resolve_test_run(
     Ok((target, snapshot.abs_path().join(project_path), worktree_id))
 }
 
-fn test_task_template(target: &TestTarget, project_file: &Path, debug: bool) -> TaskTemplate {
+/// The kind of the shell that will run a task: the remote shell for a remote project, else the
+/// system shell, as `TerminalPanel::spawn_task` picks it for a task with `Shell::System`.
+fn task_shell_kind(workspace: &Workspace, cx: &App) -> ShellKind {
+    let project = workspace.project().read(cx);
+    let shell = project
+        .remote_client()
+        .and_then(|remote_client| remote_client.read(cx).shell())
+        .unwrap_or_else(get_system_shell);
+    ShellKind::new(&shell, project.path_style(cx).is_windows())
+}
+
+/// Tasks are run as `<shell> -c "<args joined with spaces>"`, so each argument is quoted for that
+/// shell here; the filter holds `|` and a generic class name holds a backtick.
+fn test_task_template(
+    target: &TestTarget,
+    project_file: &Path,
+    debug: bool,
+    shell_kind: ShellKind,
+) -> TaskTemplate {
+    let arguments = test_arguments(&project_file.to_string_lossy(), target, debug)
+        .into_iter()
+        .map(|argument| match shell_kind.try_quote(&argument) {
+            Some(quoted) => quoted.into_owned(),
+            None => argument,
+        })
+        .collect();
     TaskTemplate {
         label: format!(
             "{} {}",
@@ -173,7 +200,7 @@ fn test_task_template(target: &TestTarget, project_file: &Path, debug: bool) -> 
             target.short_name()
         ),
         command: "dotnet".to_string(),
-        args: test_arguments(&project_file.to_string_lossy(), target, debug),
+        args: arguments,
         env: if debug {
             HashMap::from_iter([("VSTEST_HOST_DEBUG".to_string(), "1".to_string())])
         } else {
@@ -335,7 +362,8 @@ mod tests {
     use language::{FakeLspAdapter, Language, LanguageConfig, LanguageMatcher};
     use project::{FakeFs, Project};
     use serde_json::json;
-    use task::{DebugScenario, SharedTaskContext, SpawnInTerminal};
+    use task::{DebugScenario, SharedTaskContext, Shell, SpawnInTerminal};
+    use terminal_view::terminal_panel::prepare_task_for_spawn;
     use util::{path, paths::PathStyle};
     use workspace::{AppState, DebuggerProvider, MultiWorkspace, TerminalProvider};
 
@@ -575,6 +603,106 @@ mod tests {
         })
     }
 
+    /// What `dotnet` receives as its arguments when the terminal panel runs `task` in `shell`: the
+    /// task goes through `prepare_task_for_spawn`, and the shell runs the command line it builds
+    /// with `dotnet` replaced by a `printf` that prints one argument per line.
+    #[cfg(unix)]
+    fn argv_through_shell(task: &SpawnInTerminal, shell: &str) -> Vec<String> {
+        let prepared = prepare_task_for_spawn(task, &Shell::Program(shell.to_string()), false);
+        let command_line = prepared.args.last().expect("the shell gets a command line");
+        let print_arguments = command_line
+            .strip_prefix("dotnet")
+            .map(|rest| format!("printf '%s\\n'{rest}"))
+            .expect("the command line starts with dotnet");
+        let output = std::process::Command::new(shell)
+            .args(["-c", &print_arguments])
+            .output()
+            .expect("the shell runs");
+        assert!(
+            output.status.success(),
+            "{shell} failed on {print_arguments}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout)
+            .expect("utf-8 output")
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    #[cfg(unix)]
+    fn resolved_task(
+        target: &TestTarget,
+        project_file: &Path,
+        debug: bool,
+        shell: &str,
+    ) -> SpawnInTerminal {
+        test_task_template(target, project_file, debug, ShellKind::new(shell, false))
+            .resolve_task("dotnet-test-lens", &TaskContext::default())
+            .expect("the template resolves")
+            .resolved
+    }
+
+    #[cfg(unix)]
+    fn installed_posix_shells() -> Vec<&'static str> {
+        ["/bin/sh", "/bin/bash", "/bin/zsh"]
+            .into_iter()
+            .filter(|shell| Path::new(shell).exists())
+            .collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn class_and_method_filters_reach_dotnet_as_one_argument_through_a_posix_shell() {
+        let project_file = PathBuf::from("/root/Tests/Tests.csproj");
+        let class = TestTarget::Class {
+            fully_qualified_name: FILE_PREFIX.to_string(),
+        };
+        let method = TestTarget::Method {
+            fully_qualified_name: format!("{FILE_PREFIX}.{IDEMPOTENT_TEST}"),
+        };
+        let shells = installed_posix_shells();
+        assert!(!shells.is_empty());
+        for shell in shells {
+            for debug in [false, true] {
+                for target in [&class, &method] {
+                    let task = resolved_task(target, &project_file, debug, shell);
+                    assert_eq!(
+                        argv_through_shell(&task, shell),
+                        test_arguments(&project_file.to_string_lossy(), target, debug),
+                        "{shell}, debug {debug}, {target:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_generic_class_and_a_project_path_with_a_space_survive_the_shell() {
+        // Synthetic: `Synthetic.Block.GenericTests`1` is the FQN the design's synthetic fixture
+        // expects (a backtick); the project path is made up to hold a space.
+        let project_file = PathBuf::from("/Users/me/My Tests/My Tests.csproj");
+        let method = TestTarget::Method {
+            fully_qualified_name: "Synthetic.Block.GenericTests`1.GenericClassMethod".to_string(),
+        };
+        let class = TestTarget::Class {
+            fully_qualified_name: "Synthetic.Block.GenericTests`1".to_string(),
+        };
+        for shell in installed_posix_shells() {
+            for debug in [false, true] {
+                for target in [&class, &method] {
+                    let task = resolved_task(target, &project_file, debug, shell);
+                    assert_eq!(
+                        argv_through_shell(&task, shell),
+                        test_arguments(&project_file.to_string_lossy(), target, debug),
+                        "{shell}, debug {debug}, {target:?}"
+                    );
+                }
+            }
+        }
+    }
+
     #[gpui::test]
     async fn unrelated_commands_are_not_claimed(cx: &mut TestAppContext) {
         let (harness, cx) = setup(cx, "Tests/Utils/PhoneNumberUtilsTest.cs", PHONE_SYMBOLS).await;
@@ -587,6 +715,7 @@ mod tests {
         assert!(!toast_shown(&harness, cx));
     }
 
+    #[cfg(unix)]
     #[gpui::test]
     async fn run_test_schedules_a_dotnet_test_task(cx: &mut TestAppContext) {
         let (harness, cx) = setup(cx, "Tests/Utils/PhoneNumberUtilsTest.cs", PHONE_SYMBOLS).await;
@@ -600,7 +729,7 @@ mod tests {
         let task = &spawned[0];
         assert_eq!(task.command.as_deref(), Some("dotnet"));
         assert_eq!(
-            task.args,
+            argv_through_shell(task, &get_system_shell()),
             [
                 "test".to_string(),
                 path!("/root/Tests/Tests.csproj").to_string(),
@@ -613,8 +742,11 @@ mod tests {
         assert!(!toast_shown(&harness, cx));
     }
 
+    #[cfg(unix)]
     #[gpui::test]
-    async fn run_all_tests_uses_the_class_filter(cx: &mut TestAppContext) {
+    async fn run_all_tests_reaches_dotnet_with_the_class_filter_as_one_argument(
+        cx: &mut TestAppContext,
+    ) {
         let (harness, cx) = setup(cx, "Tests/Utils/PhoneNumberUtilsTest.cs", PHONE_SYMBOLS).await;
         let (arguments, point) = lens("Run All Tests", 0);
 
@@ -623,14 +755,17 @@ mod tests {
         let spawned = harness.spawned.borrow();
         assert_eq!(spawned.len(), 1);
         assert_eq!(
-            spawned[0].args.last().map(String::as_str),
-            Some(
-                format!("FullyQualifiedName~{FILE_PREFIX}.|FullyQualifiedName~{FILE_PREFIX}+")
-                    .as_str()
-            )
+            argv_through_shell(&spawned[0], &get_system_shell()),
+            [
+                "test".to_string(),
+                path!("/root/Tests/Tests.csproj").to_string(),
+                "--filter".to_string(),
+                format!("FullyQualifiedName~{FILE_PREFIX}.|FullyQualifiedName~{FILE_PREFIX}+"),
+            ]
         );
     }
 
+    #[cfg(unix)]
     #[gpui::test]
     async fn lens_position_follows_edits(cx: &mut TestAppContext) {
         let (harness, cx) = setup(cx, "Tests/Utils/PhoneNumberUtilsTest.cs", PHONE_SYMBOLS).await;
@@ -665,8 +800,10 @@ mod tests {
         let spawned = harness.spawned.borrow();
         assert_eq!(spawned.len(), 1, "the moved lens still finds its test");
         assert_eq!(
-            spawned[0].args.last().map(String::as_str),
-            Some(format!("FullyQualifiedName={FILE_PREFIX}.{IDEMPOTENT_TEST}").as_str())
+            argv_through_shell(&spawned[0], &get_system_shell()).last(),
+            Some(&format!(
+                "FullyQualifiedName={FILE_PREFIX}.{IDEMPOTENT_TEST}"
+            ))
         );
     }
 
@@ -758,6 +895,25 @@ mod tests {
             .expect_err("no symbols")
         });
         assert_eq!(error.to_string(), "No test found at this code lens");
+    }
+
+    // The server answers documentSymbol with something that is not a symbol
+    // list (a failed request), for a real lens of the real file.
+    #[gpui::test]
+    async fn a_failing_symbol_request_shows_a_toast_and_runs_nothing(cx: &mut TestAppContext) {
+        let (harness, cx) = setup(
+            cx,
+            "Tests/Utils/PhoneNumberUtilsTest.cs",
+            "this is not a symbol list",
+        )
+        .await;
+        let (arguments, point) = lens("Run All Tests", 0);
+
+        assert!(click(&harness, TEST_COMMAND, &arguments, point, cx));
+
+        assert!(harness.spawned.borrow().is_empty());
+        assert!(harness.debug_scenarios.borrow().is_empty());
+        assert!(toast_shown(&harness, cx));
     }
 
     #[gpui::test]
@@ -920,7 +1076,7 @@ mod tests {
         };
         let project_file = PathBuf::from(path!("/root/Tests/Tests.csproj"));
 
-        let debug = test_task_template(&target, &project_file, true);
+        let debug = test_task_template(&target, &project_file, true, ShellKind::Posix);
         assert_eq!(
             debug.env,
             HashMap::from_iter([("VSTEST_HOST_DEBUG".to_string(), "1".to_string())])
@@ -931,7 +1087,7 @@ mod tests {
             format!("Debug PhoneNumberUtilsTest.{IDEMPOTENT_TEST}")
         );
 
-        let run = test_task_template(&target, &project_file, false);
+        let run = test_task_template(&target, &project_file, false, ShellKind::Posix);
         assert!(run.env.is_empty());
         assert!(!run.args.contains(&"--tl:off".to_string()));
         assert_eq!(
