@@ -1066,3 +1066,473 @@ async fn a_zero_line_and_column_from_the_adapter_is_not_a_panic(
     );
     assert_eq!(harness.calls.lock().unwrap().gotos, [(1, 9)]);
 }
+
+// W6c: dragging the execution arrow in the gutter. The stopped line is `CURRENT_LINE` (8, row 7).
+fn gutter_point(harness: &Harness, row: u32, cx: &VisualTestContext) -> gpui::Point<gpui::Pixels> {
+    harness
+        .editor
+        .read_with(cx, |editor, cx| editor.gutter_icon_position(row, cx))
+        .expect("the editor has been laid out")
+}
+
+fn press_and_move(
+    cx: &mut VisualTestContext,
+    from: gpui::Point<gpui::Pixels>,
+    to: gpui::Point<gpui::Pixels>,
+) {
+    cx.simulate_mouse_move(from, None, gpui::Modifiers::none());
+    cx.simulate_mouse_down(from, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_move(to, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.run_until_parked();
+}
+
+fn release(cx: &mut VisualTestContext, at: gpui::Point<gpui::Pixels>) {
+    cx.simulate_mouse_up(at, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.run_until_parked();
+}
+
+fn breakpoint_rows(harness: &Harness, cx: &VisualTestContext) -> Vec<u32> {
+    harness.editor.read_with(cx, |editor, cx| {
+        editor
+            .breakpoint_store()
+            .unwrap()
+            .read(cx)
+            .all_source_breakpoints(cx)
+            .values()
+            .flat_map(|list| list.iter().map(|breakpoint| breakpoint.row))
+            .collect()
+    })
+}
+
+fn accept_breakpoint_updates(harness: &Harness) {
+    harness
+        .client
+        .on_request::<dap::requests::SetBreakpoints, _>(|_, _| {
+            Ok(dap::SetBreakpointsResponse {
+                breakpoints: Vec::default(),
+            })
+        });
+}
+
+fn no_requests(harness: &Harness) -> bool {
+    let calls = harness.calls.lock().unwrap();
+    calls.targets_lines.is_empty() && calls.gotos.is_empty()
+}
+
+#[gpui::test]
+async fn dragging_the_execution_arrow_sends_goto_targets_then_goto(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    let (harness, mut cx) =
+        stopped_session(executor, cx, true, vec![target(7, 7)], Ok(()), 8).await;
+    let (from, to) = (
+        gutter_point(&harness, 7, &cx),
+        gutter_point(&harness, 6, &cx),
+    );
+
+    press_and_move(&mut cx, from, to);
+    assert!(cx.debug_bounds("gutter_drag_ghost").is_some());
+    release(&mut cx, to);
+
+    assert!(!cx.has_pending_prompt());
+    let calls = harness.calls.lock().unwrap();
+    assert_eq!(calls.targets_lines, [7]);
+    assert_eq!(calls.gotos, [(1, 7)]);
+}
+
+#[gpui::test]
+async fn the_execution_arrow_is_not_draggable_without_the_capability(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    let (harness, mut cx) =
+        stopped_session(executor, cx, false, vec![target(7, 7)], Ok(()), 8).await;
+    let (from, to) = (
+        gutter_point(&harness, 7, &cx),
+        gutter_point(&harness, 6, &cx),
+    );
+
+    press_and_move(&mut cx, from, to);
+    assert!(
+        cx.debug_bounds("execution_arrow").is_some(),
+        "the arrow is still drawn"
+    );
+    assert!(cx.debug_bounds("gutter_drag_ghost").is_none());
+    release(&mut cx, to);
+
+    assert!(no_requests(&harness));
+}
+
+#[gpui::test]
+async fn dragging_the_arrow_back_to_its_own_row_shows_no_ghost_and_sends_nothing(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    let (harness, mut cx) =
+        stopped_session(executor, cx, true, vec![target(7, 7)], Ok(()), 8).await;
+    let (from, away) = (
+        gutter_point(&harness, 7, &cx),
+        gutter_point(&harness, 5, &cx),
+    );
+
+    press_and_move(&mut cx, from, away);
+    assert!(cx.debug_bounds("gutter_drag_ghost").is_some());
+    cx.simulate_mouse_move(from, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("gutter_drag_ghost").is_none());
+    release(&mut cx, from);
+
+    assert!(no_requests(&harness));
+}
+
+#[gpui::test]
+async fn dragging_the_arrow_out_of_a_try_block_asks_first(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    let (harness, mut cx) = stopped_session(
+        executor,
+        cx,
+        true,
+        vec![target(9, AFTER_TRY_LINE)],
+        Ok(()),
+        CURRENT_LINE as u32,
+    )
+    .await;
+    let from = gutter_point(&harness, CURRENT_LINE as u32 - 1, &cx);
+    let to = gutter_point(&harness, AFTER_TRY_LINE as u32 - 1, &cx);
+
+    press_and_move(&mut cx, from, to);
+    release(&mut cx, to);
+
+    assert!(cx.has_pending_prompt());
+    assert!(harness.calls.lock().unwrap().gotos.is_empty());
+    cx.simulate_prompt_answer("Set Next Statement");
+    cx.run_until_parked();
+    assert_eq!(harness.calls.lock().unwrap().gotos, [(1, 9)]);
+}
+
+#[gpui::test]
+async fn an_adapter_refusal_on_an_arrow_drop_shows_the_toast(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    // The adapter's sentence, copied from design/proof/W6a/dap.goto-test.stdout.txt.
+    let reason = "Failed to set the next statement: Cannot move the next statement there: into a catch block";
+    let (harness, mut cx) = stopped_session(
+        executor,
+        cx,
+        true,
+        vec![target(7, 7)],
+        Err(error_response(reason)),
+        8,
+    )
+    .await;
+    let (from, to) = (
+        gutter_point(&harness, 7, &cx),
+        gutter_point(&harness, 6, &cx),
+    );
+
+    press_and_move(&mut cx, from, to);
+    release(&mut cx, to);
+
+    assert_eq!(toast_text(&harness, &cx).as_deref(), Some(reason));
+}
+
+#[gpui::test]
+async fn an_arrow_on_a_breakpoint_row_is_dragged_not_the_breakpoint(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    let (harness, mut cx) =
+        stopped_session(executor, cx, true, vec![target(7, 7)], Ok(()), 8).await;
+    accept_breakpoint_updates(&harness);
+    harness.editor.update_in(&mut cx, |editor, window, cx| {
+        editor.toggle_breakpoint(&editor::actions::ToggleBreakpoint, window, cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(breakpoint_rows(&harness, &cx), [7]);
+    let (from, to) = (
+        gutter_point(&harness, 7, &cx),
+        gutter_point(&harness, 6, &cx),
+    );
+
+    press_and_move(&mut cx, from, to);
+    release(&mut cx, to);
+
+    assert_eq!(harness.calls.lock().unwrap().gotos, [(1, 7)]);
+    assert_eq!(breakpoint_rows(&harness, &cx), [7]);
+}
+
+#[gpui::test]
+async fn a_click_on_the_arrow_over_a_breakpoint_still_toggles_the_breakpoint(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    let (harness, mut cx) =
+        stopped_session(executor, cx, true, vec![target(7, 7)], Ok(()), 8).await;
+    accept_breakpoint_updates(&harness);
+    harness.editor.update_in(&mut cx, |editor, window, cx| {
+        editor.toggle_breakpoint(&editor::actions::ToggleBreakpoint, window, cx)
+    });
+    cx.run_until_parked();
+    let at = gutter_point(&harness, 7, &cx);
+
+    cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
+    cx.simulate_mouse_down(at, gpui::MouseButton::Left, gpui::Modifiers::none());
+    release(&mut cx, at);
+
+    assert_eq!(breakpoint_rows(&harness, &cx), Vec::<u32>::new());
+    assert!(no_requests(&harness));
+}
+
+#[gpui::test]
+async fn a_click_on_the_arrow_row_after_hovering_adds_a_breakpoint(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    let (harness, mut cx) =
+        stopped_session(executor, cx, true, vec![target(7, 7)], Ok(()), 8).await;
+    accept_breakpoint_updates(&harness);
+    let at = gutter_point(&harness, 7, &cx);
+
+    cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(400));
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("ICON-DebugBreakpoint").is_some(),
+        "the stock hover button is on the row"
+    );
+    assert!(cx.debug_bounds("execution_arrow").is_some());
+    cx.simulate_mouse_down(at, gpui::MouseButton::Left, gpui::Modifiers::none());
+    release(&mut cx, at);
+
+    assert_eq!(breakpoint_rows(&harness, &cx), [7]);
+    assert!(no_requests(&harness));
+
+    // The press the arrow started is cleared, so Escape behaves as stock: two cursors collapse to one.
+    harness.editor.update_in(&mut cx, |editor, window, cx| {
+        editor.change_selections(Default::default(), window, cx, |selections| {
+            selections.select_ranges([
+                language::Point::new(0, 0)..language::Point::new(0, 0),
+                language::Point::new(2, 0)..language::Point::new(2, 0),
+            ])
+        });
+        editor.cancel(&editor::actions::Cancel, window, cx);
+    });
+    let cursors = harness.editor.update(&mut cx, |editor, _| {
+        editor.selections.disjoint_anchors().len()
+    });
+    assert_eq!(cursors, 1);
+}
+
+#[gpui::test]
+async fn a_selected_caller_frame_is_not_draggable(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    let (harness, mut cx) =
+        stopped_session(executor, cx, true, vec![target(7, 7)], Ok(()), 8).await;
+    harness.editor.update(&mut cx, |editor, cx| {
+        editor.breakpoint_store().unwrap().update(cx, |store, cx| {
+            let mut frame = store.active_position().cloned().unwrap();
+            // A frame the thread's top frame is not: the highlight stays where it is.
+            frame.stack_frame_id += 98;
+            store.set_active_position(frame, cx);
+        });
+    });
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("execution_arrow").is_some(),
+        "the arrow shows the selected frame"
+    );
+    let (from, to) = (
+        gutter_point(&harness, 7, &cx),
+        gutter_point(&harness, 6, &cx),
+    );
+
+    press_and_move(&mut cx, from, to);
+    assert!(cx.debug_bounds("gutter_drag_ghost").is_none());
+    release(&mut cx, to);
+
+    assert!(no_requests(&harness));
+}
+
+#[gpui::test]
+async fn the_arrow_is_only_in_the_debug_pane_of_a_split(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    let (harness, mut cx) =
+        stopped_session(executor, cx, true, vec![target(7, 7)], Ok(()), 8).await;
+    let workspace = harness
+        .workspace
+        .read_with(&cx, |multi, _| multi.workspace().clone())
+        .unwrap();
+    let pane = workspace.read_with(&cx, |workspace, _| workspace.active_pane().clone());
+    workspace
+        .update_in(&mut cx, |workspace, window, cx| {
+            workspace.split_and_clone(pane, workspace::SplitDirection::Right, window, cx)
+        })
+        .await;
+    // The split copy shows the same buffer; the highlight, and so the arrow, follows the active
+    // position into the pane the debugger uses.
+    harness.editor.update(&mut cx, |editor, cx| {
+        editor.breakpoint_store().unwrap().update(cx, |store, cx| {
+            let mut frame = store.active_position().cloned().unwrap();
+            frame.position = editor
+                .buffer()
+                .read(cx)
+                .as_singleton()
+                .unwrap()
+                .read(cx)
+                .anchor_before(language::Point::new(6, 0));
+            store.set_active_position(frame, cx);
+        });
+    });
+    cx.run_until_parked();
+
+    let editors = workspace.read_with(&cx, |workspace, cx| {
+        workspace.items_of_type::<Editor>(cx).collect::<Vec<_>>()
+    });
+    assert_eq!(editors.len(), 2);
+    let highlights: Vec<usize> = editors
+        .iter()
+        .map(|editor| {
+            editor.update(&mut cx, |editor, cx| {
+                editor
+                    .highlighted_rows::<editor::ActiveDebugLine>(cx)
+                    .count()
+            })
+        })
+        .collect();
+    assert_eq!(highlights.iter().sum::<usize>(), 1);
+    let icon_columns: Vec<gpui::Pixels> = editors
+        .iter()
+        .map(|editor| {
+            editor.read_with(&cx, |editor, cx| {
+                editor
+                    .gutter_icon_position(0, cx)
+                    .expect("the editor has been laid out")
+                    .x
+            })
+        })
+        .collect();
+    let arrow = cx
+        .debug_bounds("execution_arrow")
+        .expect("one arrow is drawn");
+    // The arrow sits in the icon column of the editor that has the highlight, not in the other one.
+    let distances: Vec<gpui::Pixels> = icon_columns
+        .iter()
+        .map(|column| (arrow.center().x - *column).abs())
+        .collect();
+    let highlighted = highlights.iter().position(|count| *count == 1).unwrap();
+    assert!(
+        distances[highlighted] < gpui::px(2.),
+        "{arrow:?} {icon_columns:?}"
+    );
+    assert!(
+        distances[1 - highlighted] > gpui::px(20.),
+        "{arrow:?} {icon_columns:?}"
+    );
+}
+
+#[gpui::test]
+async fn moving_a_breakpoint_in_a_stopped_session_leaves_only_the_new_line_in_set_breakpoints(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    // The cursor is on line 5, away from the arrow on line 8, so the breakpoint is draggable.
+    let (harness, mut cx) =
+        stopped_session(executor, cx, true, vec![target(7, 7)], Ok(()), 5).await;
+    let requests = Arc::new(Mutex::new(Vec::<Vec<u64>>::new()));
+    harness
+        .client
+        .on_request::<dap::requests::SetBreakpoints, _>({
+            let requests = requests.clone();
+            move |_, arguments| {
+                requests.lock().unwrap().push(
+                    arguments
+                        .breakpoints
+                        .unwrap_or_default()
+                        .iter()
+                        .map(|breakpoint| breakpoint.line)
+                        .collect(),
+                );
+                Ok(dap::SetBreakpointsResponse {
+                    breakpoints: Vec::default(),
+                })
+            }
+        });
+    harness.editor.update_in(&mut cx, |editor, window, cx| {
+        editor.toggle_breakpoint(&editor::actions::ToggleBreakpoint, window, cx)
+    });
+    cx.run_until_parked();
+    let (from, to) = (
+        gutter_point(&harness, 4, &cx),
+        gutter_point(&harness, 5, &cx),
+    );
+
+    press_and_move(&mut cx, from, to);
+    release(&mut cx, to);
+
+    assert_eq!(breakpoint_rows(&harness, &cx), [5]);
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.first(), Some(&vec![5]));
+    assert_eq!(requests.last(), Some(&vec![6]));
+}
+
+// W6c TEST stage: added by the tester.
+#[gpui::test]
+async fn dropping_the_arrow_on_a_row_with_a_breakpoint_sets_the_next_statement_and_keeps_it(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    // The cursor is on line 7, so the breakpoint is on row 6, where the arrow is dropped.
+    let (harness, mut cx) =
+        stopped_session(executor, cx, true, vec![target(7, 7)], Ok(()), 7).await;
+    accept_breakpoint_updates(&harness);
+    harness.editor.update_in(&mut cx, |editor, window, cx| {
+        editor.toggle_breakpoint(&editor::actions::ToggleBreakpoint, window, cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(breakpoint_rows(&harness, &cx), [6]);
+    let (from, to) = (
+        gutter_point(&harness, 7, &cx),
+        gutter_point(&harness, 6, &cx),
+    );
+
+    press_and_move(&mut cx, from, to);
+    assert!(cx.debug_bounds("gutter_drag_ghost").is_some());
+    release(&mut cx, to);
+
+    assert_eq!(harness.calls.lock().unwrap().gotos, [(1, 7)]);
+    assert_eq!(breakpoint_rows(&harness, &cx), [6]);
+}
+
+#[gpui::test]
+async fn dropping_a_breakpoint_on_the_arrow_row_moves_it_and_sends_no_goto(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    let (harness, mut cx) =
+        stopped_session(executor, cx, true, vec![target(7, 7)], Ok(()), 5).await;
+    accept_breakpoint_updates(&harness);
+    harness.editor.update_in(&mut cx, |editor, window, cx| {
+        editor.toggle_breakpoint(&editor::actions::ToggleBreakpoint, window, cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(breakpoint_rows(&harness, &cx), [4]);
+    let (from, to) = (
+        gutter_point(&harness, 4, &cx),
+        gutter_point(&harness, 7, &cx),
+    );
+
+    press_and_move(&mut cx, from, to);
+    release(&mut cx, to);
+
+    assert_eq!(breakpoint_rows(&harness, &cx), [7]);
+    assert!(no_requests(&harness));
+}

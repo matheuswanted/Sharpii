@@ -1,4 +1,6 @@
 mod header;
+// dotnet-fork:
+pub(crate) mod gutter_drag;
 mod mouse;
 
 #[cfg(test)]
@@ -2669,15 +2671,27 @@ impl EditorElement {
         }
 
         self.editor.update(cx, |editor, cx| {
+            // dotnet-fork:
+            let arrow_row = editor.draggable_arrow_row(gutter.snapshot, cx);
             breakpoints
                 .iter()
                 .filter_map(|(row, (text_anchor, bp, state))| {
                     gutter.layout_item_skipping_folds(
                         *row,
                         |cx, _| {
-                            editor
-                                .render_breakpoint(*text_anchor, *row, &bp, *state, cx)
-                                .into_any_element()
+                            let button =
+                                editor.render_breakpoint(*text_anchor, *row, &bp, *state, cx);
+                            // dotnet-fork:
+                            if editor.gutter_drag_enabled(cx) && arrow_row != Some(*row) {
+                                return gutter_drag::draggable_breakpoint(
+                                    button,
+                                    *text_anchor,
+                                    bp.clone(),
+                                    *row,
+                                    cx,
+                                );
+                            }
+                            button.into_any_element()
                         },
                         window,
                         cx,
@@ -5673,6 +5687,11 @@ impl EditorElement {
 
         for test_indicator in layout.test_indicators.iter_mut() {
             test_indicator.paint(window, cx);
+        }
+
+        // dotnet-fork:
+        for item in layout.debug_gutter_items.iter_mut() {
+            item.paint(window, cx);
         }
 
         if let Some(diff_review_button) = layout.diff_review_button.as_mut() {
@@ -9795,6 +9814,8 @@ impl Element for EditorElement {
                         .map(|phantom| phantom.display_row);
 
                     if let Some(row) = gutter_hover_button
+                        // dotnet-fork:
+                        && !self.editor.read(cx).gutter_drag_active()
                         && !breakpoint_rows.contains_key(&row)
                         && !run_indicator_rows.contains(&row)
                         && !bookmark_rows.contains(&row)
@@ -9806,6 +9827,10 @@ impl Element for EditorElement {
                             self.layout_gutter_hover_button(&gutter, position, row, window, cx),
                         );
                     }
+
+                    // dotnet-fork:
+                    let debug_gutter_items =
+                        self.layout_debug_gutter(&gutter, &breakpoint_rows, window, cx);
 
                     let git_gutter_width = Self::gutter_strip_width(line_height, cx)
                         + gutter_dimensions
@@ -10101,6 +10126,8 @@ impl Element for EditorElement {
                         diff_hunk_controls,
                         mouse_context_menu,
                         test_indicators,
+                        // dotnet-fork:
+                        debug_gutter_items,
                         bookmarks,
                         breakpoints,
                         diff_review_button,
@@ -10309,6 +10336,8 @@ pub struct EditorLayout {
     navigation_overlay_paint_commands: Vec<NavigationOverlayPaintCommand>,
     selections: Vec<(PlayerColor, Vec<SelectionLayout>)>,
     test_indicators: Vec<AnyElement>,
+    // dotnet-fork:
+    debug_gutter_items: Vec<AnyElement>,
     bookmarks: Vec<AnyElement>,
     breakpoints: Vec<AnyElement>,
     diff_review_button: Option<AnyElement>,
