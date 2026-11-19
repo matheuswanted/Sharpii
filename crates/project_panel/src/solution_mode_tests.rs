@@ -11,7 +11,7 @@ use language::{
 use pretty_assertions::assert_eq;
 use project::FakeFs;
 use serde_json::json;
-use settings::{SettingsStore, SplicingVec};
+use settings::{FolderIndicator, SettingsStore, SplicingVec};
 use util::{path, rel_path::rel_path};
 use workspace::{AppState, MultiWorkspace};
 
@@ -1775,4 +1775,126 @@ async fn solution_and_project_rows_preload_the_file_icons_they_draw(cx: &mut Tes
     }
     assert!(preloaded.contains(&slnx_icon), "{preloaded:?}");
     assert!(preloaded.contains(&csproj_icon), "{preloaded:?}");
+}
+
+fn icon_left(setup: &Setup, id: ProjectEntryId, cx: &mut VisualTestContext) -> Pixels {
+    row_geometry(setup, id, cx);
+    let selector: &'static str =
+        Box::leak(format!("project_panel_row_icon_{}", id.to_usize()).into_boxed_str());
+    cx.debug_bounds(selector)
+        .unwrap_or_else(|| panic!("row {id:?} draws an icon slot"))
+        .left()
+}
+
+fn assert_children_one_indent_step_right(
+    setup: &Setup,
+    parent_and_children: &[(&str, &[&str])],
+    context: &str,
+    cx: &mut VisualTestContext,
+) {
+    let indent_size = px(cx.update(|_, cx| ProjectPanelSettings::get_global(cx).indent_size));
+    for (parent, children) in parent_and_children {
+        let parent_left = icon_left(setup, row_id(&setup.panel, parent, cx), cx);
+        for child in *children {
+            let child_left = icon_left(setup, row_id(&setup.panel, child, cx), cx);
+            assert!(
+                (child_left - parent_left - indent_size).abs() < px(0.5),
+                "{context}: {child} icon at {child_left:?} is not one indent step ({indent_size:?}) right of {parent} at {parent_left:?}"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+async fn rows_inside_a_project_are_indented_one_step_under_it_in_every_folder_indicator_mode(
+    cx: &mut TestAppContext,
+) {
+    for indicator in [FolderIndicator::Icon, FolderIndicator::Both] {
+        let (setup, window) = open_panel(cx, &[(path!("/root"), solution_tree())]).await;
+        let cx = &mut VisualTestContext::from_window(window, cx);
+        set_setting(cx, |panel| panel.folder_indicator = Some(indicator));
+        choose(&setup, project_files("Sln.slnx"), cx);
+        for path in ["src/Lib", "src/App", "src/App/Core"] {
+            let id = entry_id(&setup, path, cx);
+            toggle(&setup, id, cx);
+        }
+        let context = format!("{indicator:?}");
+        assert_eq!(
+            rows(&setup.panel, cx),
+            [
+                "v Sln  root",
+                "    v Apps",
+                "        v App",
+                "            v Core <== selected",
+                "                  A.cs",
+                "              Program.cs",
+                "    v Solution Items",
+                "          README.md",
+                "    v Lib",
+                "          B.cs",
+                "    > Gone (missing)",
+            ]
+            .map(String::from),
+            "{context}"
+        );
+
+        // Every expandable row has a disclosure chevron; files only reserve its slot.
+        let details = all_details(&setup.panel, cx);
+        for (label, has_chevron) in [
+            ("Apps", true),
+            ("App", true),
+            ("Core", true),
+            ("Lib", true),
+            ("A.cs", false),
+            ("Program.cs", false),
+            ("B.cs", false),
+        ] {
+            let (_, row) = details
+                .iter()
+                .find(|(_, details)| details.filename == label)
+                .unwrap_or_else(|| panic!("no row {label}"));
+            assert_eq!(row.chevron.is_some(), has_chevron, "{context}: {label}");
+        }
+
+        // A project inside a solution folder, a directory in a project, and a file in it.
+        assert_children_one_indent_step_right(
+            &setup,
+            &[
+                ("Apps", &["App"]),
+                ("App", &["Core", "Program.cs"]),
+                ("Core", &["A.cs"]),
+                // A project at the top level of the solution.
+                ("Lib", &["B.cs"]),
+            ],
+            &context,
+            cx,
+        );
+    }
+}
+
+#[gpui::test]
+async fn file_system_mode_keeps_the_stock_indentation(cx: &mut TestAppContext) {
+    for indicator in [FolderIndicator::Icon, FolderIndicator::Both] {
+        let (setup, window) = open_panel(cx, &[(path!("/root"), solution_tree())]).await;
+        let cx = &mut VisualTestContext::from_window(window, cx);
+        set_setting(cx, |panel| panel.folder_indicator = Some(indicator));
+        for path in ["src", "src/App", "src/App/Core"] {
+            let id = entry_id(&setup, path, cx);
+            toggle_expand_dir_by_id(&setup, id, cx);
+        }
+        let details = all_details(&setup.panel, cx);
+        assert!(
+            details
+                .iter()
+                .all(|(_, details)| details.solution.is_none()),
+            "no solution rows in file system mode"
+        );
+
+        assert_children_one_indent_step_right(
+            &setup,
+            &[("src", &["App", "Lib"]), ("App", &["Core", "Program.cs"])],
+            &format!("{indicator:?}"),
+            cx,
+        );
+    }
 }

@@ -7353,6 +7353,13 @@ impl ProjectPanel {
                             });
 
                         // dotnet-fork:
+                        let icon_slot = icon_slot.map(|icon_slot| {
+                            icon_slot.debug_selector(|| {
+                                format!("project_panel_row_icon_{}", entry_id.to_usize())
+                            })
+                        });
+
+                        // dotnet-fork:
                         let chevron = chevron.map(|chevron| {
                             if project_row.is_none() {
                                 return chevron;
@@ -7851,10 +7858,9 @@ impl ProjectPanel {
             && folder_indicator.shows_icon()
             // dotnet-fork:
             || (!folder_indicator.shows_chevron()
-                && matches!(
-                    solution_row.as_ref().map(|row| &row.role),
-                    Some(RowRole::SolutionFile)
-                ));
+                && solution_row
+                    .as_ref()
+                    .is_some_and(|row| !matches!(row.role, RowRole::Root { .. })));
 
         let filename_text_color =
             entry_git_aware_label_color(git_status, entry.is_ignored, is_marked);
@@ -7915,8 +7921,9 @@ impl ProjectPanel {
         }
     }
 
-    /// Icons of a row of a solution layout. Folders and projects always get a disclosure chevron:
-    /// a project row's icon is its csproj icon, which says nothing about being open.
+    /// Icons of a row of a solution layout. Folders, projects and the directories inside them always
+    /// get a disclosure chevron: a project row's icon is its csproj icon, which says nothing about
+    /// being open.
     // dotnet-fork:
     fn solution_icons(
         &self,
@@ -7939,6 +7946,10 @@ impl ProjectPanel {
         let chevron = match row.role {
             RowRole::Project { .. } | RowRole::Folder if !row.expandable => None,
             RowRole::Project { .. } | RowRole::Folder if chevron.is_none() => {
+                FileIcons::get_chevron_icon(is_expanded, cx)
+            }
+            // A directory inside a project gets the same slot, so its children sit one step right.
+            RowRole::Entry if row.expandable && chevron.is_none() => {
                 FileIcons::get_chevron_icon(is_expanded, cx)
             }
             _ => chevron,
