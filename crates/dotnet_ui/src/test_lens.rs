@@ -21,7 +21,7 @@ use util::get_system_shell;
 use workspace::{Toast, Workspace, notifications::NotificationId};
 
 const TEST_COMMAND: &str = "dotnet.test.run";
-const DEBUG_ADAPTER: &str = "netcoredbg";
+pub(crate) const DEBUG_ADAPTER: &str = "netcoredbg";
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
 const SESSION_ENDED_GRACE: Duration = Duration::from_secs(1);
 const RECENT_LINES: usize = 100;
@@ -169,7 +169,7 @@ fn resolve_test_run(
 
 /// The kind of the shell that will run a task: the remote shell for a remote project, else the
 /// system shell, as `TerminalPanel::spawn_task` picks it for a task with `Shell::System`.
-fn task_shell_kind(workspace: &Workspace, cx: &App) -> ShellKind {
+pub(crate) fn task_shell_kind(workspace: &Workspace, cx: &App) -> ShellKind {
     let project = workspace.project().read(cx);
     let shell = project
         .remote_client()
@@ -180,19 +180,26 @@ fn task_shell_kind(workspace: &Workspace, cx: &App) -> ShellKind {
 
 /// Tasks are run as `<shell> -c "<args joined with spaces>"`, so each argument is quoted for that
 /// shell here; the filter holds `|` and a generic class name holds a backtick.
+pub(crate) fn quote_arguments(arguments: Vec<String>, shell_kind: ShellKind) -> Vec<String> {
+    arguments
+        .into_iter()
+        .map(|argument| match shell_kind.try_quote(&argument) {
+            Some(quoted) => quoted.into_owned(),
+            None => argument,
+        })
+        .collect()
+}
+
 fn test_task_template(
     target: &TestTarget,
     project_file: &Path,
     debug: bool,
     shell_kind: ShellKind,
 ) -> TaskTemplate {
-    let arguments = test_arguments(&project_file.to_string_lossy(), target, debug)
-        .into_iter()
-        .map(|argument| match shell_kind.try_quote(&argument) {
-            Some(quoted) => quoted.into_owned(),
-            None => argument,
-        })
-        .collect();
+    let arguments = quote_arguments(
+        test_arguments(&project_file.to_string_lossy(), target, debug),
+        shell_kind,
+    );
     TaskTemplate {
         label: format!(
             "{} {}",
@@ -352,22 +359,23 @@ fn source_position(point: text::PointUtf16) -> SourcePosition {
 mod tests {
     use std::{
         cell::RefCell,
-        process::ExitStatus,
         rc::Rc,
         sync::{Arc, Mutex},
     };
 
     use futures::StreamExt as _;
-    use gpui::{AppContext as _, Context, Entity, Task, TestAppContext, VisualTestContext};
+    use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext};
     use language::{FakeLspAdapter, Language, LanguageConfig, LanguageMatcher};
     use project::{FakeFs, Project};
     use serde_json::json;
-    use task::{DebugScenario, SharedTaskContext, Shell, SpawnInTerminal};
-    use terminal_view::terminal_panel::prepare_task_for_spawn;
+    use task::{DebugScenario, SpawnInTerminal};
     use util::{path, paths::PathStyle};
-    use workspace::{AppState, DebuggerProvider, MultiWorkspace, TerminalProvider};
+    use workspace::{AppState, MultiWorkspace};
 
     use super::*;
+    use crate::test_support::{
+        RecordingDebuggerProvider, RecordingTerminalProvider, argv_through_shell,
+    };
 
     // Real: Roslyn LS 5.14 answers for VendorSmart.Core.Api.UnitTest/Utils/PhoneNumberUtilsTest.cs
     // (tests code lens on) and the file itself. The two JSON files are the copies in
@@ -385,60 +393,6 @@ mod tests {
 
     const FILE_PREFIX: &str = "VendorSmart.Core.Api.UnitTest.Utils.PhoneNumberUtilsTest";
     const IDEMPOTENT_TEST: &str = "ToCanonical_ShouldBeIdempotent_ForAlreadyCanonicalValue";
-
-    struct RecordingTerminalProvider(Rc<RefCell<Vec<SpawnInTerminal>>>);
-
-    impl TerminalProvider for RecordingTerminalProvider {
-        fn spawn(
-            &self,
-            task: SpawnInTerminal,
-            _window: &mut Window,
-            _cx: &mut App,
-        ) -> Task<Option<Result<ExitStatus>>> {
-            self.0.borrow_mut().push(task);
-            Task::ready(None)
-        }
-    }
-
-    struct RecordingDebuggerProvider(Rc<RefCell<Vec<DebugScenario>>>);
-
-    impl DebuggerProvider for RecordingDebuggerProvider {
-        fn start_session(
-            &self,
-            definition: DebugScenario,
-            _task_context: SharedTaskContext,
-            _active_buffer: Option<Entity<Buffer>>,
-            _worktree_id: Option<WorktreeId>,
-            _window: &mut Window,
-            _cx: &mut App,
-        ) {
-            self.0.borrow_mut().push(definition);
-        }
-
-        fn spawn_task_or_modal(
-            &self,
-            _workspace: &mut Workspace,
-            _action: &zed_actions::Spawn,
-            _window: &mut Window,
-            _cx: &mut Context<Workspace>,
-        ) {
-        }
-
-        fn task_scheduled(&self, _cx: &mut App) {}
-
-        fn debug_scenario_scheduled(&self, _cx: &mut App) {}
-
-        fn debug_scenario_scheduled_last(&self, _cx: &App) -> bool {
-            false
-        }
-
-        fn active_thread_state(
-            &self,
-            _cx: &App,
-        ) -> Option<project::debugger::session::ThreadStatus> {
-            None
-        }
-    }
 
     struct Harness {
         workspace: Entity<Workspace>,
@@ -523,7 +477,10 @@ mod tests {
         let debug_scenarios = Rc::new(RefCell::new(Vec::new()));
         workspace.update(cx, |workspace, _| {
             workspace.set_terminal_provider(RecordingTerminalProvider(spawned.clone()));
-            workspace.set_debugger_provider(RecordingDebuggerProvider(debug_scenarios.clone()));
+            workspace.set_debugger_provider(RecordingDebuggerProvider {
+                scenarios: debug_scenarios.clone(),
+                ..RecordingDebuggerProvider::default()
+            });
         });
 
         let (buffer, _handle) = project
@@ -598,36 +555,11 @@ mod tests {
     }
 
     fn toast_shown(harness: &Harness, cx: &mut VisualTestContext) -> bool {
-        harness.workspace.read_with(cx, |workspace, _| {
-            workspace.has_notification(&NotificationId::unique::<TestLensError>())
-        })
-    }
-
-    /// What `dotnet` receives as its arguments when the terminal panel runs `task` in `shell`: the
-    /// task goes through `prepare_task_for_spawn`, and the shell runs the command line it builds
-    /// with `dotnet` replaced by a `printf` that prints one argument per line.
-    #[cfg(unix)]
-    fn argv_through_shell(task: &SpawnInTerminal, shell: &str) -> Vec<String> {
-        let prepared = prepare_task_for_spawn(task, &Shell::Program(shell.to_string()), false);
-        let command_line = prepared.args.last().expect("the shell gets a command line");
-        let print_arguments = command_line
-            .strip_prefix("dotnet")
-            .map(|rest| format!("printf '%s\\n'{rest}"))
-            .expect("the command line starts with dotnet");
-        let output = std::process::Command::new(shell)
-            .args(["-c", &print_arguments])
-            .output()
-            .expect("the shell runs");
-        assert!(
-            output.status.success(),
-            "{shell} failed on {print_arguments}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8(output.stdout)
-            .expect("utf-8 output")
-            .lines()
-            .map(str::to_string)
-            .collect()
+        crate::test_support::toast_shown(
+            &harness.workspace,
+            &NotificationId::unique::<TestLensError>(),
+            cx,
+        )
     }
 
     #[cfg(unix)]
