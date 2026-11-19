@@ -1,0 +1,12 @@
+# Oracle for split_command_line: what `dotnet run --launch-profile P` hands the app for each launchSettings commandLineArgs.
+# Command: dotnet run --project synth/Console1/Console1.csproj --launch-profile P  (args printed by Program.cs as args=[a|b|c])
+# One line per case: commandLineArgs (JSON-escaped) => args the app received
+"--a \"b c\" d" => args=[--a|b c|d]
+"x \"a\\\"b\" y" => args=[x|a"b|y]
+"'single quoted' z" => args=['single|quoted'|z]
+"a   b" => args=[a|b]
+"\"\" x" => args=[|x]
+"C:\\path\\x \"C:\\dir with space\\\"" => args=[C:\path\x|C:\dir with space"]
+"a\"b c\"d" => args=[ab cd]
+"  lead and trail  " => args=[lead|and|trail]
+"--flag=value --other \"v w\"" => args=[--flag=value|--other|v w]

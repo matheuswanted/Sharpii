@@ -5109,6 +5109,7 @@ dependencies = [
  "anyhow",
  "pretty_assertions",
  "quick-xml 0.41.0",
+ "serde",
  "serde_json_lenient",
 ]
 
