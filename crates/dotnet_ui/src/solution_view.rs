@@ -585,13 +585,18 @@ impl LayoutRequest {
         };
         let project_file_refs: Vec<Option<&ProjectFile>> =
             project_files.iter().map(Option::as_ref).collect();
-        let rows = solution_tree_rows(
-            solution,
-            &project_file_refs,
-            &tree_entries,
-            self.choice.files_mode,
-            &is_expanded,
-        );
+        // A collapsed worktree root shows only its own row, as in the stock tree.
+        let rows = if expanded.binary_search(&root.id).is_ok() {
+            solution_tree_rows(
+                solution,
+                &project_file_refs,
+                &tree_entries,
+                self.choice.files_mode,
+                &is_expanded,
+            )
+        } else {
+            Vec::new()
+        };
 
         let mut project_names: HashMap<String, &str> = HashMap::default();
         for project in solution.projects() {
@@ -1307,6 +1312,15 @@ mod tests {
         ) -> Result<(Vec<GitEntry>, SolutionLayouts), SharedString> {
             let mut expanded: Vec<ProjectEntryId> =
                 expanded.iter().map(|path| self.entry_id(path)).collect();
+            expanded.extend(self.snapshot.root_entry().map(|entry| entry.id));
+            self.run_with(request, expanded).await
+        }
+
+        async fn run_with(
+            &self,
+            request: LayoutRequest,
+            mut expanded: Vec<ProjectEntryId>,
+        ) -> Result<(Vec<GitEntry>, SolutionLayouts), SharedString> {
             expanded.sort();
             request
                 .run(
@@ -1354,6 +1368,24 @@ mod tests {
                 format!("{}{name}{state}", "  ".repeat(row.depth))
             })
             .collect()
+    }
+
+    #[gpui::test]
+    async fn collapsed_root_lays_out_only_the_root_row(cx: &mut TestAppContext) {
+        let harness = harness(cx, path!("/g1c"), sample_tree()).await;
+        let request = || harness.request("Sample.slnx", ProjectFilesMode::ProjectFiles, true);
+
+        let (entries, layouts) = harness
+            .run_with(request(), Vec::new())
+            .await
+            .expect("the layout builds");
+        assert_eq!(describe(&entries, &layouts), ["Sample  g1c"]);
+
+        let (entries, layouts) = harness
+            .run(request(), &[])
+            .await
+            .expect("the layout builds");
+        assert!(entries.len() > 1, "{:?}", describe(&entries, &layouts));
     }
 
     #[gpui::test]

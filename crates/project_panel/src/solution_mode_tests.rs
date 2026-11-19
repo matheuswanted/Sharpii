@@ -1516,3 +1516,263 @@ async fn keyboard_parent_follows_the_rows_on_screen(cx: &mut TestAppContext) {
     );
     assert!(is_expanded(&setup, root_id, cx));
 }
+
+// TEST-STAGE (W2 round 1) additions below. Each one starts the panel the way a restart does: the
+// stored choice is in the key-value store BEFORE the panel exists.
+
+/// Opens a panel after writing `stored` (worktree path, stored JSON) into the key-value store.
+async fn open_panel_with_stored_choice(
+    cx: &mut TestAppContext,
+    root: &str,
+    tree: serde_json::Value,
+    stored_json: &str,
+) -> (Setup, AnyWindowHandle) {
+    init_test(cx);
+    let store = cx.update(|cx| db::kvp::KeyValueStore::global(cx));
+    store
+        .scoped("dotnet_solution_view")
+        .write(root.to_string(), stored_json.to_string())
+        .await
+        .expect("the store accepts the value");
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(root, tree).await;
+    let project = Project::test(fs.clone(), [Path::new(root)], cx).await;
+    let window = cx.open_window(size(px(800.), px(600.)), |window, cx| {
+        MultiWorkspace::test_new(project.clone(), window, cx)
+    });
+    let workspace = window
+        .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+        .expect("the window is open");
+    let window = AnyWindowHandle::from(window);
+    let panel = cx
+        .update_window(window, |_, window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                let panel = ProjectPanel::new(workspace, window, cx);
+                workspace.add_panel(panel.clone(), window, cx);
+                workspace.open_panel::<ProjectPanel>(window, cx);
+                panel
+            })
+        })
+        .expect("the window is open");
+    cx.run_until_parked();
+    let worktree_id = project.read_with(cx, |project, cx| {
+        project
+            .visible_worktrees(cx)
+            .next()
+            .expect("the project has a worktree")
+            .read(cx)
+            .id()
+    });
+    (
+        Setup {
+            fs,
+            workspace,
+            panel,
+            worktree_id,
+        },
+        window,
+    )
+}
+
+#[gpui::test]
+async fn a_stored_choice_is_applied_when_the_panel_starts(cx: &mut TestAppContext) {
+    let (setup, window) = open_panel_with_stored_choice(
+        cx,
+        path!("/root"),
+        solution_tree(),
+        r#"{"solution":"Sln.slnx","files":"project"}"#,
+    )
+    .await;
+    let cx = &mut VisualTestContext::from_window(window, cx);
+
+    assert_eq!(rows(&setup.panel, cx), default_solution_rows());
+    assert_eq!(
+        setup
+            .panel
+            .read_with(cx, |panel, _| panel
+                .state
+                .solution
+                .root_toggle(setup.worktree_id))
+            .and_then(|toggle| toggle.choice),
+        project_files("Sln.slnx")
+    );
+}
+
+#[gpui::test]
+async fn a_stored_show_all_files_choice_is_applied_when_the_panel_starts(cx: &mut TestAppContext) {
+    let (setup, window) = open_panel_with_stored_choice(
+        cx,
+        path!("/root"),
+        solution_tree(),
+        r#"{"solution":"Sln.slnx","files":"all"}"#,
+    )
+    .await;
+    let cx = &mut VisualTestContext::from_window(window, cx);
+
+    let lib = row_id(&setup.panel, "Lib", cx);
+    toggle(&setup, lib, cx);
+    let shown = rows(&setup.panel, cx);
+    assert!(
+        shown.iter().any(|row| row == "          Hidden.cs (muted)"),
+        "Show All Files lists the removed Hidden.cs muted, rows: {shown:#?}"
+    );
+}
+
+#[gpui::test]
+async fn a_stored_choice_naming_a_missing_solution_file_falls_back_to_stock(
+    cx: &mut TestAppContext,
+) {
+    let (setup, window) = open_panel_with_stored_choice(
+        cx,
+        path!("/root"),
+        solution_tree(),
+        r#"{"solution":"Deleted.slnx","files":"project"}"#,
+    )
+    .await;
+    let cx = &mut VisualTestContext::from_window(window, cx);
+
+    assert_eq!(rows(&setup.panel, cx), STOCK_ROWS);
+    let toggle = setup
+        .panel
+        .read_with(cx, |panel, _| {
+            panel.state.solution.root_toggle(setup.worktree_id)
+        })
+        .expect("the toggle stays so the user can switch back");
+    assert!(toggle.error.is_some(), "the failed load keeps its message");
+}
+
+#[gpui::test]
+async fn a_garbage_stored_value_is_ignored_when_the_panel_starts(cx: &mut TestAppContext) {
+    let (setup, window) =
+        open_panel_with_stored_choice(cx, path!("/root"), solution_tree(), "not json {").await;
+    let cx = &mut VisualTestContext::from_window(window, cx);
+
+    assert_eq!(rows(&setup.panel, cx), STOCK_ROWS);
+}
+
+#[gpui::test]
+async fn a_stored_choice_is_applied_when_the_worktree_arrives_after_the_panel(
+    cx: &mut TestAppContext,
+) {
+    init_test(cx);
+    let store = cx.update(|cx| db::kvp::KeyValueStore::global(cx));
+    store
+        .scoped("dotnet_solution_view")
+        .write(
+            path!("/root").to_string(),
+            r#"{"solution":"Sln.slnx","files":"project"}"#.to_string(),
+        )
+        .await
+        .expect("the store accepts the value");
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(path!("/root"), solution_tree()).await;
+    let project = Project::test(fs.clone(), [], cx).await;
+    let window = cx.open_window(size(px(800.), px(600.)), |window, cx| {
+        MultiWorkspace::test_new(project.clone(), window, cx)
+    });
+    let workspace = window
+        .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+        .expect("the window is open");
+    let window = AnyWindowHandle::from(window);
+    let panel = cx
+        .update_window(window, |_, window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                let panel = ProjectPanel::new(workspace, window, cx);
+                workspace.add_panel(panel.clone(), window, cx);
+                workspace.open_panel::<ProjectPanel>(window, cx);
+                panel
+            })
+        })
+        .expect("the window is open");
+    cx.run_until_parked();
+    let cx = &mut VisualTestContext::from_window(window, cx);
+    assert_eq!(rows(&panel, cx), Vec::<String>::new());
+
+    project
+        .update(cx, |project, cx| {
+            project.find_or_create_worktree(path!("/root"), true, cx)
+        })
+        .await
+        .expect("the worktree opens");
+    cx.run_until_parked();
+
+    assert_eq!(rows(&panel, cx), default_solution_rows());
+}
+
+#[gpui::test]
+async fn collapsing_the_root_in_solution_mode_hides_the_tree_and_expanding_restores_it(
+    cx: &mut TestAppContext,
+) {
+    let (setup, window) = open_panel(cx, &[(path!("/root"), solution_tree())]).await;
+    let cx = &mut VisualTestContext::from_window(window, cx);
+    choose(&setup, project_files("Sln.slnx"), cx);
+    let root = entry_id(&setup, "", cx);
+    assert_eq!(rows(&setup.panel, cx), default_solution_rows());
+
+    toggle(&setup, root, cx);
+    assert_eq!(rows(&setup.panel, cx), ["> Sln  root <== selected"]);
+
+    toggle(&setup, root, cx);
+    assert_eq!(
+        rows(&setup.panel, cx)[..2],
+        ["v Sln  root <== selected", "    v Apps"]
+    );
+    assert_eq!(rows(&setup.panel, cx).len(), default_solution_rows().len());
+
+    setup.panel.update_in(cx, |panel, window, cx| {
+        panel.select_first(&SelectFirst {}, window, cx);
+        panel.collapse_selected_entry(&CollapseSelectedEntry, window, cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(rows(&setup.panel, cx), ["> Sln  root <== selected"]);
+
+    choose(&setup, None, cx);
+    assert_eq!(rows(&setup.panel, cx), ["> root <== selected"]);
+}
+
+#[gpui::test]
+async fn solution_and_project_rows_preload_the_file_icons_they_draw(cx: &mut TestAppContext) {
+    let (setup, window) = open_panel(cx, &[(path!("/root"), solution_tree())]).await;
+    let cx = &mut VisualTestContext::from_window(window, cx);
+    choose(&setup, project_files("Sln.slnx"), cx);
+
+    let slnx_icon = cx
+        .update(|_, cx| FileIcons::get_icon(Path::new("Sln.slnx"), cx))
+        .expect("the icon theme resolves a solution file");
+    let csproj_icon = cx
+        .update(|_, cx| FileIcons::get_icon(Path::new("App.csproj"), cx))
+        .expect("the icon theme resolves a project file");
+    let details = all_details(&setup.panel, cx);
+    let icon_of = |label: &str| {
+        details
+            .iter()
+            .find(|(_, details)| {
+                details.filename == label
+                    || details.solution.as_ref().is_some_and(|row| {
+                        matches!(row.role, RowRole::Root { .. }) && label == "root"
+                    })
+            })
+            .and_then(|(_, details)| details.icon.clone())
+    };
+    assert_eq!(icon_of("root"), Some(slnx_icon.clone()));
+    assert_eq!(icon_of("Lib"), Some(csproj_icon.clone()));
+
+    let worktree_id = setup.worktree_id;
+    let mut preloaded = Vec::new();
+    for (id, _) in &details {
+        let paths = setup.panel.read_with(cx, |panel, cx| {
+            let entry = panel
+                .state
+                .visible_entries
+                .iter()
+                .flat_map(|worktree| worktree.entries.iter())
+                .find(|entry| entry.id == *id)
+                .expect("a visible entry")
+                .clone();
+            panel.entry_icon_paths(worktree_id, &entry, cx)
+        });
+        preloaded.extend(paths);
+    }
+    assert!(preloaded.contains(&slnx_icon), "{preloaded:?}");
+    assert!(preloaded.contains(&csproj_icon), "{preloaded:?}");
+}
