@@ -1,0 +1,163 @@
+{
+ "early": {
+  "PhoneNumberUtilsTest": {
+   "ms": 68,
+   "error": null,
+   "count": 0,
+   "result": []
+  },
+  "ToCanonical_ShouldBeIdempotent_ForAlreadyCanonicalValue": {
+   "ms": 1,
+   "error": null,
+   "count": 0,
+   "result": []
+  },
+  "PhoneNumberUtilsTest.ToCanonical_ShouldBeIdempotent_ForAlreadyCanonicalValue": {
+   "ms": 0,
+   "error": null,
+   "count": 0,
+   "result": []
+  },
+  "ManagersTest": {
+   "ms": 0,
+   "error": null,
+   "count": 0,
+   "result": []
+  },
+  "SovosHttpClientTimeoutTest": {
+   "ms": 0,
+   "error": null,
+   "count": 0,
+   "result": []
+  }
+ },
+ "ready": {
+  "PhoneNumberUtilsTest": {
+   "ms": 5412,
+   "error": null,
+   "count": 1,
+   "result": [
+    {
+     "name": "PhoneNumberUtilsTest",
+     "kind": 5,
+     "location": {
+      "uri": "file:///Users/matheussantos/Projects/zed-dotnet-target/VendorSmart.Core.Api.UnitTest/Utils/PhoneNumberUtilsTest.cs",
+      "range": {
+       "start": {
+        "line": 6,
+        "character": 13
+       },
+       "end": {
+        "line": 6,
+        "character": 33
+       }
+      }
+     },
+     "containerName": "project VendorSmart.Core.Api.UnitTest (net11.0)"
+    }
+   ]
+  },
+  "ToCanonical_ShouldBeIdempotent_ForAlreadyCanonicalValue": {
+   "ms": 2160,
+   "error": null,
+   "count": 1,
+   "result": [
+    {
+     "name": "ToCanonical_ShouldBeIdempotent_ForAlreadyCanonicalValue",
+     "kind": 6,
+     "location": {
+      "uri": "file:///Users/matheussantos/Projects/zed-dotnet-target/VendorSmart.Core.Api.UnitTest/Utils/PhoneNumberUtilsTest.cs",
+      "range": {
+       "start": {
+        "line": 39,
+        "character": 16
+       },
+       "end": {
+        "line": 39,
+        "character": 71
+       }
+      }
+     },
+     "containerName": "in PhoneNumberUtilsTest (project VendorSmart.Core.Api.UnitTest (net11.0))"
+    }
+   ]
+  },
+  "PhoneNumberUtilsTest.ToCanonical_ShouldBeIdempotent_ForAlreadyCanonicalValue": {
+   "ms": 3,
+   "error": null,
+   "count": 1,
+   "result": [
+    {
+     "name": "ToCanonical_ShouldBeIdempotent_ForAlreadyCanonicalValue",
+     "kind": 6,
+     "location": {
+      "uri": "file:///Users/matheussantos/Projects/zed-dotnet-target/VendorSmart.Core.Api.UnitTest/Utils/PhoneNumberUtilsTest.cs",
+      "range": {
+       "start": {
+        "line": 39,
+        "character": 16
+       },
+       "end": {
+        "line": 39,
+        "character": 71
+       }
+      }
+     },
+     "containerName": "in PhoneNumberUtilsTest (project VendorSmart.Core.Api.UnitTest (net11.0))"
+    }
+   ]
+  },
+  "ManagersTest": {
+   "ms": 44,
+   "error": null,
+   "count": 1,
+   "result": [
+    {
+     "name": "ManagersTest",
+     "kind": 5,
+     "location": {
+      "uri": "file:///Users/matheussantos/Projects/zed-dotnet-target/VendorSmart.Core.Api.IntegrationTest/Endpoint/ManagersTest.cs",
+      "range": {
+       "start": {
+        "line": 8,
+        "character": 13
+       },
+       "end": {
+        "line": 8,
+        "character": 25
+       }
+      }
+     },
+     "containerName": "project VendorSmart.Core.Api.IntegrationTest (net11.0)"
+    }
+   ]
+  },
+  "SovosHttpClientTimeoutTest": {
+   "ms": 3,
+   "error": null,
+   "count": 1,
+   "result": [
+    {
+     "name": "SovosHttpClientTimeoutTest",
+     "kind": 5,
+     "location": {
+      "uri": "file:///Users/matheussantos/Projects/zed-dotnet-target/VendorSmart.Core.Api.UnitTest/ServiceClients/SovosHttpClientTimeoutTest.cs",
+      "range": {
+       "start": {
+        "line": 13,
+        "character": 13
+       },
+       "end": {
+        "line": 13,
+        "character": 39
+       }
+      }
+     },
+     "containerName": "project VendorSmart.Core.Api.UnitTest (net11.0)"
+    }
+   ]
+  }
+ },
+ "early_at_seconds": 0.63,
+ "project_initialization_complete_at": 2.52
+}

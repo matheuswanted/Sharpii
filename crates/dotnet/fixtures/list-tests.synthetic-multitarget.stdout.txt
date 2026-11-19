@@ -1,0 +1,10 @@
+Test run for /Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W4/synthetic-multitarget-project/bin/Debug/net10.0/Multi.dll (.NETCoreApp,Version=v10.0)
+The following Tests are available:
+Test run for /Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W4/synthetic-multitarget-project/bin/Debug/net11.0/Multi.dll (.NETCoreApp,Version=v11.0)
+The following Tests are available:
+    Synthetic.Multi.T.A
+    Synthetic.Multi.T.B(v: 1)
+    Synthetic.Multi.T.B(v: 2)
+    Synthetic.Multi.T.A
+    Synthetic.Multi.T.B(v: 1)
+    Synthetic.Multi.T.B(v: 2)

@@ -54,8 +54,12 @@ pub fn parse_list_tests(stdout: &str) -> Result<Vec<ListedTest>> {
     let mut earlier_lists: HashSet<&str> = HashSet::new();
     let mut this_list: Vec<&str> = Vec::new();
     let mut in_list = false;
+    let mut markers = 0usize;
+    let mut tests_before_last_marker = 0usize;
     for line in lines() {
         if line.starts_with(LIST_MARKER) {
+            markers += 1;
+            tests_before_last_marker = tests.len();
             earlier_lists.extend(this_list.drain(..));
             in_list = true;
         } else if in_list
@@ -66,6 +70,10 @@ pub fn parse_list_tests(stdout: &str) -> Result<Vec<ListedTest>> {
             this_list.push(display_name);
             tests.push(parse_list_line(display_name));
         }
+    }
+
+    if markers > 1 && tests_before_last_marker == 0 {
+        tests = collapse_framework_copies(tests, markers);
     }
 
     let mut roots: HashMap<&str, usize> = HashMap::new();
@@ -93,6 +101,28 @@ pub fn parse_list_tests(stdout: &str) -> Result<Vec<ListedTest>> {
         }
     }
     Ok(tests)
+}
+
+/// `dotnet test --list-tests` of a project with several target frameworks prints every `Test run
+/// for` and marker line first and then the tests of all frameworks one after the other, so the
+/// names that `earlier_lists` drops are not separated from the first framework's. Each name is
+/// kept ceil(count / frameworks) times: a test of every framework once, a name that two tests
+/// share (two `[Fact(DisplayName = "x")]`) twice, a test of one framework only once.
+fn collapse_framework_copies(tests: Vec<ListedTest>, frameworks: usize) -> Vec<ListedTest> {
+    let mut totals: HashMap<String, usize> = HashMap::new();
+    for test in &tests {
+        *totals.entry(test.display_name.clone()).or_default() += 1;
+    }
+    let mut kept: HashMap<String, usize> = HashMap::new();
+    tests
+        .into_iter()
+        .filter(|test| {
+            let total = totals.get(&test.display_name).copied().unwrap_or_default();
+            let seen = kept.entry(test.display_name.clone()).or_default();
+            *seen += 1;
+            *seen <= total.div_ceil(frameworks)
+        })
+        .collect()
 }
 
 /// Namespace levels above which a listed name is not taken apart, so a hostile line cannot make
@@ -207,7 +237,7 @@ impl ListedTest {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NodeKind {
     Namespace,
     Class,
@@ -528,6 +558,39 @@ mod tests {
     fn parse_list_not_built_output_is_an_error() {
         let error = parse_list_tests(NOT_BUILT_LIST).unwrap_err();
         assert!(error.to_string().contains("built"), "{error}");
+    }
+
+    // SYNTHETIC: `dotnet test --list-tests --no-build` of a project that targets net10.0 and net11.0
+    // (zed-dotnet-plan/design/fixtures/W4/synthetic-multitarget-project): both headers, then six lines.
+    const MULTI_TARGET_LIST: &str =
+        include_str!("../fixtures/list-tests.synthetic-multitarget.stdout.txt");
+
+    #[test]
+    fn parse_list_two_frameworks_listed_after_both_headers_are_one_set_of_tests() {
+        let tests = parse_list_tests(MULTI_TARGET_LIST).unwrap();
+        let names: Vec<&str> = tests
+            .iter()
+            .map(|test| test.display_name.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "Synthetic.Multi.T.A",
+                "Synthetic.Multi.T.B(v: 1)",
+                "Synthetic.Multi.T.B(v: 2)"
+            ]
+        );
+    }
+
+    #[test]
+    fn parse_list_framework_copies_keep_names_that_two_tests_share() {
+        let text = "Test run for a.dll (x)\nThe following Tests are available:\nTest run for b.dll (x)\nThe following Tests are available:\n    Ns.C.One\n    Same\n    Same\n    OnlyHere\n    Ns.C.One\n    Same\n    Same\n";
+        let tests = parse_list_tests(text).unwrap();
+        let names: Vec<&str> = tests
+            .iter()
+            .map(|test| test.display_name.as_str())
+            .collect();
+        assert_eq!(names, ["Ns.C.One", "Same", "Same", "OnlyHere"]);
     }
 
     #[test]

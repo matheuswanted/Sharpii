@@ -1,0 +1,46 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TestRun id="426d264a-a64d-4ec9-b68e-9c0a55f4cecf" name="@Matheuss-MacBook-Pro-2 2026-11-19 05:20:34" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Times creation="2026-11-19T05:20:34.8137450-03:00" queuing="2026-11-19T05:20:34.8137450-03:00" start="2026-11-19T05:20:34.5313020-03:00" finish="2026-11-19T05:20:34.8150940-03:00" />
+  <TestSettings name="default" id="fa13283e-4d56-47e8-8bc5-9f74479905ae">
+    <Deployment runDeploymentRoot="_Matheuss-MacBook-Pro-2_2026-11-19_05_20_34" />
+  </TestSettings>
+  <Results>
+    <UnitTestResult executionId="2c712db2-7c21-4ec2-b7d9-65c8f1772b27" testId="03cd9a8e-62a8-6a77-97a5-006b866f20f4" testName="Synthetic.Multi.T.B(v: 2)" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0000595" startTime="2026-11-19T05:20:34.7761980-03:00" endTime="2026-11-19T05:20:34.7762300-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="2c712db2-7c21-4ec2-b7d9-65c8f1772b27" />
+    <UnitTestResult executionId="db176a73-d4a2-4f00-b22d-e8e305166f49" testId="5a929c7b-681d-164f-a11b-b51bfea1708f" testName="Synthetic.Multi.T.A" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0000129" startTime="2026-11-19T05:20:34.7765640-03:00" endTime="2026-11-19T05:20:34.7765820-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="db176a73-d4a2-4f00-b22d-e8e305166f49" />
+    <UnitTestResult executionId="9a84fe05-ee91-461a-9e31-9077bee33444" testId="fad02265-c3f2-b0bf-3f77-e163bd71cb20" testName="Synthetic.Multi.T.B(v: 1)" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0007925" startTime="2026-11-19T05:20:34.7702680-03:00" endTime="2026-11-19T05:20:34.7732100-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="9a84fe05-ee91-461a-9e31-9077bee33444" />
+  </Results>
+  <TestDefinitions>
+    <UnitTest name="Synthetic.Multi.T.B(v: 1)" storage="/users/matheussantos/projects/zed-dotnet-plan/design/fixtures/w4/synthetic-multitarget-project/bin/debug/net10.0/multi.dll" id="fad02265-c3f2-b0bf-3f77-e163bd71cb20">
+      <Execution id="9a84fe05-ee91-461a-9e31-9077bee33444" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W4/synthetic-multitarget-project/bin/Debug/net10.0/Multi.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="Synthetic.Multi.T" name="B" />
+    </UnitTest>
+    <UnitTest name="Synthetic.Multi.T.B(v: 2)" storage="/users/matheussantos/projects/zed-dotnet-plan/design/fixtures/w4/synthetic-multitarget-project/bin/debug/net10.0/multi.dll" id="03cd9a8e-62a8-6a77-97a5-006b866f20f4">
+      <Execution id="2c712db2-7c21-4ec2-b7d9-65c8f1772b27" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W4/synthetic-multitarget-project/bin/Debug/net10.0/Multi.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="Synthetic.Multi.T" name="B" />
+    </UnitTest>
+    <UnitTest name="Synthetic.Multi.T.A" storage="/users/matheussantos/projects/zed-dotnet-plan/design/fixtures/w4/synthetic-multitarget-project/bin/debug/net10.0/multi.dll" id="5a929c7b-681d-164f-a11b-b51bfea1708f">
+      <Execution id="db176a73-d4a2-4f00-b22d-e8e305166f49" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W4/synthetic-multitarget-project/bin/Debug/net10.0/Multi.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="Synthetic.Multi.T" name="A" />
+    </UnitTest>
+  </TestDefinitions>
+  <TestEntries>
+    <TestEntry testId="03cd9a8e-62a8-6a77-97a5-006b866f20f4" executionId="2c712db2-7c21-4ec2-b7d9-65c8f1772b27" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="5a929c7b-681d-164f-a11b-b51bfea1708f" executionId="db176a73-d4a2-4f00-b22d-e8e305166f49" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="fad02265-c3f2-b0bf-3f77-e163bd71cb20" executionId="9a84fe05-ee91-461a-9e31-9077bee33444" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+  </TestEntries>
+  <TestLists>
+    <TestList name="Results Not in a List" id="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestList name="All Loaded Results" id="19431567-8539-422a-85d7-44ee4e166bda" />
+  </TestLists>
+  <ResultSummary outcome="Completed">
+    <Counters total="3" executed="3" passed="3" failed="0" error="0" timeout="0" aborted="0" inconclusive="0" passedButRunAborted="0" notRunnable="0" notExecuted="0" disconnected="0" warning="0" completed="0" inProgress="0" pending="0" />
+    <Output>
+      <StdOut>[xUnit.net 00:00:00.00] xUnit.net VSTest Adapter v3.1.5+1b188a7b0a (64-bit .NET 10.0.0)
+[xUnit.net 00:00:00.02]   Discovering: Multi
+[xUnit.net 00:00:00.04]   Discovered:  Multi
+[xUnit.net 00:00:00.05]   Starting:    Multi
+[xUnit.net 00:00:00.07]   Finished:    Multi
+</StdOut>
+    </Output>
+  </ResultSummary>
+</TestRun>
