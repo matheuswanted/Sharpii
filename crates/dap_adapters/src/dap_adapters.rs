@@ -3,6 +3,8 @@ mod gdb;
 mod go;
 mod javascript;
 mod python;
+// dotnet-fork:
+mod sharpdbg;
 
 #[cfg(test)]
 use std::path::PathBuf;
@@ -24,6 +26,8 @@ use gpui::{App, BorrowAppContext};
 use javascript::JsDebugAdapter;
 use python::PythonDebugAdapter;
 use serde_json::json;
+// dotnet-fork:
+use sharpdbg::SharpDbgDebugAdapter;
 use task::{DebugScenario, ZedDebugConfig};
 
 pub fn init(cx: &mut App) {
@@ -33,6 +37,8 @@ pub fn init(cx: &mut App) {
         registry.add_adapter(Arc::from(JsDebugAdapter::default()));
         registry.add_adapter(Arc::from(GoDebugAdapter::default()));
         registry.add_adapter(Arc::from(GdbDebugAdapter));
+        // dotnet-fork:
+        registry.add_adapter(Arc::from(SharpDbgDebugAdapter));
 
         #[cfg(any(test, feature = "test-support"))]
         {
