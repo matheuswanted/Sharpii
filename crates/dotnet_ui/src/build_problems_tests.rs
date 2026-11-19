@@ -1724,3 +1724,236 @@ async fn a_file_edited_while_a_later_build_runs_loses_its_old_diagnostics_at_onc
     assert_eq!(harness.counts(cx), (0, 0), "stopping brings nothing back");
     drop(release);
 }
+
+// TEST stage additions (W7 round 2).
+
+// Real: `dotnet build U.csproj -nologo -v q -tl:off --no-incremental`; the project directory is
+// rewritten to /root/U. Source: zed-dotnet-plan/reports/W7-test-round2/utf/build.log, built from the
+// U.cs below.
+const UTF16_LOG: &str = include_str!("../../dotnet/fixtures/build.utf16.log");
+const UTF16_ROOT: &str = "/Users/matheussantos/Projects/zed-dotnet-plan/reports/W7-test-round2/utf";
+// Real: the exact U.cs of that build. `😀` is two UTF-16 units and four UTF-8 bytes.
+const UTF16_SOURCE: &str = "class U\n{\n    string s = \"ñ😀é\"; int x = missing;\n    string t = \"日本語\"; int y = absent;\n}\n";
+
+/// What the buffer holds, from the start of each build `CS0103` to the end of its line.
+fn build_text_from_start_of_each_error(
+    buffer: &Entity<Buffer>,
+    cx: &VisualTestContext,
+) -> Vec<String> {
+    buffer.read_with(cx, |buffer, _| {
+        let snapshot = buffer.snapshot();
+        let mut texts: Vec<String> = snapshot
+            .diagnostic_groups(Some(BUILD_SERVER_ID))
+            .into_iter()
+            .filter_map(|(_, group)| {
+                let group = group.resolve::<Point>(&snapshot);
+                let entry = group.entries.get(group.primary_ix)?;
+                if entry.diagnostic.code != Some(lsp::NumberOrString::String("CS0103".to_string()))
+                {
+                    return None;
+                }
+                let start = entry.range.start;
+                Some(
+                    snapshot
+                        .text_for_range(start..Point::new(start.row, snapshot.line_len(start.row)))
+                        .collect(),
+                )
+            })
+            .collect();
+        texts.sort();
+        texts
+    })
+}
+
+#[gpui::test]
+async fn real_compiler_columns_after_non_ascii_text_land_on_the_word_and_match_the_servers(
+    cx: &mut TestAppContext,
+) {
+    let (harness, cx) = setup_tree(
+        cx,
+        json!({
+            "App.slnx": "<Solution />",
+            "U": { "U.csproj": "<Project />\n", "U.cs": UTF16_SOURCE },
+        }),
+        vec![Script::of(&UTF16_LOG.replace(UTF16_ROOT, "/root/U"), 1)],
+    )
+    .await;
+    let buffer = harness.open("/root/U/U.cs", cx).await;
+
+    harness.build(cx);
+
+    assert_eq!(
+        build_text_from_start_of_each_error(&buffer, cx),
+        vec!["absent;".to_string(), "missing;".to_string()],
+        "the build's UTF-16 column puts the diagnostic on the word, after the emoji and the CJK text"
+    );
+
+    // The server reports the same two errors in UTF-16 positions (0-based): line 3 column 31 and
+    // line 4 column 30. Both build copies are the same diagnostic and are retired.
+    harness.push(
+        "/root/U/U.cs",
+        vec![
+            lsp_diagnostic(2, 31, ERROR, "CS0103"),
+            lsp_diagnostic(3, 30, ERROR, "CS0103"),
+        ],
+        cx,
+    );
+
+    assert_eq!(
+        build_text_from_start_of_each_error(&buffer, cx),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        harness.counts(cx),
+        (2, 2),
+        "two errors and two warnings, none twice"
+    );
+}
+
+#[gpui::test]
+async fn a_watcher_overflow_after_the_build_keeps_the_diagnostics_of_files_that_did_not_change(
+    cx: &mut TestAppContext,
+) {
+    // The native watcher reports a lost-events overflow as one `Rescan` of the worktree root, and
+    // the worktree then reports every entry under it as `Updated`, changed or not. A build writes
+    // thousands of files under bin/ and obj/, so on a big solution this happens right after the
+    // build. Seen live on zed-dotnet-target: 1374 warnings in the status bar for one second, then 0.
+    let (harness, cx) = setup(cx, vec![Script::both()]).await;
+    harness.build(cx);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert_eq!(
+        harness.build_paths(cx),
+        vec!["Lib/Greeter.cs", "Syntax/Program.cs"]
+    );
+
+    harness.fs.simulate_watcher_overflow("/root");
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+
+    // PRODUCT BUG if this fails: `on_entries_changed` drops a file's diagnostics on every
+    // non-`Loaded` entry change, including the `Updated` entries a rescan reports for files whose
+    // content did not change.
+    assert_eq!(
+        harness.build_paths(cx),
+        vec!["Lib/Greeter.cs", "Syntax/Program.cs"],
+        "no source file changed: the files' diagnostics stay"
+    );
+    assert_eq!(harness.counts(cx), (5, 2));
+}
+
+#[gpui::test]
+async fn a_watcher_overflow_during_the_build_does_not_hide_files_that_did_not_change(
+    cx: &mut TestAppContext,
+) {
+    let (script, release) = Script::both().held();
+    let (harness, cx) = setup(cx, vec![script]).await;
+    harness.build(cx);
+
+    harness.fs.simulate_watcher_overflow("/root");
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    release.send(()).ok();
+    cx.run_until_parked();
+
+    // PRODUCT BUG if this fails: `changed` collects every `Updated` entry of the rescan, so every
+    // file is treated as edited during the build and counted as not shown.
+    assert_eq!(
+        harness.build_paths(cx),
+        vec!["Lib/Greeter.cs", "Syntax/Program.cs"],
+        "no source file changed during the build"
+    );
+}
+
+#[gpui::test]
+async fn stopping_and_restarting_a_build_several_times_ends_in_a_consistent_state(
+    cx: &mut TestAppContext,
+) {
+    let (first, _first_release) = Script::sample().held();
+    let (second, _second_release) = Script::sample().held();
+    let (third, _third_release) = Script::sample().held();
+    let (harness, cx) = setup(cx, vec![first, second, third, Script::both()]).await;
+
+    for round in 1..=3 {
+        harness.build(cx);
+        assert_eq!(harness.launched().len(), round);
+        harness.click_toast(&progress_id(), "Stop", cx);
+        assert_eq!(harness.kills(), round);
+        assert_eq!(
+            harness.toast(&result_id(), cx).as_deref(),
+            Some("Build stopped.")
+        );
+        assert_eq!(
+            harness.counts(cx),
+            (0, 0),
+            "a stopped build publishes nothing"
+        );
+    }
+
+    harness.build(cx);
+
+    assert_eq!(harness.launched().len(), 4);
+    assert_eq!(harness.counts(cx), (5, 2));
+    assert_eq!(harness.toast(&progress_id(), cx), None);
+}
+
+#[gpui::test]
+async fn a_build_without_the_dotnet_launcher_says_so(cx: &mut TestAppContext) {
+    let (harness, cx) = setup(cx, vec![Script::sample()]).await;
+    cx.update(|_, cx| {
+        cx.remove_global::<TestLauncher>();
+    });
+
+    harness.build(cx);
+
+    assert_eq!(
+        harness.toast(&result_id(), cx).as_deref(),
+        Some(".NET support is not set up.")
+    );
+    assert_eq!(harness.toast(&progress_id(), cx), None);
+    assert_eq!(harness.launched().len(), 0);
+}
+
+#[gpui::test]
+async fn a_watcher_overflow_after_a_real_change_drops_only_the_file_that_changed(
+    cx: &mut TestAppContext,
+) {
+    let (harness, cx) = setup(cx, vec![Script::both()]).await;
+    harness.build(cx);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+
+    harness
+        .fs
+        .save(GREETER.as_ref(), &"changed\n".into(), Default::default())
+        .await
+        .expect("the file saves");
+    harness.fs.simulate_watcher_overflow("/root");
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+
+    assert_eq!(harness.build_paths(cx), vec!["Syntax/Program.cs"]);
+    assert_eq!(harness.counts(cx), (3, 0));
+}
+
+#[gpui::test]
+async fn a_watcher_overflow_during_the_build_hides_only_the_file_that_changed(
+    cx: &mut TestAppContext,
+) {
+    let (script, release) = Script::both().held();
+    let (harness, cx) = setup(cx, vec![script]).await;
+    harness.build(cx);
+
+    harness
+        .fs
+        .save(PROGRAM.as_ref(), &"changed\n".into(), Default::default())
+        .await
+        .expect("the file saves");
+    harness.fs.simulate_watcher_overflow("/root");
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    release.send(()).ok();
+    cx.run_until_parked();
+
+    assert_eq!(harness.build_paths(cx), vec!["Lib/Greeter.cs"]);
+}
