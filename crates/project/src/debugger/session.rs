@@ -1379,6 +1379,52 @@ impl Session {
         }
     }
 
+    // dotnet-fork:
+    /// Where "set next statement" can land for `line` (one-based) of `source`, in the order the adapter
+    /// gives them. An error is the adapter's message.
+    pub fn goto_targets(
+        &mut self,
+        source: Source,
+        line: u64,
+    ) -> Task<Result<Vec<dap::GotoTarget>>> {
+        if !self
+            .capabilities
+            .supports_goto_targets_request
+            .unwrap_or_default()
+        {
+            return Task::ready(Err(anyhow!(
+                "the debug adapter cannot move the next statement"
+            )));
+        }
+        self.state
+            .request_dap(super::goto::GotoTargetsCommand { source, line })
+    }
+
+    // dotnet-fork:
+    /// Moves the next statement of a stopped thread to a target from `goto_targets`. The adapter
+    /// answers first and then sends a `stopped` event with reason `goto`, which refreshes the views.
+    pub fn goto(&mut self, thread_id: ThreadId, target_id: u64) -> Task<Result<()>> {
+        if self.thread_status(thread_id) != ThreadStatus::Stopped {
+            return Task::ready(Err(anyhow!("the thread is not stopped")));
+        }
+        self.state.request_dap(super::goto::GotoCommand {
+            thread_id: thread_id.0,
+            target_id,
+        })
+    }
+
+    // dotnet-fork:
+    /// The top frame (at most one) of a stopped thread, asked from the adapter now instead of read from
+    /// the cache, which is empty between a stop and the answer to its `stackTrace` request.
+    pub fn top_frames(&mut self, thread_id: ThreadId) -> Task<Result<Vec<dap::StackFrame>>> {
+        self.state
+            .request_dap(super::dap_command::StackTraceCommand {
+                thread_id: thread_id.0,
+                start_frame: None,
+                levels: Some(1),
+            })
+    }
+
     pub fn has_new_output(&self, last_update: OutputToken) -> bool {
         self.output_token.0.checked_sub(last_update.0).unwrap_or(0) != 0
     }
@@ -2885,7 +2931,25 @@ impl Session {
                     variables_reference,
                 },
                 move |this, response, cx| {
-                    let response = response.log_err()?;
+                    // dotnet-fork:
+                    let response = match response {
+                        Ok(response) => response,
+                        Err(error) => {
+                            this.push_output(dap::OutputEvent {
+                                category: Some(OutputEventCategory::Stderr),
+                                output: format!("{error:#}\n"),
+                                group: None,
+                                variables_reference: None,
+                                source: None,
+                                line: None,
+                                column: None,
+                                data: None,
+                                location_reference: None,
+                            });
+                            cx.notify();
+                            return None;
+                        }
+                    };
                     this.invalidate_command_type::<VariablesCommand>();
                     this.invalidate_command_type::<ReadMemory>();
                     this.memory.clear(cx.background_executor());

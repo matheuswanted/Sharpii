@@ -399,6 +399,9 @@ actions!(
     [
         /// Runs program execution to the current cursor position.
         RunToCursor,
+        // dotnet-fork:
+        /// Moves the next statement of the stopped thread to the cursor line without running the code in between.
+        SetNextStatement,
         /// Evaluates the selected text in the debugger context.
         EvaluateSelectedText
     ]
