@@ -1,0 +1,154 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TestRun id="5aeaac58-a003-421a-82e7-b288ac5a63f1" name="@Matheuss-MacBook-Pro-2 2026-11-20 10:42:33" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Times creation="2026-11-20T10:42:33.7653700-03:00" queuing="2026-11-20T10:42:33.7653700-03:00" start="2026-11-20T10:42:33.4817020-03:00" finish="2026-11-20T10:42:33.7669110-03:00" />
+  <TestSettings name="default" id="ac4a78aa-a2d5-40a2-8769-0523c57248e2">
+    <Deployment runDeploymentRoot="_Matheuss-MacBook-Pro-2_2026-11-20_10_42_33" />
+  </TestSettings>
+  <Results>
+    <UnitTestResult executionId="3f6b9a67-3f45-4f66-9099-673c5001f540" testId="d78c1b5c-5720-f457-45c4-a41bc8585579" testName="Equal_Strings" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0001260" startTime="2026-11-20T10:42:33.7208560-03:00" endTime="2026-11-20T10:42:33.7209820-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="3f6b9a67-3f45-4f66-9099-673c5001f540">
+      <Output>
+        <ErrorInfo>
+          <Message>  Assert.That("hello world", Is.EqualTo("hello there"))
+  String lengths are both 11. Strings differ at index 6.
+  Expected: "hello there"
+  But was:  "hello world"
+  -----------------^
+</Message>
+          <StackTrace>   at Probe.NUnit.NUnitAssertions.Equal_Strings() in /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/NUnit/Assertions.cs:line 7
+
+1)    at Probe.NUnit.NUnitAssertions.Equal_Strings() in /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/NUnit/Assertions.cs:line 7
+
+</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="682a2869-50f8-4194-8ed4-8bb4ac65fa31" testId="4fe9a711-5c8a-a639-7c63-fc80f08434f5" testName="Equal_Ints" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0128220" startTime="2026-11-20T10:42:33.7037930-03:00" endTime="2026-11-20T10:42:33.7165880-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="682a2869-50f8-4194-8ed4-8bb4ac65fa31">
+      <Output>
+        <ErrorInfo>
+          <Message>  Assert.That(2, Is.EqualTo(3))
+  Expected: 3
+  But was:  2
+</Message>
+          <StackTrace>   at Probe.NUnit.NUnitAssertions.Equal_Ints() in /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/NUnit/Assertions.cs:line 8
+
+1)    at Probe.NUnit.NUnitAssertions.Equal_Ints() in /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/NUnit/Assertions.cs:line 8
+
+</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="0bfc13bd-3eb6-464f-ac30-75c8a5a091bb" testId="c6b263ca-af47-5436-d374-5ece7c4a06f4" testName="Equal_MultiLineStrings" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0007249" startTime="2026-11-20T10:42:33.7201280-03:00" endTime="2026-11-20T10:42:33.7208530-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="0bfc13bd-3eb6-464f-ac30-75c8a5a091bb">
+      <Output>
+        <ErrorInfo>
+          <Message>  Assert.That("line one\nline 2", Is.EqualTo("line one\nline two"))
+  Expected string length 17 but was 15. Strings differ at index 14.
+  Expected: "line one\nline two"
+  But was:  "line one\nline 2"
+  --------------------------^
+</Message>
+          <StackTrace>   at Probe.NUnit.NUnitAssertions.Equal_MultiLineStrings() in /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/NUnit/Assertions.cs:line 10
+
+1)    at Probe.NUnit.NUnitAssertions.Equal_MultiLineStrings() in /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/NUnit/Assertions.cs:line 10
+
+</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="60dd1112-f5b7-4eae-b4e3-31c5eb682b16" testId="525c0bfc-2db4-3421-2263-18c2c13af669" testName="True_Fails" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0003869" startTime="2026-11-20T10:42:33.7213620-03:00" endTime="2026-11-20T10:42:33.7217490-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="60dd1112-f5b7-4eae-b4e3-31c5eb682b16">
+      <Output>
+        <ErrorInfo>
+          <Message>  Assert.That(false, Is.True)
+  Expected: True
+  But was:  False
+</Message>
+          <StackTrace>   at Probe.NUnit.NUnitAssertions.True_Fails() in /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/NUnit/Assertions.cs:line 11
+
+1)    at Probe.NUnit.NUnitAssertions.True_Fails() in /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/NUnit/Assertions.cs:line 11
+
+</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="2a8923ab-1d1f-4e94-b251-3185f5b19c4d" testId="9ef67daf-b3c4-e432-0579-d1c492bd0ead" testName="Equal_Lists" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0030290" startTime="2026-11-20T10:42:33.7170900-03:00" endTime="2026-11-20T10:42:33.7201190-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="2a8923ab-1d1f-4e94-b251-3185f5b19c4d">
+      <Output>
+        <ErrorInfo>
+          <Message>  Assert.That(new[] { 1, 2, 4 }, Is.EqualTo(new[] { 1, 2, 3 }))
+  Expected and actual are both &lt;System.Int32[3]&gt;
+  Values differ at index [2]
+  Expected: 3
+  But was:  4
+</Message>
+          <StackTrace>   at Probe.NUnit.NUnitAssertions.Equal_Lists() in /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/NUnit/Assertions.cs:line 9
+
+1)    at Probe.NUnit.NUnitAssertions.Equal_Lists() in /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/NUnit/Assertions.cs:line 9
+
+</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="ef206a60-9f58-4d11-b7f8-0a96d0482ef4" testId="7190cd73-f226-2c11-35fa-ec6086f8a458" testName="Equal_WithMessage" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0003650" startTime="2026-11-20T10:42:33.7209860-03:00" endTime="2026-11-20T10:42:33.7213510-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="ef206a60-9f58-4d11-b7f8-0a96d0482ef4">
+      <Output>
+        <ErrorInfo>
+          <Message>  counts must match
+Assert.That(2, Is.EqualTo(3))
+  Expected: 3
+  But was:  2
+</Message>
+          <StackTrace>   at Probe.NUnit.NUnitAssertions.Equal_WithMessage() in /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/NUnit/Assertions.cs:line 12
+
+1)    at Probe.NUnit.NUnitAssertions.Equal_WithMessage() in /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/NUnit/Assertions.cs:line 12
+
+</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+  </Results>
+  <TestDefinitions>
+    <UnitTest name="Equal_MultiLineStrings" storage="/users/matheussantos/projects/zed-dotnet-plan/design/proof/r1/work/assertions-probe/nunit/bin/debug/net11.0/nunit.probe.dll" id="c6b263ca-af47-5436-d374-5ece7c4a06f4">
+      <Execution id="0bfc13bd-3eb6-464f-ac30-75c8a5a091bb" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/NUnit/bin/Debug/net11.0/NUnit.Probe.dll" adapterTypeName="executor://nunit3testexecutor/" className="Probe.NUnit.NUnitAssertions" name="Equal_MultiLineStrings" />
+    </UnitTest>
+    <UnitTest name="Equal_Ints" storage="/users/matheussantos/projects/zed-dotnet-plan/design/proof/r1/work/assertions-probe/nunit/bin/debug/net11.0/nunit.probe.dll" id="4fe9a711-5c8a-a639-7c63-fc80f08434f5">
+      <Execution id="682a2869-50f8-4194-8ed4-8bb4ac65fa31" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/NUnit/bin/Debug/net11.0/NUnit.Probe.dll" adapterTypeName="executor://nunit3testexecutor/" className="Probe.NUnit.NUnitAssertions" name="Equal_Ints" />
+    </UnitTest>
+    <UnitTest name="Equal_Strings" storage="/users/matheussantos/projects/zed-dotnet-plan/design/proof/r1/work/assertions-probe/nunit/bin/debug/net11.0/nunit.probe.dll" id="d78c1b5c-5720-f457-45c4-a41bc8585579">
+      <Execution id="3f6b9a67-3f45-4f66-9099-673c5001f540" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/NUnit/bin/Debug/net11.0/NUnit.Probe.dll" adapterTypeName="executor://nunit3testexecutor/" className="Probe.NUnit.NUnitAssertions" name="Equal_Strings" />
+    </UnitTest>
+    <UnitTest name="Equal_WithMessage" storage="/users/matheussantos/projects/zed-dotnet-plan/design/proof/r1/work/assertions-probe/nunit/bin/debug/net11.0/nunit.probe.dll" id="7190cd73-f226-2c11-35fa-ec6086f8a458">
+      <Execution id="ef206a60-9f58-4d11-b7f8-0a96d0482ef4" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/NUnit/bin/Debug/net11.0/NUnit.Probe.dll" adapterTypeName="executor://nunit3testexecutor/" className="Probe.NUnit.NUnitAssertions" name="Equal_WithMessage" />
+    </UnitTest>
+    <UnitTest name="True_Fails" storage="/users/matheussantos/projects/zed-dotnet-plan/design/proof/r1/work/assertions-probe/nunit/bin/debug/net11.0/nunit.probe.dll" id="525c0bfc-2db4-3421-2263-18c2c13af669">
+      <Execution id="60dd1112-f5b7-4eae-b4e3-31c5eb682b16" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/NUnit/bin/Debug/net11.0/NUnit.Probe.dll" adapterTypeName="executor://nunit3testexecutor/" className="Probe.NUnit.NUnitAssertions" name="True_Fails" />
+    </UnitTest>
+    <UnitTest name="Equal_Lists" storage="/users/matheussantos/projects/zed-dotnet-plan/design/proof/r1/work/assertions-probe/nunit/bin/debug/net11.0/nunit.probe.dll" id="9ef67daf-b3c4-e432-0579-d1c492bd0ead">
+      <Execution id="2a8923ab-1d1f-4e94-b251-3185f5b19c4d" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/NUnit/bin/Debug/net11.0/NUnit.Probe.dll" adapterTypeName="executor://nunit3testexecutor/" className="Probe.NUnit.NUnitAssertions" name="Equal_Lists" />
+    </UnitTest>
+  </TestDefinitions>
+  <TestEntries>
+    <TestEntry testId="d78c1b5c-5720-f457-45c4-a41bc8585579" executionId="3f6b9a67-3f45-4f66-9099-673c5001f540" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="4fe9a711-5c8a-a639-7c63-fc80f08434f5" executionId="682a2869-50f8-4194-8ed4-8bb4ac65fa31" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="c6b263ca-af47-5436-d374-5ece7c4a06f4" executionId="0bfc13bd-3eb6-464f-ac30-75c8a5a091bb" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="525c0bfc-2db4-3421-2263-18c2c13af669" executionId="60dd1112-f5b7-4eae-b4e3-31c5eb682b16" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="9ef67daf-b3c4-e432-0579-d1c492bd0ead" executionId="2a8923ab-1d1f-4e94-b251-3185f5b19c4d" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="7190cd73-f226-2c11-35fa-ec6086f8a458" executionId="ef206a60-9f58-4d11-b7f8-0a96d0482ef4" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+  </TestEntries>
+  <TestLists>
+    <TestList name="Results Not in a List" id="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestList name="All Loaded Results" id="19431567-8539-422a-85d7-44ee4e166bda" />
+  </TestLists>
+  <ResultSummary outcome="Failed">
+    <Counters total="6" executed="6" passed="0" failed="6" error="0" timeout="0" aborted="0" inconclusive="0" passedButRunAborted="0" notRunnable="0" notExecuted="0" disconnected="0" warning="0" completed="0" inProgress="0" pending="0" />
+    <Output>
+      <StdOut>NUnit Adapter 5.0.0.0: Test execution started
+Running all tests in /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/NUnit/bin/Debug/net11.0/NUnit.Probe.dll
+   NUnit3TestExecutor discovered 6 of 6 NUnit test cases using Current Discovery mode, Non-Explicit run
+NUnit Adapter 5.0.0.0: Test execution complete
+</StdOut>
+    </Output>
+  </ResultSummary>
+</TestRun>

@@ -1,0 +1,185 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TestRun id="fa9633f8-ed19-4bcf-a197-5923773348ab" name="@Matheuss-MacBook-Pro-2 2026-11-20 10:41:32" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Times creation="2026-11-20T10:41:32.7782130-03:00" queuing="2026-11-20T10:41:32.7782130-03:00" start="2026-11-20T10:41:31.0828690-03:00" finish="2026-11-20T10:41:35.3923440-03:00" />
+  <TestSettings name="default" id="28da43da-7015-4e95-9563-c78f49d9b874">
+    <Deployment runDeploymentRoot="_Matheuss-MacBook-Pro-2_2026-11-20_10_41_32" />
+  </TestSettings>
+  <Results>
+    <UnitTestResult executionId="ff7b082f-b1b3-4d9f-86c4-da58c2937d73" testId="06807e7e-3652-fe6e-5dac-e5a1f34574a2" testName="Demo.Tests.SampleTests.Passes_AndWritesOutput" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0002179" startTime="2026-11-20T10:41:31.3642790-03:00" endTime="2026-11-20T10:41:31.3646760-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="ff7b082f-b1b3-4d9f-86c4-da58c2937d73">
+      <Output>
+        <StdOut>hello from a passing test</StdOut>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="5965dab0-ae1a-44e2-9d73-04d51f4bc8b7" testId="7c842cd6-1fa9-36ef-df89-b6d0db604af0" testName="Demo.Tests.SampleTests.Slow_Test" computerName="Matheuss-MacBook-Pro-2" duration="00:00:04.0036210" startTime="2026-11-20T10:41:31.3653420-03:00" endTime="2026-11-20T10:41:35.3702670-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="5965dab0-ae1a-44e2-9d73-04d51f4bc8b7" />
+    <UnitTestResult executionId="2c7f10b3-0ba9-4409-a66d-26074a033638" testId="7165490f-16b4-609c-6540-0813d1cf5e49" testName="Demo.Tests.SampleTests.Skipped_Test" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0010000" startTime="2026-11-20T10:41:31.3637560-03:00" endTime="2026-11-20T10:41:31.3638470-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="NotExecuted" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="2c7f10b3-0ba9-4409-a66d-26074a033638">
+      <Output>
+        <ErrorInfo>
+          <Message>demo skipped test</Message>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="b2a386d0-59bf-49ef-9438-63abb8760cb9" testId="0a4687b3-e09b-cca9-9b48-d39e1dbfe4fe" testName="Demo.Tests.SampleTests.Theory_OneFails(a: 1, b: 1)" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0004613" startTime="2026-11-20T10:41:31.3632970-03:00" endTime="2026-11-20T10:41:31.3634370-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="b2a386d0-59bf-49ef-9438-63abb8760cb9" />
+    <UnitTestResult executionId="67944781-c62f-47f3-946c-986be7578ec1" testId="355864c5-dd28-17d5-c4db-84407f7c9b94" testName="Demo.Tests.SampleTests.Fails_WithExpectedActual" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0015095" startTime="2026-11-20T10:41:31.3649210-03:00" endTime="2026-11-20T10:41:31.3650660-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="67944781-c62f-47f3-946c-986be7578ec1">
+      <Output>
+        <StdOut>about to fail</StdOut>
+        <ErrorInfo>
+          <Message>Expected actual to be the same string, but they differ at index 6:
+         ↓ (actual)
+  "hello world"
+  "hello there"
+         ↑ (expected).</Message>
+          <StackTrace>   at FluentAssertions.Execution.LateBoundTestFramework.Throw(String message)
+   at FluentAssertions.Execution.TestFrameworkProvider.Throw(String message)
+   at FluentAssertions.Execution.DefaultAssertionStrategy.HandleFailure(String message)
+   at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+   at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+   at FluentAssertions.Execution.AssertionScope.FailWith(String message)
+   at FluentAssertions.Primitives.StringEqualityStrategy.ValidateAgainstMismatch(IAssertionScope assertion, String subject, String expected)
+   at FluentAssertions.Primitives.StringValidator.Validate(String subject, String expected)
+   at FluentAssertions.Primitives.StringAssertions`1.Be(String expected, String because, Object[] becauseArgs)
+   at Demo.Tests.SampleTests.Fails_WithExpectedActual() in /Users/matheussantos/Projects/zed-dotnet-plan/fixtures/TestsDemo/Demo.Tests/SampleTests.cs:line 21
+   at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="1c0d2ef9-0a1a-4366-a86c-7c047c53eaa0" testId="db44ec0c-ff3e-3ef1-805f-c4cf4cc1edba" testName="Demo.Tests.SampleTests.Theory_OneFails(a: 2, b: 3)" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0281603" startTime="2026-11-20T10:41:31.3396590-03:00" endTime="2026-11-20T10:41:31.3628020-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="1c0d2ef9-0a1a-4366-a86c-7c047c53eaa0">
+      <Output>
+        <ErrorInfo>
+          <Message>Expected a to be 3, but found 2.</Message>
+          <StackTrace>   at FluentAssertions.Execution.LateBoundTestFramework.Throw(String message)
+   at FluentAssertions.Execution.TestFrameworkProvider.Throw(String message)
+   at FluentAssertions.Execution.DefaultAssertionStrategy.HandleFailure(String message)
+   at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+   at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+   at FluentAssertions.Execution.AssertionScope.FailWith(String message, Object[] args)
+   at FluentAssertions.Numeric.NumericAssertions`2.Be(T expected, String because, Object[] becauseArgs)
+   at Demo.Tests.SampleTests.Theory_OneFails(Int32 a, Int32 b) in /Users/matheussantos/Projects/zed-dotnet-plan/fixtures/TestsDemo/Demo.Tests/SampleTests.cs:line 36
+   at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+   at System.Reflection.MethodBaseInvoker.InvokeDirectByRefWithFewArgs(Object obj, Span`1 copyOfArgs, BindingFlags invokeAttr)</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="5a3a9aa5-2d8a-4f36-a121-230c07b2009d" testId="8a14b29a-3d06-0b94-cc38-88772e6f1ac8" testName="Demo.Tests.SampleTests.Throws_FromNestedCall" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0008297" startTime="2026-11-20T10:41:31.3291300-03:00" endTime="2026-11-20T10:41:31.3344930-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="5a3a9aa5-2d8a-4f36-a121-230c07b2009d">
+      <Output>
+        <ErrorInfo>
+          <Message>System.InvalidOperationException : boom from level 2</Message>
+          <StackTrace>   at Demo.Tests.SampleTests.Level2() in /Users/matheussantos/Projects/zed-dotnet-plan/fixtures/TestsDemo/Demo.Tests/SampleTests.cs:line 39
+   at Demo.Tests.SampleTests.Level1() in /Users/matheussantos/Projects/zed-dotnet-plan/fixtures/TestsDemo/Demo.Tests/SampleTests.cs:line 38
+   at Demo.Tests.SampleTests.Throws_FromNestedCall() in /Users/matheussantos/Projects/zed-dotnet-plan/fixtures/TestsDemo/Demo.Tests/SampleTests.cs:line 25
+   at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+  </Results>
+  <TestDefinitions>
+    <UnitTest name="Demo.Tests.SampleTests.Slow_Test" storage="/users/matheussantos/projects/zed-dotnet-plan/fixtures/testsdemo/demo.tests/bin/debug/net11.0/demo.tests.dll" id="7c842cd6-1fa9-36ef-df89-b6d0db604af0">
+      <Execution id="5965dab0-ae1a-44e2-9d73-04d51f4bc8b7" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/fixtures/TestsDemo/Demo.Tests/bin/Debug/net11.0/Demo.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="Demo.Tests.SampleTests" name="Slow_Test" />
+    </UnitTest>
+    <UnitTest name="Demo.Tests.SampleTests.Throws_FromNestedCall" storage="/users/matheussantos/projects/zed-dotnet-plan/fixtures/testsdemo/demo.tests/bin/debug/net11.0/demo.tests.dll" id="8a14b29a-3d06-0b94-cc38-88772e6f1ac8">
+      <Execution id="5a3a9aa5-2d8a-4f36-a121-230c07b2009d" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/fixtures/TestsDemo/Demo.Tests/bin/Debug/net11.0/Demo.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="Demo.Tests.SampleTests" name="Throws_FromNestedCall" />
+    </UnitTest>
+    <UnitTest name="Demo.Tests.SampleTests.Passes_AndWritesOutput" storage="/users/matheussantos/projects/zed-dotnet-plan/fixtures/testsdemo/demo.tests/bin/debug/net11.0/demo.tests.dll" id="06807e7e-3652-fe6e-5dac-e5a1f34574a2">
+      <Execution id="ff7b082f-b1b3-4d9f-86c4-da58c2937d73" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/fixtures/TestsDemo/Demo.Tests/bin/Debug/net11.0/Demo.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="Demo.Tests.SampleTests" name="Passes_AndWritesOutput" />
+    </UnitTest>
+    <UnitTest name="Demo.Tests.SampleTests.Theory_OneFails(a: 2, b: 3)" storage="/users/matheussantos/projects/zed-dotnet-plan/fixtures/testsdemo/demo.tests/bin/debug/net11.0/demo.tests.dll" id="db44ec0c-ff3e-3ef1-805f-c4cf4cc1edba">
+      <Execution id="1c0d2ef9-0a1a-4366-a86c-7c047c53eaa0" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/fixtures/TestsDemo/Demo.Tests/bin/Debug/net11.0/Demo.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="Demo.Tests.SampleTests" name="Theory_OneFails" />
+    </UnitTest>
+    <UnitTest name="Demo.Tests.SampleTests.Skipped_Test" storage="/users/matheussantos/projects/zed-dotnet-plan/fixtures/testsdemo/demo.tests/bin/debug/net11.0/demo.tests.dll" id="7165490f-16b4-609c-6540-0813d1cf5e49">
+      <Execution id="2c7f10b3-0ba9-4409-a66d-26074a033638" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/fixtures/TestsDemo/Demo.Tests/bin/Debug/net11.0/Demo.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="Demo.Tests.SampleTests" name="Skipped_Test" />
+    </UnitTest>
+    <UnitTest name="Demo.Tests.SampleTests.Theory_OneFails(a: 1, b: 1)" storage="/users/matheussantos/projects/zed-dotnet-plan/fixtures/testsdemo/demo.tests/bin/debug/net11.0/demo.tests.dll" id="0a4687b3-e09b-cca9-9b48-d39e1dbfe4fe">
+      <Execution id="b2a386d0-59bf-49ef-9438-63abb8760cb9" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/fixtures/TestsDemo/Demo.Tests/bin/Debug/net11.0/Demo.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="Demo.Tests.SampleTests" name="Theory_OneFails" />
+    </UnitTest>
+    <UnitTest name="Demo.Tests.SampleTests.Fails_WithExpectedActual" storage="/users/matheussantos/projects/zed-dotnet-plan/fixtures/testsdemo/demo.tests/bin/debug/net11.0/demo.tests.dll" id="355864c5-dd28-17d5-c4db-84407f7c9b94">
+      <Execution id="67944781-c62f-47f3-946c-986be7578ec1" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/fixtures/TestsDemo/Demo.Tests/bin/Debug/net11.0/Demo.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="Demo.Tests.SampleTests" name="Fails_WithExpectedActual" />
+    </UnitTest>
+  </TestDefinitions>
+  <TestEntries>
+    <TestEntry testId="06807e7e-3652-fe6e-5dac-e5a1f34574a2" executionId="ff7b082f-b1b3-4d9f-86c4-da58c2937d73" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="7c842cd6-1fa9-36ef-df89-b6d0db604af0" executionId="5965dab0-ae1a-44e2-9d73-04d51f4bc8b7" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="7165490f-16b4-609c-6540-0813d1cf5e49" executionId="2c7f10b3-0ba9-4409-a66d-26074a033638" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="0a4687b3-e09b-cca9-9b48-d39e1dbfe4fe" executionId="b2a386d0-59bf-49ef-9438-63abb8760cb9" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="355864c5-dd28-17d5-c4db-84407f7c9b94" executionId="67944781-c62f-47f3-946c-986be7578ec1" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="db44ec0c-ff3e-3ef1-805f-c4cf4cc1edba" executionId="1c0d2ef9-0a1a-4366-a86c-7c047c53eaa0" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="8a14b29a-3d06-0b94-cc38-88772e6f1ac8" executionId="5a3a9aa5-2d8a-4f36-a121-230c07b2009d" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+  </TestEntries>
+  <TestLists>
+    <TestList name="Results Not in a List" id="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestList name="All Loaded Results" id="19431567-8539-422a-85d7-44ee4e166bda" />
+  </TestLists>
+  <ResultSummary outcome="Failed">
+    <Counters total="7" executed="6" passed="3" failed="3" error="0" timeout="0" aborted="0" inconclusive="0" passedButRunAborted="0" notRunnable="0" notExecuted="0" disconnected="0" warning="0" completed="0" inProgress="0" pending="0" />
+    <Output>
+      <StdOut>[xUnit.net 00:00:00.00] xUnit.net VSTest Adapter v3.1.5+1b188a7b0a (64-bit .NET 11.0.0)
+[xUnit.net 00:00:00.03]   Discovering: Demo.Tests
+[xUnit.net 00:00:00.05]   Discovered:  Demo.Tests
+[xUnit.net 00:00:00.05]   Starting:    Demo.Tests
+[xUnit.net 00:00:00.07]       System.InvalidOperationException : boom from level 2
+[xUnit.net 00:00:00.07]       Stack Trace:
+[xUnit.net 00:00:00.07]         /Users/matheussantos/Projects/zed-dotnet-plan/fixtures/TestsDemo/Demo.Tests/SampleTests.cs(39,0): at Demo.Tests.SampleTests.Level2()
+[xUnit.net 00:00:00.07]         /Users/matheussantos/Projects/zed-dotnet-plan/fixtures/TestsDemo/Demo.Tests/SampleTests.cs(38,0): at Demo.Tests.SampleTests.Level1()
+[xUnit.net 00:00:00.07]         /Users/matheussantos/Projects/zed-dotnet-plan/fixtures/TestsDemo/Demo.Tests/SampleTests.cs(25,0): at Demo.Tests.SampleTests.Throws_FromNestedCall()
+[xUnit.net 00:00:00.07]            at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+[xUnit.net 00:00:00.07]            at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+[xUnit.net 00:00:00.10]       Expected a to be 3, but found 2.
+[xUnit.net 00:00:00.10]       Stack Trace:
+[xUnit.net 00:00:00.10]            at FluentAssertions.Execution.LateBoundTestFramework.Throw(String message)
+[xUnit.net 00:00:00.10]            at FluentAssertions.Execution.TestFrameworkProvider.Throw(String message)
+[xUnit.net 00:00:00.10]            at FluentAssertions.Execution.DefaultAssertionStrategy.HandleFailure(String message)
+[xUnit.net 00:00:00.10]            at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+[xUnit.net 00:00:00.10]            at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+[xUnit.net 00:00:00.10]            at FluentAssertions.Execution.AssertionScope.FailWith(String message, Object[] args)
+[xUnit.net 00:00:00.10]            at FluentAssertions.Numeric.NumericAssertions`2.Be(T expected, String because, Object[] becauseArgs)
+[xUnit.net 00:00:00.10]         /Users/matheussantos/Projects/zed-dotnet-plan/fixtures/TestsDemo/Demo.Tests/SampleTests.cs(36,0): at Demo.Tests.SampleTests.Theory_OneFails(Int32 a, Int32 b)
+[xUnit.net 00:00:00.10]            at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+[xUnit.net 00:00:00.10]            at System.Reflection.MethodBaseInvoker.InvokeDirectByRefWithFewArgs(Object obj, Span`1 copyOfArgs, BindingFlags invokeAttr)
+[xUnit.net 00:00:00.10]       demo skipped test
+[xUnit.net 00:00:00.10]       Expected actual to be the same string, but they differ at index 6:
+[xUnit.net 00:00:00.10]                ↓ (actual)
+[xUnit.net 00:00:00.10]         "hello world"
+[xUnit.net 00:00:00.10]         "hello there"
+[xUnit.net 00:00:00.10]                ↑ (expected).
+[xUnit.net 00:00:00.10]       Stack Trace:
+[xUnit.net 00:00:00.10]            at FluentAssertions.Execution.LateBoundTestFramework.Throw(String message)
+[xUnit.net 00:00:00.10]            at FluentAssertions.Execution.TestFrameworkProvider.Throw(String message)
+[xUnit.net 00:00:00.10]            at FluentAssertions.Execution.DefaultAssertionStrategy.HandleFailure(String message)
+[xUnit.net 00:00:00.10]            at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+[xUnit.net 00:00:00.10]            at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+[xUnit.net 00:00:00.10]            at FluentAssertions.Execution.AssertionScope.FailWith(String message)
+[xUnit.net 00:00:00.10]            at FluentAssertions.Primitives.StringEqualityStrategy.ValidateAgainstMismatch(IAssertionScope assertion, String subject, String expected)
+[xUnit.net 00:00:00.10]            at FluentAssertions.Primitives.StringValidator.Validate(String subject, String expected)
+[xUnit.net 00:00:00.10]            at FluentAssertions.Primitives.StringAssertions`1.Be(String expected, String because, Object[] becauseArgs)
+[xUnit.net 00:00:00.10]         /Users/matheussantos/Projects/zed-dotnet-plan/fixtures/TestsDemo/Demo.Tests/SampleTests.cs(21,0): at Demo.Tests.SampleTests.Fails_WithExpectedActual()
+[xUnit.net 00:00:00.10]            at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+[xUnit.net 00:00:00.10]            at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+[xUnit.net 00:00:00.10]       Output:
+[xUnit.net 00:00:00.10]         about to fail
+Test 'Demo.Tests.SampleTests.Skipped_Test' was skipped in the test run.
+[xUnit.net 00:00:04.11]   Finished:    Demo.Tests
+</StdOut>
+    </Output>
+    <RunInfos>
+      <RunInfo computerName="Matheuss-MacBook-Pro-2" outcome="Error" timestamp="2026-11-20T10:41:31.3355230-03:00">
+        <Text>[xUnit.net 00:00:00.07]     Demo.Tests.SampleTests.Throws_FromNestedCall [FAIL]</Text>
+      </RunInfo>
+      <RunInfo computerName="Matheuss-MacBook-Pro-2" outcome="Error" timestamp="2026-11-20T10:41:31.3630490-03:00">
+        <Text>[xUnit.net 00:00:00.10]     Demo.Tests.SampleTests.Theory_OneFails(a: 2, b: 3) [FAIL]</Text>
+      </RunInfo>
+      <RunInfo computerName="Matheuss-MacBook-Pro-2" outcome="Warning" timestamp="2026-11-20T10:41:31.3641070-03:00">
+        <Text>[xUnit.net 00:00:00.10]     Demo.Tests.SampleTests.Skipped_Test [SKIP]</Text>
+      </RunInfo>
+      <RunInfo computerName="Matheuss-MacBook-Pro-2" outcome="Error" timestamp="2026-11-20T10:41:31.3651700-03:00">
+        <Text>[xUnit.net 00:00:00.10]     Demo.Tests.SampleTests.Fails_WithExpectedActual [FAIL]</Text>
+      </RunInfo>
+    </RunInfos>
+  </ResultSummary>
+</TestRun>

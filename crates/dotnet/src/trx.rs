@@ -20,6 +20,15 @@ pub struct TestResult {
     pub stdout: Option<String>,
     /// `Output/StdErr` of the result itself.
     pub stderr: Option<String>,
+    /// The `startTime` attribute as written (`2026-11-20T10:41:31.3642790-03:00`, local time).
+    pub started: Option<String>,
+}
+
+impl TestResult {
+    /// `10:41:31`, the time of day in `started`.
+    pub fn started_clock(&self) -> Option<&str> {
+        self.started.as_deref()?.split_once('T')?.1.get(..8)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -168,6 +177,7 @@ fn read_result_start(attributes: &[(String, String)]) -> Result<TestResult> {
         stack_trace: None,
         stdout: None,
         stderr: None,
+        started: attribute(attributes, "startTime").map(str::to_string),
     })
 }
 
@@ -244,6 +254,30 @@ mod tests {
             .iter()
             .find(|result| result.test_name == name)
             .unwrap_or_else(|| panic!("no result {name}"))
+    }
+
+    // Real: `dotnet test` of zed-dotnet-plan/fixtures/TestsDemo (zed-dotnet-plan/design/fixtures/R1/run.TestsDemo.all-with-build.trx).
+    const DEMO_RUN: &str = include_str!("../fixtures/run.TestsDemo.all-with-build.trx");
+
+    #[test]
+    fn parse_trx_keeps_the_start_time_and_reads_its_clock() {
+        let results = parse_trx(DEMO_RUN).unwrap();
+        let slow = find(&results, "Demo.Tests.SampleTests.Slow_Test");
+        assert_eq!(
+            slow.started.as_deref(),
+            Some("2026-11-20T10:41:31.3653420-03:00")
+        );
+        assert_eq!(slow.started_clock(), Some("10:41:31"));
+        let without = TestResult {
+            started: None,
+            ..slow.clone()
+        };
+        assert_eq!(without.started_clock(), None);
+        let odd = TestResult {
+            started: Some("no time here".to_string()),
+            ..slow.clone()
+        };
+        assert_eq!(odd.started_clock(), None);
     }
 
     #[test]

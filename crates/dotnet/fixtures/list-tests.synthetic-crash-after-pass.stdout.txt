@@ -1,0 +1,6 @@
+Test run for /Users/matheussantos/Projects/zed-dotnet-plan/reports/R1-scrutiny/crash-after-pass/Crash.Tests/bin/Debug/net11.0/Crash.Tests.dll (.NETCoreApp,Version=v11.0)
+The following Tests are available:
+    Crash.Tests.CrashTests.A_Passes_1
+    Crash.Tests.CrashTests.A_Passes_2
+    Crash.Tests.CrashTests.A_Passes_3
+    Crash.Tests.CrashTests.Z_Crashes

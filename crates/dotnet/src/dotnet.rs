@@ -11,6 +11,7 @@ mod route_template;
 mod solution;
 mod solution_tree;
 mod test_explorer;
+mod test_failure;
 mod test_filter;
 mod test_run;
 mod test_source;
@@ -51,13 +52,15 @@ pub use solution_tree::{
     planned_project_keys, solution_tree_rows,
 };
 pub use test_explorer::{
-    ExplorerRow, ProjectTests, ProjectView, RunPlan, Summary, TestRowKey, TestState,
-    format_duration, visible_rows,
+    ExplorerRow, HISTORY_LIMIT, HistoryEntry, ProjectTests, ProjectView, RunPlan, Summary,
+    TestRowKey, TestState, format_duration, short_test_name, visible_rows,
 };
+pub use test_failure::{ExpectedActual, FrameGroup, fold_frames, parse_expected_actual};
 pub use test_filter::{BuiltFilter, build_filter, escape_filter_value};
 pub use test_run::{
-    DiscoveryFailure, ProgressLine, SourceLocation, StackFrame, build_errors, is_test_run_start,
-    merge_results, parse_discovery, parse_progress_line, run_failure, stack_frames,
+    DiscoveryFailure, ProgressLine, RunFailure, RunFailureKind, SourceLocation, StackFrame,
+    build_errors, command_line, compiler_errors, is_host_abort, is_test_run_start, merge_results,
+    no_tests_ran_message, parse_discovery, parse_progress_line, run_failure, stack_frames,
     test_list_arguments, test_run_arguments,
 };
 pub use test_source::find_declaration_in_text;
