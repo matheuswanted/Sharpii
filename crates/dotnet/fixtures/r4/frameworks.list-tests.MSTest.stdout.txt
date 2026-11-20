@@ -1,0 +1,11 @@
+Test run for /Users/matheussantos/Projects/zed-dotnet-plan/fixtures/Frameworks/MSTest.Shapes/bin/Debug/net11.0/MSTest.Shapes.dll (.NETCoreApp,Version=v11.0)
+The following Tests are available:
+    Plain_Method
+    Method_With_Category
+    Data_Rows (1)
+    Data_Rows (2)
+    Test_Method_With_Data_Row (3)
+    Ignored_Method
+    Async_Method
+    Mentions_In_Body
+    In_The_Second_Class

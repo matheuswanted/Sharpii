@@ -1,0 +1,30 @@
+Test run for /Users/matheussantos/Projects/zed-dotnet-plan/fixtures/Frameworks/Xunit.Shapes/bin/Debug/net11.0/Xunit.Shapes.dll (.NETCoreApp,Version=v11.0)
+The following Tests are available:
+    GlobalNamespaceTests.In_The_Global_Namespace
+    Xunit.Shapes.Plain.PlainTests.Plain_Fact
+    Xunit.Shapes.Plain.PlainTests.Skipped_Fact
+    Xunit.Shapes.Plain.PlainTests.Qualified_Attribute
+    Xunit.Shapes.Plain.PlainTests.Long_Attribute_Name
+    Xunit.Shapes.Plain.PlainTests.Aliased_Attribute
+    Xunit.Shapes.Plain.PlainTests.Fact_After_Another_Attribute
+    Xunit.Shapes.Plain.PlainTests.Fact_On_Its_Own_Line
+    A custom display name
+    Xunit.Shapes.Plain.PlainTests.Async_Fact
+    Xunit.Shapes.Plain.PlainTests.Overloaded
+    Xunit.Shapes.Plain.PlainTests.Theory_With_Rows(number: 1, name: "one")
+    Xunit.Shapes.Plain.PlainTests.Theory_With_Rows(number: 2, name: "two")
+    Xunit.Shapes.Plain.PlainTests.Theory_One_Row(number: 3)
+    Xunit.Shapes.Plain.PlainTests.Theory_From_Member_Data(number: 1)
+    Xunit.Shapes.Plain.PlainTests.Theory_From_Member_Data(number: 2)
+    Xunit.Shapes.Plain.GenericTests`1.In_A_Generic_Class
+    Xunit.Shapes.Plain.GenericTests`1.Generic_Method
+    Xunit.Shapes.Plain.SplitTests.From_The_First_File
+    Xunit.Shapes.Plain.SplitTests.From_The_Second_File
+    Xunit.Shapes.FileScoped.FileScopedTests.In_A_File_Scoped_Namespace
+    Xunit.Shapes.FileScoped.RecordTests.In_A_Record
+    Xunit.Shapes.FileScoped.StructTests.In_A_Struct
+    Xunit.Shapes.Derived.DerivedTests.Quick
+    Xunit.Shapes.Derived.DerivedTests.Very_Quick
+    Xunit.Shapes.Derived.DerivedTests.Quick_Theory(number: 1)
+    Xunit.Shapes.Derived.DerivedTests.Quick_Qualified
+    Xunit.Shapes.Plain.PlainTests+Nested.In_A_Nested_Class

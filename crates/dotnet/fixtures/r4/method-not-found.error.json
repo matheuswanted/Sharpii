@@ -1,0 +1,9 @@
+{
+ "method": "textDocument/declaration",
+ "note": "a request Roslyn does not implement (design/proof/R4/out/e3/R.json)",
+ "result": null,
+ "error": {
+  "code": -32601,
+  "message": "No method by the name 'textDocument/declaration' is found."
+ }
+}

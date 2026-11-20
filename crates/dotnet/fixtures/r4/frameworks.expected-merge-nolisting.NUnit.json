@@ -1,0 +1,167 @@
+[
+ {
+  "display_name": "NUnit.Shapes.NUnitTests.Plain_Test",
+  "namespace": [
+   "NUnit",
+   "Shapes"
+  ],
+  "class": "NUnitTests",
+  "method": "Plain_Test",
+  "arguments": null,
+  "qualified": true,
+  "origin": "Source",
+  "path": "NUnit.Shapes/NUnitTests.cs",
+  "line": 8,
+  "character": 16
+ },
+ {
+  "display_name": "NUnit.Shapes.NUnitTests.Test_With_Category",
+  "namespace": [
+   "NUnit",
+   "Shapes"
+  ],
+  "class": "NUnitTests",
+  "method": "Test_With_Category",
+  "arguments": null,
+  "qualified": true,
+  "origin": "Source",
+  "path": "NUnit.Shapes/NUnitTests.cs",
+  "line": 11,
+  "character": 16
+ },
+ {
+  "display_name": "NUnit.Shapes.NUnitTests.Test_Case_Rows",
+  "namespace": [
+   "NUnit",
+   "Shapes"
+  ],
+  "class": "NUnitTests",
+  "method": "Test_Case_Rows",
+  "arguments": null,
+  "qualified": true,
+  "origin": "Source",
+  "path": "NUnit.Shapes/NUnitTests.cs",
+  "line": 15,
+  "character": 16
+ },
+ {
+  "display_name": "NUnit.Shapes.NUnitTests.Test_Case_With_Result",
+  "namespace": [
+   "NUnit",
+   "Shapes"
+  ],
+  "class": "NUnitTests",
+  "method": "Test_Case_With_Result",
+  "arguments": null,
+  "qualified": true,
+  "origin": "Source",
+  "path": "NUnit.Shapes/NUnitTests.cs",
+  "line": 18,
+  "character": 15
+ },
+ {
+  "display_name": "NUnit.Shapes.NUnitTests.Test_Case_Source",
+  "namespace": [
+   "NUnit",
+   "Shapes"
+  ],
+  "class": "NUnitTests",
+  "method": "Test_Case_Source",
+  "arguments": null,
+  "qualified": true,
+  "origin": "Source",
+  "path": "NUnit.Shapes/NUnitTests.cs",
+  "line": 21,
+  "character": 16
+ },
+ {
+  "display_name": "NUnit.Shapes.NUnitTests.Nunit_Theory",
+  "namespace": [
+   "NUnit",
+   "Shapes"
+  ],
+  "class": "NUnitTests",
+  "method": "Nunit_Theory",
+  "arguments": null,
+  "qualified": true,
+  "origin": "Source",
+  "path": "NUnit.Shapes/NUnitTests.cs",
+  "line": 26,
+  "character": 16
+ },
+ {
+  "display_name": "NUnit.Shapes.NUnitTests.Explicit_Test",
+  "namespace": [
+   "NUnit",
+   "Shapes"
+  ],
+  "class": "NUnitTests",
+  "method": "Explicit_Test",
+  "arguments": null,
+  "qualified": true,
+  "origin": "Source",
+  "path": "NUnit.Shapes/NUnitTests.cs",
+  "line": 30,
+  "character": 16
+ },
+ {
+  "display_name": "NUnit.Shapes.NUnitTests.Mentions_In_Body",
+  "namespace": [
+   "NUnit",
+   "Shapes"
+  ],
+  "class": "NUnitTests",
+  "method": "Mentions_In_Body",
+  "arguments": null,
+  "qualified": true,
+  "origin": "Source",
+  "path": "NUnit.Shapes/NUnitTests.cs",
+  "line": 33,
+  "character": 16
+ },
+ {
+  "display_name": "NUnit.Shapes.NUnitTests+Inner.In_An_Inner_Fixture",
+  "namespace": [
+   "NUnit",
+   "Shapes"
+  ],
+  "class": "NUnitTests+Inner",
+  "method": "In_An_Inner_Fixture",
+  "arguments": null,
+  "qualified": true,
+  "origin": "Source",
+  "path": "NUnit.Shapes/NUnitTests.cs",
+  "line": 42,
+  "character": 20
+ },
+ {
+  "display_name": "NUnit.Shapes.NoFixtureAttributeTests.Fixture_Attribute_Is_Optional",
+  "namespace": [
+   "NUnit",
+   "Shapes"
+  ],
+  "class": "NoFixtureAttributeTests",
+  "method": "Fixture_Attribute_Is_Optional",
+  "arguments": null,
+  "qualified": true,
+  "origin": "Source",
+  "path": "NUnit.Shapes/NUnitTests.cs",
+  "line": 49,
+  "character": 16
+ },
+ {
+  "display_name": "NUnit.Shapes.DerivedNUnitTests.Derived_Test",
+  "namespace": [
+   "NUnit",
+   "Shapes"
+  ],
+  "class": "DerivedNUnitTests",
+  "method": "Derived_Test",
+  "arguments": null,
+  "qualified": true,
+  "origin": "Source",
+  "path": "NUnit.Shapes/NUnitTests.cs",
+  "line": 59,
+  "character": 16
+ }
+]

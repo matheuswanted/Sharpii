@@ -1,0 +1,4 @@
+Test run for ROOT/Xunit.PackageMixed/bin/Debug/net11.0/Xunit.PackageMixed.dll (.NETCoreApp,Version=v11.0)
+The following Tests are available:
+    Xunit.PackageMixed.MixedTests.Plain_Fact
+    Xunit.PackageMixed.MixedTests.Package_Fact

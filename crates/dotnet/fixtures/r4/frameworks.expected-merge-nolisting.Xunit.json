@@ -1,0 +1,414 @@
+[
+ {
+  "display_name": "Xunit.Shapes.Derived.DerivedTests.Quick",
+  "namespace": [
+   "Xunit",
+   "Shapes",
+   "Derived"
+  ],
+  "class": "DerivedTests",
+  "method": "Quick",
+  "arguments": null,
+  "qualified": true,
+  "origin": "Source",
+  "path": "Xunit.Shapes/Derived.cs",
+  "line": 5,
+  "character": 16
+ },
+ {
+  "display_name": "Xunit.Shapes.Derived.DerivedTests.Very_Quick",
+  "namespace": [
+   "Xunit",
+   "Shapes",
+   "Derived"
+  ],
+  "class": "DerivedTests",
+  "method": "Very_Quick",
+  "arguments": null,
+  "qualified": true,
+  "origin": "Source",
+  "path": "Xunit.Shapes/Derived.cs",
+  "line": 8,
+  "character": 16
+ },
+ {
+  "display_name": "Xunit.Shapes.Derived.DerivedTests.Quick_Theory",
+  "namespace": [
+   "Xunit",
+   "Shapes",
+   "Derived"
+  ],
+  "class": "DerivedTests",
+  "method": "Quick_Theory",
+  "arguments": null,
+  "qualified": true,
+  "origin": "Source",
+  "path": "Xunit.Shapes/Derived.cs",
+  "line": 12,
+  "character": 16
+ },
+ {
+  "display_name": "Xunit.Shapes.Derived.DerivedTests.Quick_Qualified",
+  "namespace": [
+   "Xunit",
+   "Shapes",
+   "Derived"
+  ],
+  "class": "DerivedTests",
+  "method": "Quick_Qualified",
+  "arguments": null,
+  "qualified": true,
+  "origin": "Source",
+  "path": "Xunit.Shapes/Derived.cs",
+  "line": 15,
+  "character": 16
+ },
+ {
+  "display_name": "Xunit.Shapes.FileScoped.FileScopedTests.In_A_File_Scoped_Namespace",
+  "namespace": [
+   "Xunit",
+   "Shapes",
+   "FileScoped"
+  ],
+  "class": "FileScopedTests",
+  "method": "In_A_File_Scoped_Namespace",
+  "arguments": null,
+  "qualified": true,
+  "origin": "Source",
+  "path": "Xunit.Shapes/FileScoped.cs",
+  "line": 5,
+  "character": 16
+ },
+ {
+  "display_name": "Xunit.Shapes.FileScoped.RecordTests.In_A_Record",
+  "namespace": [
+   "Xunit",
+   "Shapes",
+   "FileScoped"
+  ],
+  "class": "RecordTests",
+  "method": "In_A_Record",
+  "arguments": null,
+  "qualified": true,
+  "origin": "Source",
+  "path": "Xunit.Shapes/FileScoped.cs",
+  "line": 11,
+  "character": 16
+ },
+ {
+  "display_name": "Xunit.Shapes.FileScoped.StructTests.In_A_Struct",
+  "namespace": [
+   "Xunit",
+   "Shapes",
+   "FileScoped"
+  ],
+  "class": "StructTests",
+  "method": "In_A_Struct",
+  "arguments": null,
+  "qualified": true,
+  "origin": "Source",
+  "path": "Xunit.Shapes/FileScoped.cs",
+  "line": 17,
+  "character": 16
+ },
+ {
+  "display_name": "GlobalNamespaceTests.In_The_Global_Namespace",
+  "namespace": [],
+  "class": "GlobalNamespaceTests",
+  "method": "In_The_Global_Namespace",
+  "arguments": null,
+  "qualified": true,
+  "origin": "Source",
+  "path": "Xunit.Shapes/GlobalNamespace.cs",
+  "line": 5,
+  "character": 16
+ },
+ {
+  "display_name": "Xunit.Shapes.Plain.PlainTests.Plain_Fact",
+  "namespace": [
+   "Xunit",
+   "Shapes",
+   "Plain"
+  ],
+  "class": "PlainTests",
+  "method": "Plain_Fact",
+  "arguments": null,
+  "qualified": true,
+  "origin": "Source",
+  "path": "Xunit.Shapes/Plain.cs",
+  "line": 7,
+  "character": 16
+ },
+ {
+  "display_name": "Xunit.Shapes.Plain.PlainTests.Skipped_Fact",
+  "namespace": [
+   "Xunit",
+   "Shapes",
+   "Plain"
+  ],
+  "class": "PlainTests",
+  "method": "Skipped_Fact",
+  "arguments": null,
+  "qualified": true,
+  "origin": "Source",
+  "path": "Xunit.Shapes/Plain.cs",
+  "line": 10,
+  "character": 16
+ },
+ {
+  "display_name": "Xunit.Shapes.Plain.PlainTests.Qualified_Attribute",
+  "namespace": [
+   "Xunit",
+   "Shapes",
+   "Plain"
+  ],
+  "class": "PlainTests",
+  "method": "Qualified_Attribute",
+  "arguments": null,
+  "qualified": true,
+  "origin": "Source",
+  "path": "Xunit.Shapes/Plain.cs",
+  "line": 13,
+  "character": 16
+ },
+ {
+  "display_name": "Xunit.Shapes.Plain.PlainTests.Long_Attribute_Name",
+  "namespace": [
+   "Xunit",
+   "Shapes",
+   "Plain"
+  ],
+  "class": "PlainTests",
+  "method": "Long_Attribute_Name",
+  "arguments": null,
+  "qualified": true,
+  "origin": "Source",
+  "path": "Xunit.Shapes/Plain.cs",
+  "line": 16,
+  "character": 16
+ },
+ {
+  "display_name": "Xunit.Shapes.Plain.PlainTests.Aliased_Attribute",
+  "namespace": [
+   "Xunit",
+   "Shapes",
+   "Plain"
+  ],
+  "class": "PlainTests",
+  "method": "Aliased_Attribute",
+  "arguments": null,
+  "qualified": true,
+  "origin": "Source",
+  "path": "Xunit.Shapes/Plain.cs",
+  "line": 19,
+  "character": 16
+ },
+ {
+  "display_name": "Xunit.Shapes.Plain.PlainTests.Fact_After_Another_Attribute",
+  "namespace": [
+   "Xunit",
+   "Shapes",
+   "Plain"
+  ],
+  "class": "PlainTests",
+  "method": "Fact_After_Another_Attribute",
+  "arguments": null,
+  "qualified": true,
+  "origin": "Source",
+  "path": "Xunit.Shapes/Plain.cs",
+  "line": 22,
+  "character": 16
+ },
+ {
+  "display_name": "Xunit.Shapes.Plain.PlainTests.Fact_On_Its_Own_Line",
+  "namespace": [
+   "Xunit",
+   "Shapes",
+   "Plain"
+  ],
+  "class": "PlainTests",
+  "method": "Fact_On_Its_Own_Line",
+  "arguments": null,
+  "qualified": true,
+  "origin": "Source",
+  "path": "Xunit.Shapes/Plain.cs",
+  "line": 26,
+  "character": 16
+ },
+ {
+  "display_name": "A custom display name",
+  "namespace": [
+   "Xunit",
+   "Shapes",
+   "Plain"
+  ],
+  "class": "PlainTests",
+  "method": "Custom_Display_Name",
+  "arguments": null,
+  "qualified": true,
+  "origin": "Source",
+  "path": "Xunit.Shapes/Plain.cs",
+  "line": 29,
+  "character": 16
+ },
+ {
+  "display_name": "Xunit.Shapes.Plain.PlainTests.Async_Fact",
+  "namespace": [
+   "Xunit",
+   "Shapes",
+   "Plain"
+  ],
+  "class": "PlainTests",
+  "method": "Async_Fact",
+  "arguments": null,
+  "qualified": true,
+  "origin": "Source",
+  "path": "Xunit.Shapes/Plain.cs",
+  "line": 32,
+  "character": 22
+ },
+ {
+  "display_name": "Xunit.Shapes.Plain.PlainTests.Overloaded",
+  "namespace": [
+   "Xunit",
+   "Shapes",
+   "Plain"
+  ],
+  "class": "PlainTests",
+  "method": "Overloaded",
+  "arguments": null,
+  "qualified": true,
+  "origin": "Source",
+  "path": "Xunit.Shapes/Plain.cs",
+  "line": 35,
+  "character": 16
+ },
+ {
+  "display_name": "Xunit.Shapes.Plain.PlainTests.Theory_With_Rows",
+  "namespace": [
+   "Xunit",
+   "Shapes",
+   "Plain"
+  ],
+  "class": "PlainTests",
+  "method": "Theory_With_Rows",
+  "arguments": null,
+  "qualified": true,
+  "origin": "Source",
+  "path": "Xunit.Shapes/Plain.cs",
+  "line": 50,
+  "character": 16
+ },
+ {
+  "display_name": "Xunit.Shapes.Plain.PlainTests.Theory_One_Row",
+  "namespace": [
+   "Xunit",
+   "Shapes",
+   "Plain"
+  ],
+  "class": "PlainTests",
+  "method": "Theory_One_Row",
+  "arguments": null,
+  "qualified": true,
+  "origin": "Source",
+  "path": "Xunit.Shapes/Plain.cs",
+  "line": 54,
+  "character": 16
+ },
+ {
+  "display_name": "Xunit.Shapes.Plain.PlainTests.Theory_From_Member_Data",
+  "namespace": [
+   "Xunit",
+   "Shapes",
+   "Plain"
+  ],
+  "class": "PlainTests",
+  "method": "Theory_From_Member_Data",
+  "arguments": null,
+  "qualified": true,
+  "origin": "Source",
+  "path": "Xunit.Shapes/Plain.cs",
+  "line": 58,
+  "character": 16
+ },
+ {
+  "display_name": "Xunit.Shapes.Plain.PlainTests+Nested.In_A_Nested_Class",
+  "namespace": [
+   "Xunit",
+   "Shapes",
+   "Plain"
+  ],
+  "class": "PlainTests+Nested",
+  "method": "In_A_Nested_Class",
+  "arguments": null,
+  "qualified": true,
+  "origin": "Source",
+  "path": "Xunit.Shapes/Plain.cs",
+  "line": 68,
+  "character": 20
+ },
+ {
+  "display_name": "Xunit.Shapes.Plain.GenericTests`1.In_A_Generic_Class",
+  "namespace": [
+   "Xunit",
+   "Shapes",
+   "Plain"
+  ],
+  "class": "GenericTests`1",
+  "method": "In_A_Generic_Class",
+  "arguments": null,
+  "qualified": true,
+  "origin": "Source",
+  "path": "Xunit.Shapes/Plain.cs",
+  "line": 75,
+  "character": 16
+ },
+ {
+  "display_name": "Xunit.Shapes.Plain.GenericTests`1.Generic_Method",
+  "namespace": [
+   "Xunit",
+   "Shapes",
+   "Plain"
+  ],
+  "class": "GenericTests`1",
+  "method": "Generic_Method",
+  "arguments": null,
+  "qualified": true,
+  "origin": "Source",
+  "path": "Xunit.Shapes/Plain.cs",
+  "line": 78,
+  "character": 16
+ },
+ {
+  "display_name": "Xunit.Shapes.Plain.SplitTests.From_The_First_File",
+  "namespace": [
+   "Xunit",
+   "Shapes",
+   "Plain"
+  ],
+  "class": "SplitTests",
+  "method": "From_The_First_File",
+  "arguments": null,
+  "qualified": true,
+  "origin": "Source",
+  "path": "Xunit.Shapes/Plain.cs",
+  "line": 84,
+  "character": 16
+ },
+ {
+  "display_name": "Xunit.Shapes.Plain.SplitTests.From_The_Second_File",
+  "namespace": [
+   "Xunit",
+   "Shapes",
+   "Plain"
+  ],
+  "class": "SplitTests",
+  "method": "From_The_Second_File",
+  "arguments": null,
+  "qualified": true,
+  "origin": "Source",
+  "path": "Xunit.Shapes/Split.cs",
+  "line": 5,
+  "character": 16
+ }
+]

@@ -1,0 +1,18 @@
+{
+ "VendorSmart.Core.Api.UnitTest": {
+  "source_tests": 837,
+  "listed_rows": 1144,
+  "merged_rows": 1144,
+  "origins": {
+   "Both": 1144
+  }
+ },
+ "VendorSmart.Core.Api.IntegrationTest": {
+  "source_tests": 2653,
+  "listed_rows": 2942,
+  "merged_rows": 2942,
+  "origins": {
+   "Both": 2942
+  }
+ }
+}

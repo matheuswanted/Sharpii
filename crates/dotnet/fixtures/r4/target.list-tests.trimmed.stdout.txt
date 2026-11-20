@@ -1,0 +1,71 @@
+The following Tests are available:
+    VendorSmart.Core.Api.UnitTest.Utils.PhoneNumberUtilsTest.ToCanonical_ShouldStripFormattingAndPrependCountryCode(raw: "(212) 555-0100", expected: "12125550100")
+    VendorSmart.Core.Api.UnitTest.Utils.PhoneNumberUtilsTest.ToCanonical_ShouldStripFormattingAndPrependCountryCode(raw: "212-555-0100", expected: "12125550100")
+    VendorSmart.Core.Api.UnitTest.Utils.PhoneNumberUtilsTest.ToCanonical_ShouldStripFormattingAndPrependCountryCode(raw: "2125550100", expected: "12125550100")
+    VendorSmart.Core.Api.UnitTest.Utils.PhoneNumberUtilsTest.ToCanonical_ShouldStripFormattingAndPrependCountryCode(raw: "+1 303.555.1234", expected: "13035551234")
+    VendorSmart.Core.Api.UnitTest.Utils.PhoneNumberUtilsTest.ToCanonical_ShouldStripFormattingAndPrependCountryCode(raw: "13035551234", expected: "13035551234")
+    VendorSmart.Core.Api.UnitTest.Utils.PhoneNumberUtilsTest.ToCanonical_ShouldStripFormattingAndPrependCountryCode(raw: "1 (303) 555-1234", expected: "13035551234")
+    VendorSmart.Core.Api.UnitTest.Utils.PhoneNumberUtilsTest.ToCanonical_ShouldReturnNull_ForEmptyOrFormattingOnlyInput(raw: null)
+    VendorSmart.Core.Api.UnitTest.Utils.PhoneNumberUtilsTest.ToCanonical_ShouldReturnNull_ForEmptyOrFormattingOnlyInput(raw: "")
+    VendorSmart.Core.Api.UnitTest.Utils.PhoneNumberUtilsTest.ToCanonical_ShouldReturnNull_ForEmptyOrFormattingOnlyInput(raw: "   ")
+    VendorSmart.Core.Api.UnitTest.Utils.PhoneNumberUtilsTest.ToCanonical_ShouldReturnNull_ForEmptyOrFormattingOnlyInput(raw: "()- +.")
+    VendorSmart.Core.Api.UnitTest.Utils.PhoneNumberUtilsTest.ToCanonical_ShouldNotPrependCountryCode_ForPartialInput(raw: "1212", expected: "1212")
+    VendorSmart.Core.Api.UnitTest.Utils.PhoneNumberUtilsTest.ToCanonical_ShouldNotPrependCountryCode_ForPartialInput(raw: "212", expected: "212")
+    VendorSmart.Core.Api.UnitTest.Utils.PhoneNumberUtilsTest.ToCanonical_ShouldBeIdempotent_ForAlreadyCanonicalValue
+    VendorSmart.Core.Api.UnitTest.UseCases.CheckDuplicateVendorCommandHandlerTest.ShouldReturnValidationError_WhenAddressIsNull
+    VendorSmart.Core.Api.UnitTest.UseCases.CheckDuplicateVendorCommandHandlerTest.ShouldReturnValidationError_WhenTaxIdIsNull
+    VendorSmart.Core.Api.UnitTest.UseCases.CheckDuplicateVendorCommandHandlerTest.ShouldReturnValidationError_WhenAddressIsNotValidUsAddress
+    VendorSmart.Core.Api.UnitTest.UseCases.CheckDuplicateVendorCommandHandlerTest.ShouldReturnExternalCallFail_WhenAddressValidationServiceIsUnavailable
+    VendorSmart.Core.Api.UnitTest.UseCases.CheckDuplicateVendorCommandHandlerTest.ShouldReturnUnique_WhenNoVendorsFoundWithSameTaxId
+    VendorSmart.Core.Api.UnitTest.UseCases.CheckDuplicateVendorCommandHandlerTest.ShouldReturnTheSubmittedAddressAsSent_WhenTheCheckSucceeds
+    VendorSmart.Core.Api.UnitTest.UseCases.CheckDuplicateVendorCommandHandlerTest.ShouldReturnTheSubmittedAddressWithoutState_WhenTheStateIsNotFound
+    VendorSmart.Core.Api.UnitTest.UseCases.CheckDuplicateVendorCommandHandlerTest.ShouldReturnDuplicate_WhenVendorHasMatchingPhysicalAddress
+    VendorSmart.Core.Api.UnitTest.UseCases.CheckDuplicateVendorCommandHandlerTest.ShouldReturnDuplicate_WhenVendorMatchesButAddressLine2Differs
+    VendorSmart.Core.Api.UnitTest.UseCases.CheckDuplicateVendorCommandHandlerTest.ShouldReturnDuplicate_WhenSameStreetButDifferentUnit
+    VendorSmart.Core.Api.UnitTest.UseCases.CheckDuplicateVendorCommandHandlerTest.ShouldReturnDuplicate_WhenSameStreetButDifferentUnitDesignatorSpelling
+    VendorSmart.Core.Api.UnitTest.UseCases.CheckDuplicateVendorCommandHandlerTest.ShouldReturnDuplicate_WhenSamePoBox
+    VendorSmart.Core.Api.UnitTest.UseCases.CheckDuplicateVendorCommandHandlerTest.ShouldReturnConflict_WhenSameStreetStartButDifferentStreetName
+    VendorSmart.Core.Api.UnitTest.UseCases.CheckDuplicateVendorCommandHandlerTest.ShouldReturnConflict_WhenDifferentPoBox
+    VendorSmart.Core.Api.UnitTest.UseCases.CheckDuplicateVendorCommandHandlerTest.ShouldReturnConflict_WhenVendorHasNoMatchingAddress
+    VendorSmart.Core.Api.UnitTest.UseCases.CheckDuplicateVendorCommandHandlerTest.ShouldReturnConflict_WhenVendorHasNoPhysicalAddresses
+    VendorSmart.Core.Api.UnitTest.UseCases.CheckDuplicateVendorCommandHandlerTest.ShouldReturnConflict_WhenVendorAlreadySharesAddressWithDuplicateAndSubmitsADifferentAddress
+    VendorSmart.Core.Api.UnitTest.UseCases.CheckDuplicateVendorCommandHandlerTest.ShouldReturnDuplicate_WhenVendorAlreadySharesAddressWithDuplicateAndSubmitsTheSameAddress
+    VendorSmart.Core.Api.UnitTest.UseCases.CheckDuplicateVendorCommandHandlerTest.ShouldReturnDuplicate_WhenVendorAlreadySharesAddressWithDuplicateAndSubmitsAThirdVendorAddress
+    VendorSmart.Core.Api.UnitTest.UseCases.CheckDuplicateVendorCommandHandlerTest.ShouldReturnDuplicate_WhenSubmittedAddressMatchesVendorWhoseTinIsNotVerified
+    VendorSmart.Core.Api.UnitTest.UseCases.CheckDuplicateVendorCommandHandlerTest.ShouldIgnoreTheCheckedVendorItself_WhenItIsReturnedByTheTaxIdLookup
+    VendorSmart.Core.Api.UnitTest.UseCases.CheckDuplicateVendorCommandHandlerTest.ShouldReturnDuplicate_WhenCanadianVendorHasNoTaxIdAndMatchingAddressAndSimilarLegalName
+    VendorSmart.Core.Api.UnitTest.UseCases.CheckDuplicateVendorCommandHandlerTest.ShouldReturnUnique_WhenCanadianVendorHasMatchingAddressButDissimilarLegalName
+    VendorSmart.Core.Api.UnitTest.UseCases.CheckDuplicateVendorCommandHandlerTest.ShouldReturnUnique_WhenCanadianVendorHasNoMatchingAddress
+    VendorSmart.Core.Api.UnitTest.UseCases.CheckDuplicateVendorCommandHandlerTest.ShouldReturnValidationError_WhenUsVendorHasNoTaxId
+    VendorSmart.Core.Api.UnitTest.UseCases.CheckDuplicateVendorCommandHandlerTest.ShouldReturnDuplicate_WhenCanadianVendorHasBlankTaxIdAndMatchingAddressAndSimilarLegalName(taxId: "")
+    VendorSmart.Core.Api.UnitTest.UseCases.CheckDuplicateVendorCommandHandlerTest.ShouldReturnDuplicate_WhenCanadianVendorHasBlankTaxIdAndMatchingAddressAndSimilarLegalName(taxId: "   ")
+    VendorSmart.Core.Api.UnitTest.UseCases.CheckDuplicateVendorCommandHandlerTest.ShouldReturnValidationError_WhenUsVendorHasBlankTaxId(taxId: "")
+    VendorSmart.Core.Api.UnitTest.UseCases.CheckDuplicateVendorCommandHandlerTest.ShouldReturnValidationError_WhenUsVendorHasBlankTaxId(taxId: "   ")
+    VendorSmart.Core.Api.UnitTest.UseCases.CheckDuplicateVendorCommandHandlerTest.ShouldUseSuppliedVendor_WithoutLoadingItAgain_WhenTaxIdIsBlank
+    VendorSmart.Core.Api.UnitTest.UseCases.CheckDuplicateVendorCommandHandlerTest.Execute_ShouldReturnEachConflictingVendorAsAMatch_WhenTheTaxIdMatchesOnADifferentAddress
+    VendorSmart.Core.Api.UnitTest.UseCases.CheckDuplicateVendorCommandHandlerTest.Execute_ShouldReturnOnlyTheOldestAddressMatch_WhenSeveralVendorsShareTheTaxIdAndAddress
+    VendorSmart.Core.Api.UnitTest.UseCases.CheckDuplicateVendorCommandHandlerTest.Execute_ShouldBreakTheTieByUuid_WhenAddressMatchesWereCreatedAtTheSameTime
+    VendorSmart.Core.Api.UnitTest.UseCases.CheckDuplicateVendorCommandHandlerTest.Execute_ShouldReturnNoMatches_WhenTheTaxIdIsUnique
+    VendorSmart.Core.Api.UnitTest.Common.AuthorizationStoreTest.HasVendorRoleOn_ShouldBeTrue_WhenARoleContextIsThatVendor
+    VendorSmart.Core.Api.UnitTest.Common.AuthorizationStoreTest.HasVendorRoleOn_ShouldBeFalse_WhenTheOnlyVendorContextIsAnotherVendor
+    VendorSmart.Core.Api.UnitTest.Common.AuthorizationStoreTest.HasVendorRoleOn_ShouldBeFalse_WhenTheUuidBelongsToAManagementCompanyContext
+    VendorSmart.Core.Api.UnitTest.Common.AuthorizationStoreTest.HasVendorRoleOn_ShouldBeFalse_WhenNoRoleHasAContext
+    VendorSmart.Core.Api.UnitTest.Common.AuthorizationStoreTest.HasVendorRoleOn_ShouldBeFalse_WhenRoleContextsIsNull
+    VendorSmart.Core.Api.UnitTest.Common.EmailServiceCanSendToTest.CanSendTo_ShouldBeTrue_ForWhatTheSendPathDelivers(to: "vendor@acme.com")
+    VendorSmart.Core.Api.UnitTest.Common.EmailServiceCanSendToTest.CanSendTo_ShouldBeTrue_ForWhatTheSendPathDelivers(to: "Vendor@Acme.com")
+    VendorSmart.Core.Api.UnitTest.Common.EmailServiceCanSendToTest.CanSendTo_ShouldBeTrue_ForWhatTheSendPathDelivers(to: "first@acme.com, second@acme.com")
+    VendorSmart.Core.Api.UnitTest.Common.EmailServiceCanSendToTest.CanSendTo_ShouldBeTrue_ForWhatTheSendPathDelivers(to: "first@acme.com,second@acme.com,")
+    VendorSmart.Core.Api.UnitTest.Common.EmailServiceCanSendToTest.CanSendTo_ShouldBeTrue_ForWhatTheSendPathDelivers(to: "ven dor@acme.com")
+    VendorSmart.Core.Api.UnitTest.Common.EmailServiceCanSendToTest.CanSendTo_ShouldBeTrue_ForWhatTheSendPathDelivers(to: "vendor.@acme.com")
+    VendorSmart.Core.Api.UnitTest.Common.EmailServiceCanSendToTest.CanSendTo_ShouldBeFalse_ForWhatTheSendPathWouldThrowOnOrSkip(to: "first@acme.com;second@acme.com")
+    VendorSmart.Core.Api.UnitTest.Common.EmailServiceCanSendToTest.CanSendTo_ShouldBeFalse_ForWhatTheSendPathWouldThrowOnOrSkip(to: "first@acme.com; second@acme.com")
+    VendorSmart.Core.Api.UnitTest.Common.EmailServiceCanSendToTest.CanSendTo_ShouldBeFalse_ForWhatTheSendPathWouldThrowOnOrSkip(to: "first@acme.comsecond@acme.com")
+    VendorSmart.Core.Api.UnitTest.Common.EmailServiceCanSendToTest.CanSendTo_ShouldBeFalse_ForWhatTheSendPathWouldThrowOnOrSkip(to: "vendor..name@acme.com")
+    VendorSmart.Core.Api.UnitTest.Common.EmailServiceCanSendToTest.CanSendTo_ShouldBeFalse_ForWhatTheSendPathWouldThrowOnOrSkip(to: "vendor@acme.com>")
+    VendorSmart.Core.Api.UnitTest.Common.EmailServiceCanSendToTest.CanSendTo_ShouldBeFalse_ForWhatTheSendPathWouldThrowOnOrSkip(to: ",")
+    VendorSmart.Core.Api.UnitTest.Common.EmailServiceCanSendToTest.CanSendTo_ShouldBeFalse_ForWhatTheSendPathWouldThrowOnOrSkip(to: "")
+    VendorSmart.Core.Api.UnitTest.Common.EmailServiceCanSendToTest.CanSendTo_ShouldBeFalse_ForWhatTheSendPathWouldThrowOnOrSkip(to: null)
+    VendorSmart.Core.Api.IntegrationTest.Endpoint.ManagersTest.ShouldAddUsersToCommunities_LoadTest_Over500kRecords
+    VendorSmart.Core.Api.IntegrationTest.Endpoint.ManagersTest.ShouldAddInvitationsToCommunities_LoadTest_Over500kRecords
+    VendorSmart.Core.Api.IntegrationTest.Endpoint.ManagersTest.ShouldAddAndRemoveManagersToCommunities_UsersAndInvitations
+    VendorSmart.Core.Api.IntegrationTest.Endpoint.ManagersTest.PutManagerCommunities_ShouldAddAndRemoveUserCommunities

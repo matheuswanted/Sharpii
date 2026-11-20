@@ -1,0 +1,107 @@
+[
+ {
+  "display_name": "Demo.Tests.SampleTests.Passes_AndWritesOutput",
+  "namespace": [
+   "Demo",
+   "Tests"
+  ],
+  "class": "SampleTests",
+  "method": "Passes_AndWritesOutput",
+  "arguments": null,
+  "qualified": true,
+  "origin": "Both",
+  "path": "Demo.Tests/SampleTests.cs",
+  "line": 9,
+  "character": 16
+ },
+ {
+  "display_name": "Demo.Tests.SampleTests.Fails_WithExpectedActual",
+  "namespace": [
+   "Demo",
+   "Tests"
+  ],
+  "class": "SampleTests",
+  "method": "Fails_WithExpectedActual",
+  "arguments": null,
+  "qualified": true,
+  "origin": "Both",
+  "path": "Demo.Tests/SampleTests.cs",
+  "line": 16,
+  "character": 16
+ },
+ {
+  "display_name": "Demo.Tests.SampleTests.Throws_FromNestedCall",
+  "namespace": [
+   "Demo",
+   "Tests"
+  ],
+  "class": "SampleTests",
+  "method": "Throws_FromNestedCall",
+  "arguments": null,
+  "qualified": true,
+  "origin": "Both",
+  "path": "Demo.Tests/SampleTests.cs",
+  "line": 24,
+  "character": 16
+ },
+ {
+  "display_name": "Demo.Tests.SampleTests.Skipped_Test",
+  "namespace": [
+   "Demo",
+   "Tests"
+  ],
+  "class": "SampleTests",
+  "method": "Skipped_Test",
+  "arguments": null,
+  "qualified": true,
+  "origin": "Both",
+  "path": "Demo.Tests/SampleTests.cs",
+  "line": 27,
+  "character": 16
+ },
+ {
+  "display_name": "Demo.Tests.SampleTests.Slow_Test",
+  "namespace": [
+   "Demo",
+   "Tests"
+  ],
+  "class": "SampleTests",
+  "method": "Slow_Test",
+  "arguments": null,
+  "qualified": true,
+  "origin": "Both",
+  "path": "Demo.Tests/SampleTests.cs",
+  "line": 30,
+  "character": 22
+ },
+ {
+  "display_name": "Demo.Tests.SampleTests.Theory_OneFails(a: 1, b: 1)",
+  "namespace": [
+   "Demo",
+   "Tests"
+  ],
+  "class": "SampleTests",
+  "method": "Theory_OneFails",
+  "arguments": "a: 1, b: 1",
+  "qualified": true,
+  "origin": "Both",
+  "path": "Demo.Tests/SampleTests.cs",
+  "line": 35,
+  "character": 16
+ },
+ {
+  "display_name": "Demo.Tests.SampleTests.Theory_OneFails(a: 2, b: 3)",
+  "namespace": [
+   "Demo",
+   "Tests"
+  ],
+  "class": "SampleTests",
+  "method": "Theory_OneFails",
+  "arguments": "a: 2, b: 3",
+  "qualified": true,
+  "origin": "Both",
+  "path": "Demo.Tests/SampleTests.cs",
+  "line": 35,
+  "character": 16
+ }
+]

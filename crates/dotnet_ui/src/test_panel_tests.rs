@@ -265,6 +265,7 @@ struct Setup {
     tree: serde_json::Value,
     roots: Vec<&'static str>,
     with_launcher: bool,
+    csharp: source::CSharp,
 }
 
 impl Setup {
@@ -281,11 +282,17 @@ impl Setup {
             }),
             roots: vec![path!("/root")],
             with_launcher: true,
+            csharp: source::CSharp::None,
         }
     }
 
     fn tree(mut self, tree: serde_json::Value) -> Setup {
         self.tree = tree;
+        self
+    }
+
+    fn csharp(mut self, csharp: source::CSharp) -> Setup {
+        self.csharp = csharp;
         self
     }
 }
@@ -297,6 +304,8 @@ struct Harness {
     launcher: Arc<FakeLauncher>,
     scenarios: Rc<RefCell<Vec<DebugScenario>>>,
     worktree_ids: Rc<RefCell<Vec<Option<WorktreeId>>>>,
+    project: Entity<Project>,
+    csharp: source::CSharpHandle,
 }
 
 impl Harness {
@@ -477,6 +486,7 @@ async fn setup_with(cx: &mut TestAppContext, setup: Setup) -> (Harness, &mut Vis
     }
     let roots: Vec<&std::path::Path> = setup.roots.iter().map(std::path::Path::new).collect();
     let project = Project::test(fs.clone(), roots, cx).await;
+    let csharp = source::register_csharp(&project, setup.csharp, cx);
     let (multi_workspace, cx) =
         cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
     let workspace =
@@ -499,6 +509,8 @@ async fn setup_with(cx: &mut TestAppContext, setup: Setup) -> (Harness, &mut Vis
             launcher,
             scenarios,
             worktree_ids,
+            project,
+            csharp,
         },
         cx,
     )
@@ -4763,3 +4775,6 @@ async fn debug_tests_of_a_project_starts_the_debugger(cx: &mut TestAppContext) {
         "Debug sets VSTEST_HOST_DEBUG"
     );
 }
+
+#[path = "test_source_discovery_tests.rs"]
+mod source;

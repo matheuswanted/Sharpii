@@ -219,6 +219,14 @@ fn parse_list_line(display_name: &str) -> ListedTest {
     }
 }
 
+/// The row of a test found in source: split like a listing line, shown under `display_name`.
+pub(crate) fn listed_from_source(fully_qualified_name: &str, display_name: &str) -> ListedTest {
+    ListedTest {
+        display_name: display_name.to_string(),
+        ..parse_list_line(fully_qualified_name)
+    }
+}
+
 impl ListedTest {
     /// What xunit reports as the test's fully qualified name: no arguments. `None` for an
     /// unqualified test, whose real name `--list-tests` does not print.
@@ -1015,5 +1023,40 @@ mod tests {
         assert_eq!(deepest[1].namespace.len(), MAX_NAMESPACE_DEPTH);
         let tree = build_test_tree(&deepest);
         assert_eq!(tree.len(), 2);
+    }
+
+    #[test]
+    fn listed_from_source_splits_like_a_listing_line() {
+        // REAL names from the listing of zed-dotnet-plan/fixtures/Frameworks (R4 fixtures).
+        let nested = listed_from_source(
+            "Xunit.Shapes.Plain.PlainTests+Nested.In_A_Nested_Class",
+            "x",
+        );
+        assert_eq!(nested.namespace, vec!["Xunit", "Shapes", "Plain"]);
+        assert_eq!(nested.class, "PlainTests+Nested");
+        assert_eq!(nested.method, "In_A_Nested_Class");
+        assert!(nested.qualified);
+
+        let generic =
+            listed_from_source("Xunit.Shapes.Plain.GenericTests`1.In_A_Generic_Class", "x");
+        assert_eq!(generic.class, "GenericTests`1");
+        assert_eq!(generic.method, "In_A_Generic_Class");
+
+        let global = listed_from_source("GlobalNamespaceTests.In_The_Global_Namespace", "x");
+        assert!(global.namespace.is_empty());
+        assert_eq!(global.class, "GlobalNamespaceTests");
+        assert!(global.qualified);
+
+        let shown = listed_from_source(
+            "Xunit.Shapes.Plain.PlainTests.Custom_Display_Name",
+            "A custom display name",
+        );
+        assert_eq!(shown.display_name, "A custom display name");
+        assert_eq!(shown.method, "Custom_Display_Name");
+        assert_eq!(shown.arguments, None);
+        assert_eq!(
+            shown.fully_qualified_name().as_deref(),
+            Some("Xunit.Shapes.Plain.PlainTests.Custom_Display_Name")
+        );
     }
 }

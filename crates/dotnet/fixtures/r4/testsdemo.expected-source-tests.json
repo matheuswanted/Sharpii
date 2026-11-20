@@ -1,0 +1,44 @@
+[
+ {
+  "fqn": "Demo.Tests.SampleTests.Passes_AndWritesOutput",
+  "path": "Demo.Tests/SampleTests.cs",
+  "line": 9,
+  "character": 16,
+  "display_name": null
+ },
+ {
+  "fqn": "Demo.Tests.SampleTests.Fails_WithExpectedActual",
+  "path": "Demo.Tests/SampleTests.cs",
+  "line": 16,
+  "character": 16,
+  "display_name": null
+ },
+ {
+  "fqn": "Demo.Tests.SampleTests.Throws_FromNestedCall",
+  "path": "Demo.Tests/SampleTests.cs",
+  "line": 24,
+  "character": 16,
+  "display_name": null
+ },
+ {
+  "fqn": "Demo.Tests.SampleTests.Skipped_Test",
+  "path": "Demo.Tests/SampleTests.cs",
+  "line": 27,
+  "character": 16,
+  "display_name": null
+ },
+ {
+  "fqn": "Demo.Tests.SampleTests.Slow_Test",
+  "path": "Demo.Tests/SampleTests.cs",
+  "line": 30,
+  "character": 22,
+  "display_name": null
+ },
+ {
+  "fqn": "Demo.Tests.SampleTests.Theory_OneFails",
+  "path": "Demo.Tests/SampleTests.cs",
+  "line": 35,
+  "character": 16,
+  "display_name": null
+ }
+]

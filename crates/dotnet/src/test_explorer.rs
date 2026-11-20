@@ -2,7 +2,10 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Duration;
 
 use crate::test_run::ProgressLine;
-use crate::{ListedTest, NodeKind, Outcome, TestNode, TestResult, build_filter, build_test_tree};
+use crate::{
+    ListedTest, MergedTest, NodeKind, Outcome, TestLocation, TestNode, TestOrigin, TestResult,
+    build_filter, build_test_tree,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TestState {
@@ -133,10 +136,43 @@ pub struct ProjectTests {
     by_name: HashMap<String, Vec<usize>>,
     /// Oldest first, at most `HISTORY_LIMIT` each, by display name so that a new list keeps them.
     histories: HashMap<String, VecDeque<HistoryEntry>>,
+    origins: Vec<TestOrigin>,
+    locations: Vec<Option<TestLocation>>,
+    /// The project has been listed by `dotnet test --list-tests`.
+    has_listing: bool,
+    /// Results of names no row has yet: a theory row that ran before the listing showed it, or an
+    /// NUnit or MSTest test whose row is named by its qualified name until the listing renames it.
+    pending_results: HashMap<String, TestResult>,
+}
+
+/// Where the rows of a project came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TreeSource {
+    Source,
+    Listing,
+    Both,
 }
 
 impl ProjectTests {
-    pub fn new(tests: Vec<ListedTest>) -> ProjectTests {
+    /// The rows of `merge_tests`. `has_listing` says whether a listing took part in the merge.
+    pub fn from_merged(merged: Vec<MergedTest>, has_listing: bool) -> ProjectTests {
+        let mut tests = Vec::with_capacity(merged.len());
+        let mut origins = Vec::with_capacity(merged.len());
+        let mut locations = Vec::with_capacity(merged.len());
+        for row in merged {
+            tests.push(row.test);
+            origins.push(row.origin);
+            locations.push(row.location);
+        }
+        ProjectTests::from_parts(tests, origins, locations, has_listing)
+    }
+
+    fn from_parts(
+        tests: Vec<ListedTest>,
+        origins: Vec<TestOrigin>,
+        locations: Vec<Option<TestLocation>>,
+        has_listing: bool,
+    ) -> ProjectTests {
         let tree = build_test_tree(&tests);
         let mut by_name: HashMap<String, Vec<usize>> = HashMap::new();
         for (index, test) in tests.iter().enumerate() {
@@ -152,37 +188,97 @@ impl ProjectTests {
             tree,
             by_name,
             histories: HashMap::new(),
+            origins,
+            locations,
+            has_listing,
+            pending_results: HashMap::new(),
         }
     }
 
-    /// A new list for the same project (Refresh, or the list after a build). A test that is still
-    /// listed keeps its state and result.
-    pub fn replaced_by(&self, tests: Vec<ListedTest>) -> ProjectTests {
-        let mut next = ProjectTests::new(tests);
-        next.histories = self
+    /// A new set of rows for the same project (Refresh, the list after a build, a saved file). A
+    /// row that is still there keeps its state, result and history. Results that waited for a row are applied to
+    /// the rows that now exist; the others keep waiting.
+    pub fn replaced_by_merged(&self, merged: Vec<MergedTest>, has_listing: bool) -> ProjectTests {
+        let mut next = ProjectTests::from_merged(merged, has_listing);
+        next.carry_over_from(self);
+        next.apply_results(&self.pending_results);
+        next
+    }
+
+    /// Histories, states and results of the rows `previous` had under the same display name.
+    fn carry_over_from(&mut self, previous: &ProjectTests) {
+        self.histories = previous
             .histories
             .iter()
-            .filter(|(name, _)| next.by_name.contains_key(*name))
+            .filter(|(name, _)| self.by_name.contains_key(*name))
             .map(|(name, history)| (name.clone(), history.clone()))
             .collect();
-        for (index, test) in next.tests.iter().enumerate() {
-            let Some(old_indices) = self.by_name.get(&test.display_name) else {
+        for (index, test) in self.tests.iter().enumerate() {
+            let Some(old_indices) = previous.by_name.get(&test.display_name) else {
                 continue;
             };
             if let Some(old) = old_indices.first().copied() {
                 if let (Some(state), Some(slot)) =
-                    (self.states.get(old), next.states.get_mut(index))
+                    (previous.states.get(old), self.states.get_mut(index))
                 {
                     *slot = *state;
                 }
                 if let (Some(result), Some(slot)) =
-                    (self.results.get(old), next.results.get_mut(index))
+                    (previous.results.get(old), self.results.get_mut(index))
                 {
                     slot.clone_from(result);
                 }
             }
         }
-        next
+    }
+
+    pub fn origin(&self, index: usize) -> TestOrigin {
+        self.origins
+            .get(index)
+            .copied()
+            .unwrap_or(TestOrigin::Listed)
+    }
+
+    pub fn location(&self, index: usize) -> Option<&TestLocation> {
+        self.locations.get(index)?.as_ref()
+    }
+
+    /// The location of the first test below a method or row node that has one.
+    pub fn location_of(&self, kind: NodeKind, qualified_name: &str) -> Option<&TestLocation> {
+        if !matches!(kind, NodeKind::Method | NodeKind::Row) {
+            return None;
+        }
+        let node = self.find_node(kind, qualified_name)?;
+        node.test_indices
+            .iter()
+            .find_map(|index| self.location(*index))
+    }
+
+    /// The test is in source and the project's listing does not have it: it exists only after a
+    /// build.
+    pub fn not_built(&self, index: usize) -> bool {
+        self.origin(index) == TestOrigin::SourceNotBuilt
+    }
+
+    pub fn not_built_count(&self, indices: &[usize]) -> usize {
+        indices
+            .iter()
+            .filter(|index| self.not_built(**index))
+            .count()
+    }
+
+    pub fn tree_source(&self) -> TreeSource {
+        if !self.has_listing {
+            TreeSource::Source
+        } else if self
+            .origins
+            .iter()
+            .all(|origin| *origin == TestOrigin::Listed)
+        {
+            TreeSource::Listing
+        } else {
+            TreeSource::Both
+        }
     }
 
     pub fn tests(&self) -> &[ListedTest] {
@@ -274,6 +370,7 @@ impl ProjectTests {
     }
 
     pub fn start_run(&mut self, running: &[usize]) {
+        self.pending_results.clear();
         for index in running {
             if let Some(state) = self.states.get_mut(*index) {
                 *state = TestState::Running;
@@ -321,6 +418,8 @@ impl ProjectTests {
                     duration: result.duration,
                     started: result.started_clock().map(str::to_string),
                 });
+            } else {
+                self.pending_results.insert(name.clone(), result.clone());
             }
         }
     }
@@ -508,7 +607,8 @@ mod tests {
 
     use super::*;
     use crate::test_run::{merge_results, parse_progress_line};
-    use crate::{parse_list_tests, parse_trx};
+    use crate::test_support::expected_source_tests;
+    use crate::{SourceTest, TestLocation, merge_tests, parse_list_tests, parse_trx};
 
     // Real: `dotnet test <project> --list-tests --no-build` in zed-dotnet-target (1144 and 2942 tests).
     // Source: zed-dotnet-plan/design/fixtures/W4/list-tests.{UnitTest,IntegrationTest}.stdout.txt
@@ -530,8 +630,23 @@ mod tests {
     const FILTER_LIST: &str =
         include_str!("../fixtures/list-tests.synthetic-filter-project.stdout.txt");
 
+    fn listed_rows(tests: Vec<ListedTest>) -> Vec<MergedTest> {
+        tests
+            .into_iter()
+            .map(|test| MergedTest {
+                test,
+                origin: TestOrigin::Listed,
+                location: None,
+            })
+            .collect()
+    }
+
     fn project(list: &str) -> ProjectTests {
-        ProjectTests::new(parse_list_tests(list).unwrap())
+        ProjectTests::from_merged(listed_rows(parse_list_tests(list).unwrap()), true)
+    }
+
+    fn relisted(tests: &ProjectTests, list: &str) -> ProjectTests {
+        tests.replaced_by_merged(listed_rows(parse_list_tests(list).unwrap()), true)
     }
 
     fn index_of(tests: &ProjectTests, display_name: &str) -> usize {
@@ -756,7 +871,7 @@ mod tests {
             .filter(|line| !line.contains("FastAfter") && !line.contains("Hangs"))
             .collect::<Vec<_>>()
             .join("\n");
-        let next = tests.replaced_by(parse_list_tests(&shorter).unwrap());
+        let next = relisted(&tests, &shorter);
         assert_eq!(next.tests().len(), 10);
         let failing = index_of(
             &next,
@@ -987,11 +1102,11 @@ mod tests {
         let failing = index_of(&tests, "Demo.Tests.SampleTests.Fails_WithExpectedActual");
         assert_eq!(tests.history(failing)[0].state, TestState::Failed);
 
-        let relisted = tests.replaced_by(parse_list_tests(DEMO_LIST).unwrap());
-        assert_eq!(relisted.history(slow).len(), HISTORY_LIMIT);
-        let only_one = relisted.replaced_by(
-            parse_list_tests("Test run for x\nThe following Tests are available:\n    Demo.Tests.SampleTests.Slow_Test\n")
-                .unwrap(),
+        let relisted_again = relisted(&tests, DEMO_LIST);
+        assert_eq!(relisted_again.history(slow).len(), HISTORY_LIMIT);
+        let only_one = relisted(
+            &relisted_again,
+            "Test run for x\nThe following Tests are available:\n    Demo.Tests.SampleTests.Slow_Test\n",
         );
         assert_eq!(only_one.history(0).len(), HISTORY_LIMIT);
         assert_eq!(tests.history(usize::MAX), Vec::<&HistoryEntry>::new());
@@ -1089,5 +1204,378 @@ mod tests {
         let rows = visible_rows(&demo_views(&tests), &HashSet::new(), "demo", true);
         assert!(!rows.is_empty());
         assert!(rows.iter().all(|row| row.summary.failed > 0));
+    }
+
+    // Real: the R4 recordings in fixtures/r4 (zed-dotnet-plan/design/fixtures/R4): the source tests
+    // that Roslyn gave for the SYNTHETIC projects of zed-dotnet-plan/fixtures/Frameworks and for
+    // fixtures/TestsDemo, and the real `dotnet test --list-tests` of each.
+    const FRAMEWORKS_SOURCE: &str =
+        include_str!("../fixtures/r4/frameworks.expected-source-tests.json");
+    const DEMO_SOURCE: &str = include_str!("../fixtures/r4/testsdemo.expected-source-tests.json");
+
+    fn framework(name: &str) -> (&'static str, &'static str) {
+        match name {
+            "Xunit" => (
+                "Xunit.Shapes",
+                include_str!("../fixtures/r4/frameworks.list-tests.Xunit.stdout.txt"),
+            ),
+            "NUnit" => (
+                "NUnit.Shapes",
+                include_str!("../fixtures/r4/frameworks.list-tests.NUnit.stdout.txt"),
+            ),
+            _ => (
+                "MSTest.Shapes",
+                include_str!("../fixtures/r4/frameworks.list-tests.MSTest.stdout.txt"),
+            ),
+        }
+    }
+
+    fn framework_source(name: &str) -> Vec<SourceTest> {
+        let (directory, _) = framework(name);
+        expected_source_tests(FRAMEWORKS_SOURCE)
+            .into_iter()
+            .filter(|test| test.location.path.starts_with(&format!("{directory}/")))
+            .collect()
+    }
+
+    /// The panel's tree of a project before any listing.
+    fn source_only(name: &str) -> ProjectTests {
+        ProjectTests::from_merged(merge_tests(&framework_source(name), None), false)
+    }
+
+    /// The tree after the listing joined the source.
+    fn merged(name: &str) -> ProjectTests {
+        let (_, list) = framework(name);
+        let listed = parse_list_tests(list).unwrap();
+        ProjectTests::from_merged(merge_tests(&framework_source(name), Some(&listed)), true)
+    }
+
+    fn filters_of(tests: &ProjectTests, kind: NodeKind, qualified_name: &str) -> Vec<String> {
+        let node = tests
+            .find_node(kind, qualified_name)
+            .unwrap_or_else(|| panic!("no {kind:?} node {qualified_name}"));
+        tests.plan(&node.test_indices, 30_000).unwrap().filters
+    }
+
+    fn demo_source_only() -> ProjectTests {
+        ProjectTests::from_merged(
+            merge_tests(&expected_source_tests(DEMO_SOURCE), None),
+            false,
+        )
+    }
+
+    fn demo_listing_rows() -> Vec<MergedTest> {
+        let listed = parse_list_tests(DEMO_LIST).unwrap();
+        merge_tests(&expected_source_tests(DEMO_SOURCE), Some(&listed))
+    }
+
+    #[test]
+    fn merged_tests_keep_state_results_and_history_across_a_new_listing() {
+        let mut tests = merged("Xunit");
+        let plain = index_of(&tests, "Xunit.Shapes.Plain.PlainTests.Plain_Fact");
+        let theory = index_of(
+            &tests,
+            "Xunit.Shapes.Plain.PlainTests.Theory_One_Row(number: 3)",
+        );
+        let custom = index_of(&tests, "A custom display name");
+        // SYNTHETIC states on the REAL merge: a result, a state without a result, a history entry.
+        let results = parse_trx(DEMO_TRX).unwrap();
+        let passed = merge_results(results)
+            .into_values()
+            .find(|result| result.outcome == Outcome::Passed)
+            .unwrap();
+        tests.apply_results(&HashMap::from([(
+            "Xunit.Shapes.Plain.PlainTests.Plain_Fact".to_string(),
+            passed,
+        )]));
+        tests.start_run(&[theory]);
+        assert_eq!(tests.state(plain), TestState::Passed);
+
+        let (_, list) = framework("Xunit");
+        let listed = parse_list_tests(list).unwrap();
+        let again =
+            tests.replaced_by_merged(merge_tests(&framework_source("Xunit"), Some(&listed)), true);
+        assert_eq!(again.state(plain), TestState::Passed);
+        assert!(again.result(plain).is_some());
+        assert_eq!(again.history(plain).len(), 1);
+        assert_eq!(again.state(theory), TestState::Running);
+        assert_eq!(again.state(custom), TestState::NotRun);
+        assert_eq!(again.tests().len(), tests.tests().len());
+    }
+
+    #[test]
+    fn results_of_names_without_a_row_are_applied_when_the_rows_appear() {
+        let mut tests = demo_source_only();
+        assert_eq!(tests.tests().len(), 6);
+        let results = merge_results(parse_trx(DEMO_TRX).unwrap());
+        tests.apply_results(&results);
+        // The six methods have rows named by their qualified names; the two theory rows do not.
+        assert_eq!(
+            tests.summary(&tests.all_indices()).total,
+            6,
+            "no row for the theory rows yet"
+        );
+        assert_eq!(tests.summary(&tests.all_indices()).passed, 2);
+
+        let next = tests.replaced_by_merged(demo_listing_rows(), true);
+        assert_eq!(next.tests().len(), 7);
+        let first = index_of(&next, "Demo.Tests.SampleTests.Theory_OneFails(a: 1, b: 1)");
+        let second = index_of(&next, "Demo.Tests.SampleTests.Theory_OneFails(a: 2, b: 3)");
+        assert_eq!(next.state(first), TestState::Passed);
+        assert_eq!(next.state(second), TestState::Failed);
+        assert!(next.result(second).is_some());
+        assert_eq!(next.history(first).len(), 1);
+        assert_eq!(next.history(second).len(), 1);
+        // The six methods keep their results and their single history entry.
+        for name in [
+            "Demo.Tests.SampleTests.Passes_AndWritesOutput",
+            "Demo.Tests.SampleTests.Fails_WithExpectedActual",
+        ] {
+            let index = index_of(&next, name);
+            assert!(next.result(index).is_some(), "{name}");
+            assert_eq!(next.history(index).len(), 1, "{name}");
+        }
+    }
+
+    #[test]
+    fn pending_results_are_dropped_when_a_run_starts() {
+        let mut tests = demo_source_only();
+        tests.apply_results(&merge_results(parse_trx(DEMO_TRX).unwrap()));
+        tests.start_run(&[0]);
+        let next = tests.replaced_by_merged(demo_listing_rows(), true);
+        let first = index_of(&next, "Demo.Tests.SampleTests.Theory_OneFails(a: 1, b: 1)");
+        assert_eq!(next.state(first), TestState::NotRun);
+        assert!(next.result(first).is_none());
+    }
+
+    #[test]
+    fn not_built_marks_only_source_not_built_rows_and_counts_them() {
+        let mut source = framework_source("Xunit");
+        source.push(SourceTest {
+            fully_qualified_name: "Xunit.Shapes.Plain.PlainTests.Brand_New".to_string(),
+            display_name: None,
+            in_abstract_class: false,
+            location: TestLocation {
+                path: "Xunit.Shapes/Plain.cs".to_string(),
+                line: 99,
+                character: 16,
+            },
+        });
+        let listed = parse_list_tests(framework("Xunit").1).unwrap();
+        let tests = ProjectTests::from_merged(merge_tests(&source, Some(&listed)), true);
+        let brand_new = index_of(&tests, "Xunit.Shapes.Plain.PlainTests.Brand_New");
+        assert!(tests.not_built(brand_new));
+        assert_eq!(
+            tests.not_built_count(&tests.all_indices()),
+            1,
+            "only the test the listing lacks"
+        );
+        let plain = index_of(&tests, "Xunit.Shapes.Plain.PlainTests.Plain_Fact");
+        assert!(!tests.not_built(plain));
+        assert_eq!(tests.origin(plain), TestOrigin::Both);
+        assert_eq!(tests.not_built_count(&[plain]), 0);
+        assert!(!tests.not_built(10_000));
+    }
+
+    #[test]
+    fn location_of_finds_method_and_row_nodes() {
+        let tests = merged("Xunit");
+        let location = tests
+            .location_of(
+                NodeKind::Method,
+                "Xunit.Shapes.Plain.PlainTests.Theory_With_Rows",
+            )
+            .unwrap();
+        assert_eq!(location.path, "Xunit.Shapes/Plain.cs");
+        let row = tests
+            .location_of(
+                NodeKind::Row,
+                "Xunit.Shapes.Plain.PlainTests.Theory_With_Rows(number: 2, name: \"two\")",
+            )
+            .unwrap();
+        assert_eq!(row, location);
+        assert_eq!(
+            tests.location_of(NodeKind::Class, "Xunit.Shapes.Plain.PlainTests"),
+            None
+        );
+        assert_eq!(
+            tests.location_of(NodeKind::Namespace, "Xunit.Shapes.Plain"),
+            None
+        );
+        assert_eq!(tests.location_of(NodeKind::Method, "Nope.Nope.Nope"), None);
+        // A listing-only project has no locations at all.
+        let listing_only = project(framework("Xunit").1);
+        assert_eq!(
+            listing_only.location_of(NodeKind::Method, "Xunit.Shapes.Plain.PlainTests.Plain_Fact"),
+            None
+        );
+    }
+
+    #[test]
+    fn plan_after_the_merge_filters_nunit_and_mstest_by_fully_qualified_name() {
+        // The values of design/proof/R4/out/e14-filter-plans.tsv, each run against the real adapter
+        // (design P15).
+        let nunit = merged("NUnit");
+        let mstest = merged("MSTest");
+        let xunit = merged("Xunit");
+        let cases: [(&ProjectTests, NodeKind, &str, &str); 8] = [
+            (
+                &nunit,
+                NodeKind::Method,
+                "NUnit.Shapes.NUnitTests.Plain_Test",
+                "FullyQualifiedName=NUnit.Shapes.NUnitTests.Plain_Test",
+            ),
+            (
+                &nunit,
+                NodeKind::Method,
+                "NUnit.Shapes.NUnitTests.Test_Case_Rows",
+                "FullyQualifiedName=NUnit.Shapes.NUnitTests.Test_Case_Rows",
+            ),
+            (
+                &nunit,
+                NodeKind::Class,
+                "NUnit.Shapes.NUnitTests",
+                "FullyQualifiedName~NUnit.Shapes.NUnitTests.",
+            ),
+            (
+                &nunit,
+                NodeKind::Class,
+                "NUnit.Shapes.NUnitTests+Inner",
+                "FullyQualifiedName~NUnit.Shapes.NUnitTests+Inner.",
+            ),
+            (
+                &mstest,
+                NodeKind::Class,
+                "MSTest.Shapes.MSTestTests",
+                "FullyQualifiedName~MSTest.Shapes.MSTestTests.",
+            ),
+            (
+                &mstest,
+                NodeKind::Method,
+                "MSTest.Shapes.MSTestTests.Data_Rows",
+                "FullyQualifiedName=MSTest.Shapes.MSTestTests.Data_Rows",
+            ),
+            (
+                &xunit,
+                NodeKind::Method,
+                "Xunit.Shapes.Plain.PlainTests.Custom_Display_Name",
+                "FullyQualifiedName=Xunit.Shapes.Plain.PlainTests.Custom_Display_Name",
+            ),
+            (
+                &xunit,
+                NodeKind::Method,
+                "Xunit.Shapes.Plain.PlainTests.Theory_With_Rows",
+                "FullyQualifiedName=Xunit.Shapes.Plain.PlainTests.Theory_With_Rows",
+            ),
+        ];
+        for (tests, kind, name, filter) in cases {
+            assert_eq!(
+                filters_of(tests, kind, name),
+                vec![filter.to_string()],
+                "{name}"
+            );
+        }
+        for tests in [&nunit, &mstest, &xunit] {
+            let plan = tests.plan(&tests.all_indices(), 30_000).unwrap();
+            assert!(plan.filters.is_empty(), "the whole project has no filter");
+        }
+    }
+
+    #[test]
+    fn plan_of_the_same_rows_before_and_after_the_merge_is_the_same_for_methods() {
+        for name in ["NUnit", "MSTest", "Xunit"] {
+            let before = source_only(name);
+            let after = merged(name);
+            let mut methods = 0;
+            for node in flatten(before.tree()) {
+                if node.kind != NodeKind::Method {
+                    continue;
+                }
+                methods += 1;
+                assert_eq!(
+                    filters_of(&before, NodeKind::Method, &node.qualified_name),
+                    filters_of(&after, NodeKind::Method, &node.qualified_name),
+                    "{name} {}",
+                    node.qualified_name
+                );
+            }
+            assert!(methods > 5, "{name}");
+        }
+    }
+
+    fn flatten(nodes: &[TestNode]) -> Vec<&TestNode> {
+        let mut all = Vec::new();
+        for node in nodes {
+            all.push(node);
+            all.extend(flatten(&node.children));
+        }
+        all
+    }
+
+    #[test]
+    fn a_data_row_of_nunit_or_mstest_keeps_the_display_name_plan() {
+        // The limit F3 of the design, the same plan as after R1 (the listing alone): a single data
+        // row is addressed by `DisplayName=`, which the NUnit adapter crashes on and MSTest does not
+        // match. Running the whole method works.
+        let nunit = merged("NUnit");
+        assert_eq!(
+            filters_of(&nunit, NodeKind::Row, "Test_Case_Rows(1)"),
+            vec![r"DisplayName=Test_Case_Rows\(1\)".to_string()]
+        );
+        let mstest = merged("MSTest");
+        assert_eq!(
+            filters_of(&mstest, NodeKind::Row, "Data_Rows (1)"),
+            vec![r"DisplayName=Data_Rows \(1\)".to_string()]
+        );
+        let listing_only = project(framework("NUnit").1);
+        assert_eq!(
+            filters_of(&listing_only, NodeKind::Row, "Test_Case_Rows(1)"),
+            filters_of(&nunit, NodeKind::Row, "Test_Case_Rows(1)")
+        );
+    }
+
+    #[test]
+    fn plan_of_source_rows_filters_by_fully_qualified_name() {
+        let xunit = source_only("Xunit");
+        let plain = index_of(&xunit, "Xunit.Shapes.Plain.PlainTests.Plain_Fact");
+        assert_eq!(
+            xunit.plan(&[plain], 30_000).unwrap().filters,
+            vec!["FullyQualifiedName=Xunit.Shapes.Plain.PlainTests.Plain_Fact".to_string()]
+        );
+        let global = index_of(&xunit, "GlobalNamespaceTests.In_The_Global_Namespace");
+        assert_eq!(
+            xunit.plan(&[global], 30_000).unwrap().filters,
+            vec!["DisplayName=GlobalNamespaceTests.In_The_Global_Namespace".to_string()]
+        );
+        let nunit = source_only("NUnit");
+        let plain_test = index_of(&nunit, "NUnit.Shapes.NUnitTests.Plain_Test");
+        assert_eq!(
+            nunit.plan(&[plain_test], 30_000).unwrap().filters,
+            vec!["FullyQualifiedName=NUnit.Shapes.NUnitTests.Plain_Test".to_string()]
+        );
+        assert!(
+            xunit
+                .plan(&xunit.all_indices(), 30_000)
+                .unwrap()
+                .filters
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn tree_source_says_where_the_tree_came_from() {
+        assert_eq!(source_only("Xunit").tree_source(), TreeSource::Source);
+        assert_eq!(merged("Xunit").tree_source(), TreeSource::Both);
+        assert_eq!(
+            project(framework("Xunit").1).tree_source(),
+            TreeSource::Listing
+        );
+        // A listing without a source row of its own (nothing in source) is the listing.
+        let listed = parse_list_tests(framework("Xunit").1).unwrap();
+        let only_listed = ProjectTests::from_merged(merge_tests(&[], Some(&listed)), true);
+        assert_eq!(only_listed.tree_source(), TreeSource::Listing);
+        let empty = ProjectTests::from_merged(Vec::new(), false);
+        assert_eq!(empty.tree_source(), TreeSource::Source);
+        assert!(empty.tests().is_empty());
     }
 }

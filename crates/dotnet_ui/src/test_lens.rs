@@ -357,17 +357,20 @@ fn debug_sessions_ended(
 fn source_symbol(symbol: &DocumentSymbol) -> SourceSymbol {
     SourceSymbol {
         name: symbol.name.clone(),
-        kind: match symbol.kind {
-            SymbolKind::Namespace => SourceSymbolKind::Namespace,
-            SymbolKind::Class | SymbolKind::Struct | SymbolKind::Interface => {
-                SourceSymbolKind::Type
-            }
-            SymbolKind::Method => SourceSymbolKind::Method,
-            _ => SourceSymbolKind::Other,
-        },
+        kind: source_symbol_kind(symbol.kind),
         start: source_position(symbol.range.start.0),
         end: source_position(symbol.range.end.0),
+        selection_start: source_position(symbol.selection_range.start.0),
         children: symbol.children.iter().map(source_symbol).collect(),
+    }
+}
+
+pub(crate) fn source_symbol_kind(kind: SymbolKind) -> SourceSymbolKind {
+    match kind {
+        SymbolKind::Namespace => SourceSymbolKind::Namespace,
+        SymbolKind::Class | SymbolKind::Struct | SymbolKind::Interface => SourceSymbolKind::Type,
+        SymbolKind::Method => SourceSymbolKind::Method,
+        _ => SourceSymbolKind::Other,
     }
 }
 
