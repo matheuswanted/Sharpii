@@ -1,0 +1,16 @@
+  Determining projects to restore...
+  All projects are up-to-date for restore.
+  Multi -> /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R3/sample/Multi/bin/Debug/net10.0/Multi.dll
+  Core -> /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R3/sample/Core/bin/Debug/net11.0/Core.dll
+/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R3/sample/Lib/Util.cs(8,32): error CS0103: The name 'missing' does not exist in the current context [/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R3/sample/Lib/Lib.csproj]
+/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R3/sample/Lib/Util.cs(7,13): warning CS0219: The variable 'temp' is assigned but its value is never used [/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R3/sample/Lib/Lib.csproj]
+  Multi -> /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R3/sample/Multi/bin/Debug/net11.0/Multi.dll
+
+Build FAILED.
+
+/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R3/sample/Lib/Util.cs(7,13): warning CS0219: The variable 'temp' is assigned but its value is never used [/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R3/sample/Lib/Lib.csproj]
+/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R3/sample/Lib/Util.cs(8,32): error CS0103: The name 'missing' does not exist in the current context [/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R3/sample/Lib/Lib.csproj]
+    1 Warning(s)
+    1 Error(s)
+
+Time Elapsed 00:00:00.66

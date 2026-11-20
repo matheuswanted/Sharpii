@@ -1,0 +1,8 @@
+{
+ "command": "dotnet build VendorSmart.Core.Api.slnx -nologo -v m -tl:off  (after touching VendorSmart.Core.CRM/Domain/ApplicableType.cs)",
+ "exit": 0,
+ "arrow_dlls": 19,
+ "dll_mtime_changed": [
+  "VendorSmart.Core.CRM/bin/Debug/net11.0/VendorSmart.Core.CRM.dll"
+ ]
+}

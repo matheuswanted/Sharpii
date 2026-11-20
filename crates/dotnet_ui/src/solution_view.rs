@@ -1,22 +1,34 @@
-use std::{cell::RefCell, path::Path, rc::Rc, sync::Arc};
+use std::{
+    cell::RefCell,
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::Arc,
+};
 
+use anyhow::Context as _;
 use collections::{HashMap, HashSet};
 use db::kvp::KeyValueStore;
 use dotnet::{
     ProjectFile, ProjectFilesMode, RowKey, RowState, Solution, SolutionItem, TreeEntry,
     TreeEntryKind, find_solution_files, planned_project_keys, solution_tree_rows,
 };
+use editor::Editor;
 use file_icons::FileIcons;
 use fs::Fs;
-use gpui::{AnyElement, App, Entity, SharedString, WeakEntity, Window};
+use gpui::{AnyElement, App, ClipboardItem, Entity, SharedString, WeakEntity, Window};
 use project::{
     Entry, EntryKind, GitEntry, GitTraversal, ProjectEntryId, ProjectPath, WorktreeId,
     git_store::{RepositoryId, RepositorySnapshot},
 };
 use ui::{ContextMenu, IconPosition, PopoverMenu, Tooltip, VisibleOnHover as _, prelude::*};
 use util::{ResultExt as _, rel_path::RelPath};
-use workspace::{Workspace, notifications::DetachAndPromptErr as _};
+use workspace::{OpenOptions, Workspace, notifications::DetachAndPromptErr as _};
 use worktree::Snapshot;
+
+use crate::{
+    build_problems::{BuildTarget, build_menu_group},
+    test_panel::run_project_tests,
+};
 
 const STORE_NAMESPACE: &str = "dotnet_solution_view";
 
@@ -44,6 +56,32 @@ pub struct RowInfo {
     /// Whether the row can have children; false for files, missing projects and a project that
     /// shares its directory with an earlier one.
     pub expandable: bool,
+    /// What the build entries of the row's menu act on: the solution (root row), a project file
+    /// (a present project row) or the projects below a solution folder. `None` for a missing
+    /// project, a solution item and a plain entry.
+    pub target: Option<BuildTarget>,
+    /// The csproj paths (as the solution writes them, the key of the Tests panel's project rows)
+    /// of the test projects of the row: one for a test project, every present test project below a
+    /// folder, none otherwise.
+    pub test_projects: Vec<String>,
+    /// Where the row comes from in the solution file; set for project and solution item rows.
+    pub entry: Option<SolutionEntry>,
+}
+
+/// The solution file a row comes from and the path as written there (`/` separators).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SolutionEntry {
+    pub solution_file: PathBuf,
+    pub path: String,
+}
+
+/// Where a row that is missing on disk would be: the entry's path next to its solution file.
+pub fn missing_path(row: &RowInfo) -> Option<PathBuf> {
+    if row.state != RowState::Missing {
+        return None;
+    }
+    let entry = row.entry.as_ref()?;
+    Some(entry.solution_file.parent()?.join(&entry.path))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -222,6 +260,15 @@ pub(crate) fn root_file_names(snapshot: &Snapshot) -> Vec<&str> {
         .child_entries(RelPath::empty())
         .filter(|entry| entry.is_file())
         .filter_map(|entry| entry.path.file_name())
+        .collect()
+}
+
+/// What the launcher reads its projects from: the solution files of the root, else its project
+/// files.
+pub fn launch_sources(snapshot: &Snapshot) -> Vec<String> {
+    dotnet::launch_sources(&root_file_names(snapshot))
+        .into_iter()
+        .map(str::to_string)
         .collect()
 }
 
@@ -622,6 +669,22 @@ impl LayoutRequest {
         }
 
         let root_entry = root.entry.clone();
+        let solution_file = self.snapshot.abs_path().join(&self.choice.solution_file);
+        let mut project_positions: HashMap<String, usize> = HashMap::default();
+        for (index, project) in solution.projects().into_iter().enumerate() {
+            project_positions
+                .entry(normalized(&project.path))
+                .or_insert(index);
+        }
+        let is_present_project =
+            |path: &str| candidate_at(path).is_some_and(|candidate| candidate.is_file());
+        let is_test_project = |path: &str| {
+            project_positions
+                .get(path)
+                .and_then(|index| project_files.get(*index))
+                .and_then(Option::as_ref)
+                .is_some_and(|project| project.is_test_project)
+        };
         let mut layouts = SolutionLayouts::default();
         layouts.rows.insert(
             root.id,
@@ -634,6 +697,9 @@ impl LayoutRequest {
                 state: RowState::Normal,
                 label: None,
                 expandable: true,
+                target: Some(BuildTarget::Solution(solution_file.clone())),
+                test_projects: Vec::new(),
+                entry: None,
             },
         );
         let mut stack = vec![root.id];
@@ -727,6 +793,52 @@ impl LayoutRequest {
             ) {
                 layouts.project_directories.insert(id);
             }
+            let (target, test_projects, entry) = match &row.key {
+                RowKey::Folder { path } => {
+                    let projects: Vec<String> = solution
+                        .projects_in_folder(path)
+                        .into_iter()
+                        .map(|project| normalized(&project.path))
+                        .filter(|project| is_present_project(project))
+                        .collect();
+                    let test_projects: Vec<String> = projects
+                        .iter()
+                        .filter(|project| is_test_project(project))
+                        .cloned()
+                        .collect();
+                    let target = (!projects.is_empty()).then(|| BuildTarget::Folder {
+                        solution: solution_file.clone(),
+                        projects,
+                        name: file_name_of(path).to_string(),
+                    });
+                    (target, test_projects, None)
+                }
+                RowKey::Project { path, .. } => {
+                    let present = row.state != RowState::Missing && is_present_project(path);
+                    let target = present.then(|| {
+                        BuildTarget::Project(self.snapshot.abs_path().join(path.as_str()))
+                    });
+                    let test_projects = if present && is_test_project(path) {
+                        vec![path.clone()]
+                    } else {
+                        Vec::new()
+                    };
+                    let entry = SolutionEntry {
+                        solution_file: solution_file.clone(),
+                        path: path.clone(),
+                    };
+                    (target, test_projects, Some(entry))
+                }
+                RowKey::SolutionFile { path } => (
+                    None,
+                    Vec::new(),
+                    Some(SolutionEntry {
+                        solution_file: solution_file.clone(),
+                        path: normalized(path),
+                    }),
+                ),
+                RowKey::Entry { .. } => (None, Vec::new(), None),
+            };
             layouts.rows.insert(
                 id,
                 RowInfo {
@@ -735,6 +847,9 @@ impl LayoutRequest {
                     state: row.state,
                     label,
                     expandable: row.expanded.is_some(),
+                    target,
+                    test_projects,
+                    entry,
                 },
             );
             entries.push(git_entry);
@@ -919,6 +1034,9 @@ impl SolutionLayouts {
                 state: RowState::Normal,
                 label: None,
                 expandable: false,
+                target: None,
+                test_projects: Vec::new(),
+                entry: None,
             },
         );
         self.parents.insert(id, parent_id);
@@ -1063,6 +1181,15 @@ fn choice_menu(
     })
 }
 
+/// The tooltip of the root toggle: it names the mode a click switches to.
+fn toggle_tooltip(toggle: &RootToggle) -> SharedString {
+    match (&toggle.error, toggle.choice.is_some()) {
+        (Some(error), _) => format!("Solution failed to load: {error}").into(),
+        (None, true) => "Switch to file system view".into(),
+        (None, false) => "Switch to solution view".into(),
+    }
+}
+
 /// The button on the root row. `hover_group` makes it visible only while that group is hovered.
 /// One solution file: a click switches between the two modes. Several: a click opens a menu with
 /// "File System" and each file.
@@ -1072,11 +1199,7 @@ pub fn render_root_toggle(
     on_select: SelectChoice,
 ) -> AnyElement {
     let active = toggle.choice.is_some() && toggle.error.is_none();
-    let tooltip: SharedString = match (&toggle.error, active) {
-        (Some(error), _) => format!("Solution failed to load: {error}").into(),
-        (None, true) => "Switch to file system view".into(),
-        (None, false) => "Switch to solution view".into(),
-    };
+    let tooltip = toggle_tooltip(&toggle);
     let button = IconButton::new("solution-toggle", IconName::FileTree)
         .icon_size(IconSize::Small)
         .when(active, |button| button.icon_color(Color::Accent))
@@ -1163,7 +1286,8 @@ pub fn extend_context_menu(
     menu.separator()
 }
 
-/// The root row's label: the solution name, then the folder name dimmed.
+/// The root row's label: the solution name, then the folder name dimmed. The folder name gives
+/// way first when the row is narrow, then the solution name is cut with an ellipsis.
 pub fn root_label(
     solution_name: &str,
     folder_name: &str,
@@ -1172,19 +1296,218 @@ pub fn root_label(
 ) -> AnyElement {
     h_flex()
         .gap_1()
+        .w_full()
+        .min_w_0()
+        .overflow_hidden()
         .child(
-            Label::new(solution_name.to_string())
-                .single_line()
-                .color(solution_color)
-                .when(bold, |label| label.weight(gpui::FontWeight::SEMIBOLD)),
+            div()
+                .min_w_0()
+                .flex_shrink_0()
+                .max_w_full()
+                .debug_selector(|| "root-label-solution".into())
+                .child(
+                    Label::new(solution_name.to_string())
+                        .single_line()
+                        .truncate()
+                        .color(solution_color)
+                        .when(bold, |label| label.weight(gpui::FontWeight::SEMIBOLD)),
+                ),
         )
         .child(
-            Label::new(folder_name.to_string())
-                .single_line()
-                .color(Color::Disabled)
-                .when(bold, |label| label.weight(gpui::FontWeight::SEMIBOLD)),
+            div()
+                .min_w_0()
+                .debug_selector(|| "root-label-folder".into())
+                .child(
+                    Label::new(folder_name.to_string())
+                        .single_line()
+                        .truncate()
+                        .color(Color::Disabled)
+                        .when(bold, |label| label.weight(gpui::FontWeight::SEMIBOLD)),
+                ),
         )
         .into_any_element()
+}
+
+fn open_in_editor(
+    workspace: &WeakEntity<Workspace>,
+    path: PathBuf,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    workspace
+        .update(cx, |workspace, cx| {
+            workspace
+                .open_abs_path(path, OpenOptions::default(), window, cx)
+                .detach_and_log_err(cx);
+        })
+        .log_err();
+}
+
+/// Opens `solution_file` with the cursor on the line that names `entry_path`; the file just opens
+/// when no line does.
+fn open_solution_at_entry(
+    workspace: &WeakEntity<Workspace>,
+    solution_file: PathBuf,
+    entry_path: String,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(open) = workspace
+        .update(cx, |workspace, cx| {
+            workspace.open_abs_path(solution_file, OpenOptions::default(), window, cx)
+        })
+        .log_err()
+    else {
+        return;
+    };
+    window
+        .spawn(cx, async move |cx| {
+            let item = open.await?;
+            let editor = cx
+                .update(|_, cx| item.act_as::<Editor>(cx))?
+                .context("expected an editor")?;
+            editor.update_in(cx, |editor, window, cx| {
+                let Some(buffer) = editor.buffer().read(cx).as_singleton() else {
+                    return;
+                };
+                let text = buffer.read(cx).text();
+                if let Some(line) = dotnet::entry_line(&text, &entry_path) {
+                    editor.go_to_singleton_buffer_point(text::Point::new(line, 0), window, cx);
+                }
+            })?;
+            anyhow::Ok(())
+        })
+        .detach_and_log_err(cx);
+}
+
+fn test_entries(
+    menu: ContextMenu,
+    test_projects: &[String],
+    with_debug: bool,
+    workspace: &WeakEntity<Workspace>,
+) -> ContextMenu {
+    if test_projects.is_empty() {
+        return menu;
+    }
+    let run = |debug: bool| {
+        let workspace = workspace.clone();
+        let test_projects = test_projects.to_vec();
+        move |window: &mut Window, cx: &mut App| {
+            workspace
+                .update(cx, |workspace, cx| {
+                    run_project_tests(workspace, &test_projects, debug, window, cx)
+                })
+                .log_err();
+        }
+    };
+    let mut menu = menu.entry("Run Tests", None, run(false));
+    if with_debug {
+        menu = menu.entry("Debug Tests", None, run(true));
+    }
+    menu.separator()
+}
+
+/// Appends the entries of the build actions to the stock menu of a row that has a worktree
+/// entry. The root row (target: a solution) gets the build group labelled "... Solution". A
+/// project row gets the build group, Run Tests and Debug Tests when it is a test project, and
+/// Open Project File. Any other row is returned unchanged.
+pub fn extend_row_menu(
+    menu: ContextMenu,
+    row: &RowInfo,
+    workspace: WeakEntity<Workspace>,
+) -> ContextMenu {
+    match (&row.role, &row.target) {
+        (RowRole::Root { .. }, Some(target @ BuildTarget::Solution(_))) => {
+            build_menu_group(menu, target)
+        }
+        (RowRole::Project { .. }, Some(target @ BuildTarget::Project(project_file))) => {
+            let menu = build_menu_group(menu, target);
+            let menu = test_entries(menu, &row.test_projects, true, &workspace);
+            let project_file = project_file.clone();
+            menu.entry("Open Project File", None, move |window, cx| {
+                open_in_editor(&workspace, project_file.clone(), window, cx)
+            })
+            .separator()
+        }
+        _ => menu,
+    }
+}
+
+/// Whether `virtual_row_menu` adds any entry for the row: a solution folder with no project below
+/// it has nothing to offer, and an empty menu would only take the focus.
+pub fn has_virtual_row_menu(row: &RowInfo) -> bool {
+    if row.state == RowState::Missing {
+        return missing_path(row).is_some() || row.entry.is_some();
+    }
+    matches!(
+        (&row.role, &row.target),
+        (RowRole::Folder, Some(_)) | (RowRole::Project { .. }, Some(BuildTarget::Project(_)))
+    )
+}
+
+/// The whole menu of a row that has no worktree entry. A solution folder: the build group, then
+/// Run Tests when a test project is below it. A project that is only a row (its directory has no
+/// entry): the build group, the test entries, Open Project File, Reveal in Finder and Copy Path. A
+/// missing project or solution item: Copy Path and Open Solution File at This Entry.
+pub fn virtual_row_menu(
+    menu: ContextMenu,
+    row: &RowInfo,
+    workspace: WeakEntity<Workspace>,
+) -> ContextMenu {
+    if row.state == RowState::Missing {
+        let mut menu = menu;
+        if let Some(path) = missing_path(row) {
+            menu = menu.entry("Copy Path", None, move |_, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(
+                    path.to_string_lossy().into_owned(),
+                ));
+            });
+        }
+        if let Some(entry) = row.entry.clone() {
+            menu = menu.entry(
+                "Open Solution File at This Entry",
+                None,
+                move |window, cx| {
+                    open_solution_at_entry(
+                        &workspace,
+                        entry.solution_file.clone(),
+                        entry.path.clone(),
+                        window,
+                        cx,
+                    )
+                },
+            );
+        }
+        return menu;
+    }
+    match (&row.role, &row.target) {
+        (RowRole::Folder, Some(target)) => {
+            let menu = build_menu_group(menu, target);
+            test_entries(menu, &row.test_projects, false, &workspace)
+        }
+        (RowRole::Project { .. }, Some(target @ BuildTarget::Project(project_file))) => {
+            let menu = build_menu_group(menu, target);
+            let menu = test_entries(menu, &row.test_projects, true, &workspace);
+            let open = project_file.clone();
+            let reveal = project_file.clone();
+            let copy = project_file.clone();
+            menu.entry("Open Project File", None, move |window, cx| {
+                open_in_editor(&workspace, open.clone(), window, cx)
+            })
+            .separator()
+            .entry(
+                ui::utils::reveal_in_file_manager_label(false),
+                None,
+                move |_, cx| cx.reveal_path(&reveal),
+            )
+            .entry("Copy Path", None, move |_, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(
+                    copy.to_string_lossy().into_owned(),
+                ));
+            })
+        }
+        _ => menu,
+    }
 }
 
 pub fn solution_icon(solution_file: &str, cx: &App) -> Option<SharedString> {
@@ -2062,5 +2385,64 @@ mod tests {
                 .as_ref()
                 .is_some_and(|choice| choice.solution_file == "Sln.slnx")
         }));
+    }
+
+    // R3.
+
+    fn toggle(choice: Option<SolutionChoice>, error: Option<&str>) -> RootToggle {
+        RootToggle {
+            solution_files: vec!["Sample.slnx".to_string()],
+            choice,
+            error: error.map(|error| SharedString::from(error.to_string())),
+        }
+    }
+
+    #[test]
+    fn the_toggle_tooltip_names_the_mode_a_click_switches_to() {
+        let chosen = SolutionChoice {
+            solution_file: "Sample.slnx".to_string(),
+            files_mode: ProjectFilesMode::ProjectFiles,
+        };
+
+        assert_eq!(
+            toggle_tooltip(&toggle(Some(chosen.clone()), None)).as_ref(),
+            "Switch to file system view"
+        );
+        assert_eq!(
+            toggle_tooltip(&toggle(None, None)).as_ref(),
+            "Switch to solution view"
+        );
+        assert_eq!(
+            toggle_tooltip(&toggle(Some(chosen), Some("not valid XML"))).as_ref(),
+            "Solution failed to load: not valid XML"
+        );
+    }
+
+    fn row(state: RowState, entry: Option<SolutionEntry>) -> RowInfo {
+        RowInfo {
+            depth: 1,
+            role: RowRole::SolutionFile,
+            state,
+            label: None,
+            expandable: false,
+            target: None,
+            test_projects: Vec::new(),
+            entry,
+        }
+    }
+
+    #[test]
+    fn a_missing_row_is_next_to_its_solution_file() {
+        let entry = SolutionEntry {
+            solution_file: PathBuf::from("/root/Sample.slnx"),
+            path: "docs/missing.md".to_string(),
+        };
+
+        assert_eq!(
+            missing_path(&row(RowState::Missing, Some(entry.clone()))),
+            Some(PathBuf::from("/root/docs/missing.md"))
+        );
+        assert_eq!(missing_path(&row(RowState::Normal, Some(entry))), None);
+        assert_eq!(missing_path(&row(RowState::Missing, None)), None);
     }
 }

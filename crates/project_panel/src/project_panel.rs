@@ -17,8 +17,8 @@ use editor::{
 };
 // dotnet-fork:
 use dotnet_ui::{
-    LaunchProfiles, RowRole, RowState, SolutionChoice, SolutionLayouts, SolutionView,
-    render_launch_control,
+    DebugProfile, LaunchProfiles, RowRole, RowState, RunProfile, SelectLaunchProfile,
+    SolutionChoice, SolutionLayouts, SolutionView, ToggleSolutionView, render_launch_control,
 };
 use file_icons::FileIcons;
 use fs::TrashId;
@@ -525,6 +525,42 @@ impl FoldedAncestors {
     }
 }
 
+// dotnet-fork:
+struct NoDotnetProject;
+
+/// Runs one of the palette actions of the .NET launcher on the project panel. `act` returns
+/// whether a worktree took it; when none did, a toast says so.
+// dotnet-fork:
+fn dotnet_panel_action(
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+    act: impl FnOnce(
+        &mut ProjectPanel,
+        Option<WorktreeId>,
+        &mut Window,
+        &mut Context<ProjectPanel>,
+    ) -> bool,
+) {
+    let active = workspace
+        .active_item(cx)
+        .and_then(|item| item.project_path(cx))
+        .map(|project_path| project_path.worktree_id);
+    let handled = workspace
+        .panel::<ProjectPanel>(cx)
+        .is_some_and(|panel| panel.update(cx, |panel, cx| act(panel, active, window, cx)));
+    if !handled {
+        workspace.show_toast(
+            workspace::Toast::new(
+                workspace::notifications::NotificationId::unique::<NoDotnetProject>(),
+                "No .NET project in this window.",
+            )
+            .autohide(),
+            cx,
+        );
+    }
+}
+
 pub fn init(cx: &mut App) {
     cx.observe_new(|workspace: &mut Workspace, _, _| {
         workspace.register_action(|workspace, _: &ToggleFocus, window, cx| {
@@ -605,6 +641,38 @@ pub fn init(cx: &mut App) {
             if let Some(panel) = workspace.panel::<ProjectPanel>(cx) {
                 panel.update(cx, |panel, cx| panel.delete(action, window, cx));
             }
+        });
+
+        // dotnet-fork:
+        workspace.register_action_renderer(|div, workspace, _, cx| {
+            if !dotnet_ui::has_dotnet_root(workspace.project().read(cx), cx) {
+                return div;
+            }
+            div.on_action(cx.listener(|workspace, _: &RunProfile, window, cx| {
+                dotnet_panel_action(workspace, window, cx, |panel, active, window, cx| {
+                    panel.run_profile(active, false, window, cx)
+                });
+            }))
+            .on_action(cx.listener(|workspace, _: &DebugProfile, window, cx| {
+                dotnet_panel_action(workspace, window, cx, |panel, active, window, cx| {
+                    panel.run_profile(active, true, window, cx)
+                });
+            }))
+            .on_action(
+                cx.listener(|workspace, _: &SelectLaunchProfile, window, cx| {
+                    workspace.focus_panel::<ProjectPanel>(window, cx);
+                    dotnet_panel_action(workspace, window, cx, |panel, active, window, cx| {
+                        panel.select_launch_profile(active, window, cx)
+                    });
+                }),
+            )
+            .on_action(cx.listener(
+                |workspace, _: &ToggleSolutionView, window, cx| {
+                    dotnet_panel_action(workspace, window, cx, |panel, active, window, cx| {
+                        panel.toggle_solution_view(active, window, cx)
+                    });
+                },
+            ))
         });
 
         // Forwards `git::FileHistory` to the file history opener installed by
@@ -1166,6 +1234,10 @@ impl ProjectPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // dotnet-fork:
+        if self.state.solution.is_virtual(entry_id) {
+            return self.deploy_virtual_context_menu(placement, entry_id, window, cx);
+        }
         let project = self.project.read(cx);
 
         let worktree_id = if let Some(id) = project.worktree_id_for_entry(entry_id, cx) {
@@ -1229,6 +1301,10 @@ impl ProjectPanel {
             };
 
             let has_pasteable_content = self.has_pasteable_content(cx);
+            // dotnet-fork:
+            let solution_row = self.state.solution.row(entry_id).cloned();
+            // dotnet-fork:
+            let workspace = self.workspace.clone();
             let context_menu = ContextMenu::build(window, cx, |menu, _, _| {
                 let menu = menu.context(self.focus_handle.clone());
                 // dotnet-fork:
@@ -1236,6 +1312,11 @@ impl ProjectPanel {
                     Some((choice, on_select)) => {
                         dotnet_ui::extend_context_menu(menu, &choice, on_select)
                     }
+                    None => menu,
+                };
+                // dotnet-fork:
+                let menu = match &solution_row {
+                    Some(row) => dotnet_ui::extend_row_menu(menu, row, workspace.clone()),
                     None => menu,
                 };
                 menu.map(|menu| {
@@ -1404,6 +1485,65 @@ impl ProjectPanel {
             });
         }
 
+        cx.notify();
+    }
+
+    /// The menu of a row that has no worktree entry: a solution folder, a project whose directory
+    /// has none, or a solution item that is missing on disk.
+    // dotnet-fork:
+    fn deploy_virtual_context_menu(
+        &mut self,
+        placement: ContextMenuPlacement,
+        entry_id: ProjectEntryId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(row) = self.state.solution.row(entry_id).cloned() else {
+            return;
+        };
+        if !dotnet_ui::has_virtual_row_menu(&row) {
+            return;
+        }
+        let Some(worktree_id) = self.state.solution.worktree_for_virtual(entry_id) else {
+            return;
+        };
+        self.selection = Some(SelectedEntry {
+            worktree_id,
+            entry_id,
+        });
+        let workspace = self.workspace.clone();
+        let focus_handle = self.focus_handle.clone();
+        let context_menu = ContextMenu::build(window, cx, move |menu, _, _| {
+            dotnet_ui::virtual_row_menu(menu.context(focus_handle.clone()), &row, workspace.clone())
+        });
+        let (position, anchor) = match placement {
+            ContextMenuPlacement::AtMouse(mouse_position) => (mouse_position, None),
+            ContextMenuPlacement::AtEntry => match self.scroll_selection_into_view() {
+                Some(entry_bounds) => {
+                    let (position, anchor) =
+                        Self::context_menu_placement_for_entry(entry_bounds, window, cx);
+                    let shifted_position = position
+                        + if anchor.is_bottom() {
+                            -CONTEXT_MENU_KEYBOARD_OFFSET
+                        } else {
+                            CONTEXT_MENU_KEYBOARD_OFFSET
+                        };
+                    (shifted_position, Some(anchor))
+                }
+                None => (window.mouse_position(), None),
+            },
+        };
+        window.focus(&context_menu.focus_handle(cx), cx);
+        let subscription = cx.subscribe(&context_menu, |this, _, _: &DismissEvent, cx| {
+            this.context_menu.take();
+            cx.notify();
+        });
+        self.context_menu = Some(DeployedContextMenu {
+            menu: context_menu,
+            position,
+            anchor,
+            _subscription: subscription,
+        });
         cx.notify();
     }
 
@@ -4752,6 +4892,141 @@ impl ProjectPanel {
         })
     }
 
+    /// The worktree a palette action of the .NET launcher acts on: the active file's when it
+    /// qualifies, else the first visible one that does.
+    // dotnet-fork:
+    fn dotnet_worktree(
+        &self,
+        active: Option<WorktreeId>,
+        cx: &App,
+        qualifies: impl Fn(&Self, WorktreeId) -> bool,
+    ) -> Option<WorktreeId> {
+        active.filter(|id| qualifies(self, *id)).or_else(|| {
+            self.project
+                .read(cx)
+                .visible_worktrees(cx)
+                .map(|worktree| worktree.read(cx).id())
+                .find(|id| qualifies(self, *id))
+        })
+    }
+
+    // dotnet-fork:
+    fn has_launcher(&self, worktree_id: WorktreeId, cx: &App) -> bool {
+        self.launch_profiles
+            .read(cx)
+            .selected_label(worktree_id)
+            .is_some()
+    }
+
+    /// `dotnet: run profile` and `dotnet: debug profile`: the selection of the launcher.
+    // dotnet-fork:
+    fn run_profile(
+        &mut self,
+        active: Option<WorktreeId>,
+        debug: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(worktree_id) =
+            self.dotnet_worktree(active, cx, |panel, id| panel.has_launcher(id, cx))
+        else {
+            return false;
+        };
+        // The palette runs this inside `Workspace::update`, and the launcher reads and updates
+        // the workspace through its weak handle.
+        cx.defer_in(window, move |panel, window, cx| {
+            panel.launch_profiles.update(cx, |launch, cx| {
+                if debug {
+                    launch.debug(worktree_id, window, cx)
+                } else {
+                    launch.run(worktree_id, window, cx)
+                }
+            });
+        });
+        true
+    }
+
+    /// `dotnet: select launch profile`: the menu of the launcher's chevron. The control is drawn
+    /// a frame or two after the panel shows, so the menu opens on the third frame.
+    // dotnet-fork:
+    fn select_launch_profile(
+        &mut self,
+        active: Option<WorktreeId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(worktree_id) =
+            self.dotnet_worktree(active, cx, |panel, id| panel.has_launcher(id, cx))
+        else {
+            return false;
+        };
+        // The menu is drawn by the control on the root row; the sticky copy of the row has none.
+        self.scroll_root_row_into_view(worktree_id, cx);
+        cx.on_next_frame(window, move |_, window, cx| {
+            cx.on_next_frame(window, move |panel, window, cx| {
+                panel
+                    .launch_profiles
+                    .update(cx, |launch, cx| launch.show_menu(worktree_id, window, cx))
+            });
+        });
+        true
+    }
+
+    // dotnet-fork:
+    fn scroll_root_row_into_view(&mut self, worktree_id: WorktreeId, cx: &mut Context<Self>) {
+        let Some(root_id) = self
+            .project
+            .read(cx)
+            .worktree_for_id(worktree_id, cx)
+            .and_then(|worktree| worktree.read(cx).root_entry().map(|entry| entry.id))
+        else {
+            return;
+        };
+        let selection = SelectedEntry {
+            worktree_id,
+            entry_id: root_id,
+        };
+        let Some((_, _, index)) = self.index_for_selection(selection) else {
+            return;
+        };
+        self.selection = Some(selection);
+        self.scroll_handle.scroll_to_item_with_offset(
+            index,
+            ScrollStrategy::Top,
+            self.sticky_items_count,
+        );
+        cx.notify();
+    }
+
+    /// `dotnet: toggle solution view`: switches the worktree between the file system and its
+    /// solution (the first one when there are several).
+    // dotnet-fork:
+    fn toggle_solution_view(
+        &mut self,
+        active: Option<WorktreeId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(worktree_id) = self.dotnet_worktree(active, cx, |panel, id| {
+            panel.state.solution.root_toggle(id).is_some()
+        }) else {
+            return false;
+        };
+        let choice = if self.solution_view.choice(worktree_id).is_some() {
+            None
+        } else {
+            let Some(toggle) = self.state.solution.root_toggle(worktree_id) else {
+                return false;
+            };
+            dotnet_ui::effective_solution(&toggle.solution_files, None).map(|file| SolutionChoice {
+                solution_file: file.to_string(),
+                files_mode: dotnet_ui::ProjectFilesMode::ProjectFiles,
+            })
+        };
+        self.set_solution_choice(worktree_id, choice, window, cx);
+        true
+    }
+
     // dotnet-fork:
     fn virtual_row(&self, entry_id: ProjectEntryId) -> Option<SelectedEntry> {
         self.state
@@ -4933,6 +5208,16 @@ impl ProjectPanel {
             return;
         };
         let abs_path = worktree.read(cx).abs_path();
+        // dotnet-fork: a collapsed root shows only its own row in solution mode, so entering the
+        // mode opens it.
+        let root_id = worktree.read(cx).root_entry().map(|entry| entry.id);
+        if choice.is_some()
+            && let Some(root_id) = root_id
+            && let Some(expanded_dir_ids) = self.state.expanded_dir_ids.get_mut(&worktree_id)
+            && let Err(index) = expanded_dir_ids.binary_search(&root_id)
+        {
+            expanded_dir_ids.insert(index, root_id);
+        }
         self.solution_view
             .set_choice(worktree_id, &abs_path, choice, cx);
         self.update_visible_entries(None, false, false, window, cx);
@@ -4985,11 +5270,16 @@ impl ProjectPanel {
                 self.solution_view
                     .prepare(worktree_id, &snapshot, local_fs.clone(), hide_root);
             let choice = self.solution_view.choice(worktree_id).cloned();
+            let launch_sources = if hide_root {
+                Vec::new()
+            } else {
+                dotnet_ui::launch_sources(&snapshot)
+            };
             launch_refreshes.push((
                 worktree_id,
                 snapshot,
                 local_fs,
-                solution_files.clone(),
+                launch_sources,
                 choice.as_ref().map(|choice| choice.solution_file.clone()),
             ));
             if !solution_files.is_empty() || choice.is_some() {
@@ -5003,14 +5293,14 @@ impl ProjectPanel {
         }
 
         // dotnet-fork:
-        for (worktree_id, snapshot, local_fs, solution_files, chosen_solution) in launch_refreshes {
+        for (worktree_id, snapshot, local_fs, launch_sources, chosen_solution) in launch_refreshes {
             self.launch_profiles
                 .update(cx, |launch, cx| match local_fs {
-                    Some(fs) if !solution_files.is_empty() => launch.refresh(
+                    Some(fs) if !launch_sources.is_empty() => launch.refresh(
                         worktree_id,
                         &snapshot,
                         fs,
-                        &solution_files,
+                        &launch_sources,
                         chosen_solution.as_deref(),
                         cx,
                     ),
@@ -6629,6 +6919,54 @@ impl ProjectPanel {
         false
     }
 
+    /// What the root toggle shows. The layout pass fills `choice` a moment after it changes; the
+    /// view's own choice is already the new one.
+    // dotnet-fork:
+    fn solution_root_toggle(&self, worktree_id: WorktreeId) -> Option<dotnet_ui::RootToggle> {
+        let mut toggle = self.state.solution.root_toggle(worktree_id)?;
+        toggle.choice = self.solution_view.choice(worktree_id).cloned();
+        Some(toggle)
+    }
+
+    /// The text of the row's tooltip: its absolute path. A row that is a solution folder has none,
+    /// a project or file missing on disk says so, and a .NET root has none while a context menu is
+    /// open (the tooltip would be drawn over the menu).
+    // dotnet-fork:
+    fn row_tooltip(
+        &self,
+        entry_id: ProjectEntryId,
+        worktree_id: WorktreeId,
+        path: &RelPath,
+        details: &EntryDetails,
+        cx: &App,
+    ) -> Option<String> {
+        if self.context_menu.is_some() && self.state.solution.root_toggle(worktree_id).is_some() {
+            return None;
+        }
+        if let Some(row) = details
+            .solution
+            .as_ref()
+            .filter(|row| row.state == RowState::Missing)
+        {
+            return dotnet_ui::missing_path(row)
+                .map(|path| format!("File not found: {}", path.to_string_lossy()));
+        }
+        if self.state.solution.is_virtual(entry_id) {
+            return None;
+        }
+        self.project
+            .read(cx)
+            .worktree_for_id(worktree_id, cx)
+            .map(|worktree| {
+                worktree
+                    .read(cx)
+                    .absolutize(path)
+                    .compact()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+    }
+
     fn render_entry(
         &self,
         entry_id: ProjectEntryId,
@@ -6765,24 +7103,17 @@ impl ProjectPanel {
             (entry_id.to_proto() as usize).into()
         };
 
-        let tooltip_path = self
-            .project
-            .read(cx)
-            .worktree_for_id(worktree_id, cx)
-            // dotnet-fork:
-            .filter(|_| !self.state.solution.is_virtual(entry_id))
-            .map(|worktree| {
-                worktree
-                    .read(cx)
-                    .absolutize(&path)
-                    .compact()
-                    .to_string_lossy()
-                    .into_owned()
-            });
+        // dotnet-fork:
+        let tooltip_path = self.row_tooltip(entry_id, worktree_id, &path, &details, cx);
+        // dotnet-fork:
+        let is_missing = details
+            .solution
+            .as_ref()
+            .is_some_and(|row| row.state == RowState::Missing);
 
         // dotnet-fork:
         let solution_toggle = (!is_sticky && path.is_empty())
-            .then(|| self.state.solution.root_toggle(worktree_id))
+            .then(|| self.solution_root_toggle(worktree_id))
             .flatten()
             .map(|toggle| {
                 let active = toggle.choice.is_some() && toggle.error.is_none();
@@ -6823,13 +7154,23 @@ impl ProjectPanel {
                         .tooltip(Tooltip::text(path))
                 },
             )
-            .cursor_pointer()
+            // dotnet-fork:
+            .map(|this| {
+                if is_missing {
+                    this.cursor_default()
+                } else {
+                    this.cursor_pointer()
+                }
+            })
             .rounded_none()
             .bg(bg_color)
             .border_1()
             .border_r_2()
             .border_color(border_color)
-            .hover(|style| style.bg(bg_hover_color).border_color(border_hover_color))
+            // dotnet-fork:
+            .when(!is_missing, |this| {
+                this.hover(|style| style.bg(bg_hover_color).border_color(border_hover_color))
+            })
             .when(is_sticky, |this| this.block_mouse_except_scroll())
             .when(!is_sticky, |this| {
                 this.when(
@@ -7065,6 +7406,14 @@ impl ProjectPanel {
                         project_panel.mouse_down = false;
                     }
                     cx.stop_propagation();
+
+                    // dotnet-fork:
+                    if is_missing {
+                        project_panel.selection = Some(selection);
+                        project_panel.marked_entries.clear();
+                        cx.notify();
+                        return;
+                    }
 
                     if let Some(selection) =
                         project_panel.selection.filter(|_| event.modifiers().shift)
@@ -7428,14 +7777,26 @@ impl ProjectPanel {
                                             filename_text_color,
                                             settings.bold_folder_labels,
                                         ),
-                                        _ => Label::new(file_name)
-                                            .single_line()
-                                            .color(filename_text_color)
-                                            .when(
-                                                settings.bold_folder_labels && kind.is_dir(),
-                                                |this| this.weight(FontWeight::SEMIBOLD),
-                                            )
-                                            .into_any_element(),
+                                        // dotnet-fork: the root name next to the launcher ends in
+                                        // an ellipsis instead of a hard clip.
+                                        _ => {
+                                            let label = Label::new(file_name)
+                                                .single_line()
+                                                .color(filename_text_color)
+                                                .when(
+                                                    settings.bold_folder_labels && kind.is_dir(),
+                                                    |this| this.weight(FontWeight::SEMIBOLD),
+                                                );
+                                            if has_launch_control {
+                                                div()
+                                                    .min_w_0()
+                                                    .debug_selector(|| "root-label-name".into())
+                                                    .child(label.truncate())
+                                                    .into_any_element()
+                                            } else {
+                                                label.into_any_element()
+                                            }
+                                        }
                                     },
                                 ),
                             })

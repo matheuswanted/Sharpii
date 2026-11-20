@@ -1,0 +1,10 @@
+  Determining projects to restore...
+  All projects are up-to-date for restore.
+  App -> /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R3/sample-sdkwarn/App/bin/Debug/net11.0/App.dll
+
+Build succeeded.
+    0 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:00.05
+exit 0

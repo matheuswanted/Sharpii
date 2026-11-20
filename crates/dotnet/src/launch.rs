@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use crate::{LaunchProfile, ProjectFile};
+use crate::{LaunchProfile, ProjectFile, find_solution_files};
 
 /// A project of the solution that `dotnet run` can start, with what the dropdown shows for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -280,6 +280,119 @@ pub fn run_arguments(
         None => arguments.push("--no-launch-profile".to_string()),
     }
     arguments
+}
+
+/// `["watch"] ++ run_arguments(..)`: `dotnet watch run --project <file> --launch-profile <name>`
+/// or `--no-launch-profile`.
+pub fn watch_arguments(
+    project: &RunnableProject,
+    entry: &LaunchEntry,
+    project_file: &str,
+) -> Vec<String> {
+    let mut arguments = vec!["watch".to_string()];
+    arguments.extend(run_arguments(project, entry, project_file));
+    arguments
+}
+
+/// The solution files of the root, else its project files (`.csproj`, `.vbproj`, `.fsproj`), sorted
+/// like `find_solution_files`. What the launcher reads its projects from.
+pub fn launch_sources<'a>(root_file_names: &[&'a str]) -> Vec<&'a str> {
+    let solutions = find_solution_files(root_file_names);
+    if !solutions.is_empty() {
+        return solutions;
+    }
+    let mut projects: Vec<&'a str> = root_file_names
+        .iter()
+        .copied()
+        .filter(|name| is_root_project_file_name(name))
+        .collect();
+    projects.sort_by_cached_key(|name| (name.to_ascii_lowercase(), name.to_string()));
+    projects
+}
+
+/// Whether a bare file name is a project file the launcher can read on its own.
+pub fn is_root_project_file_name(name: &str) -> bool {
+    if name.contains('/') || name.contains('\\') {
+        return false;
+    }
+    name.rsplit_once('.').is_some_and(|(stem, extension)| {
+        !stem.is_empty()
+            && ["csproj", "vbproj", "fsproj"]
+                .iter()
+                .any(|known| extension.eq_ignore_ascii_case(known))
+    })
+}
+
+const LISTENING_MARKER: &str = "Now listening on:";
+
+/// The URL of a `Now listening on: <url>` line (the text after the marker, trimmed). The hosts
+/// `0.0.0.0`, `[::]`, `*` and `+` become `localhost`.
+pub fn listening_url(line: &str) -> Option<String> {
+    let (_, url) = line.split_once(LISTENING_MARKER)?;
+    local_url(url.trim())
+}
+
+/// `http(s)://host[:port][/path]` with a wildcard host replaced by `localhost`; `None` for anything
+/// that is not such a URL.
+fn local_url(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    if !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")) {
+        return None;
+    }
+    let host_end = if rest.starts_with('[') {
+        rest.find(']').map(|index| index + 1)?
+    } else {
+        rest.find([':', '/']).unwrap_or(rest.len())
+    };
+    let (host, remainder) = rest.split_at(host_end);
+    if host.is_empty() {
+        return None;
+    }
+    let host = match host {
+        "0.0.0.0" | "[::]" | "*" | "+" => "localhost",
+        host => host,
+    };
+    Some(format!("{scheme}://{host}{remainder}"))
+}
+
+/// Whether the entry's profile asks for the browser (`launchBrowser: true`), which says nothing
+/// about whether its URL is known yet: that can come from the app's `Now listening on:` line.
+pub fn wants_browser(entry: &LaunchEntry) -> bool {
+    entry
+        .profile
+        .as_ref()
+        .is_some_and(|profile| profile.launch_browser)
+}
+
+/// `None` unless the entry's profile has `launchBrowser`. The base is the first
+/// `applicationUrl`, else `listening`; the result is base + `/` + `launchUrl` (a leading `/` of
+/// `launchUrl` and a trailing `/` of the base are dropped). An absolute `http(s)://` `launchUrl` is
+/// used as it is; no `launchUrl` gives the base.
+pub fn browser_url(entry: &LaunchEntry, listening: Option<&str>) -> Option<String> {
+    let profile = entry
+        .profile
+        .as_ref()
+        .filter(|profile| profile.launch_browser)?;
+    let launch_url = profile
+        .launch_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|url| !url.is_empty());
+    if let Some(url) = launch_url
+        && local_url(url).is_some()
+    {
+        return Some(url.to_string());
+    }
+    let base = profile
+        .application_urls()
+        .into_iter()
+        .find_map(local_url)
+        .or_else(|| listening.map(str::to_string))?;
+    let base = base.trim_end_matches('/');
+    Some(match launch_url {
+        Some(path) => format!("{base}/{}", path.trim_start_matches('/')),
+        None => base.to_string(),
+    })
 }
 
 /// `["build", <csproj>, ("--framework", tfm)?]`.
@@ -1727,5 +1840,286 @@ mod tester_round_two {
         assert_eq!(split_command_line("\"\""), vec![""]);
         assert_eq!(split_command_line("   "), Vec::<String>::new());
         assert_eq!(split_command_line("--名前=日 本"), vec!["--名前=日", "本"]);
+    }
+}
+
+// TEST stage, R3 round 1: checks added by the tester for the R3 launcher helpers, which had no unit
+// tests (the design's section 6.1 lists them).
+#[cfg(test)]
+mod tester_r3 {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    // Real: the lines `dotnet run` prints for fixtures/WebDemo
+    // (zed-dotnet-plan/design/fixtures/R3/webdemo-run.browser.stdout.txt)
+    const WEBDEMO_RUN_OUTPUT: &str = include_str!("../fixtures/launch.webdemo.run.stdout.txt");
+
+    // synthetic
+    fn entry(
+        application_url: Option<&str>,
+        launch_url: Option<&str>,
+        launch_browser: bool,
+    ) -> LaunchEntry {
+        LaunchEntry {
+            name: "browser".to_string(),
+            profile: Some(LaunchProfile {
+                name: "browser".to_string(),
+                command_name: Some("Project".to_string()),
+                application_url: application_url.map(str::to_string),
+                environment_variables: Vec::new(),
+                non_string_environment_variables: Vec::new(),
+                launch_browser,
+                launch_url: launch_url.map(str::to_string),
+                command_line_args: None,
+                working_directory: None,
+            }),
+            unavailable: None,
+        }
+    }
+
+    fn console_project(entries: Vec<LaunchEntry>) -> RunnableProject {
+        RunnableProject {
+            name: "App".to_string(),
+            project_path: "App/App.csproj".to_string(),
+            framework: None,
+            entries,
+            program: Err("synthetic".to_string()),
+        }
+    }
+
+    #[test]
+    fn launch_sources_prefer_solution_files_then_root_projects() {
+        // synthetic
+        assert_eq!(
+            launch_sources(&["b.csproj", "README.md", "Z.slnx", "a.sln"]),
+            ["a.sln", "Z.slnx"],
+            "a solution file hides the projects next to it"
+        );
+        assert_eq!(
+            launch_sources(&["Zed.csproj", "app.fsproj", "Mid.VBPROJ", "x.txt"]),
+            ["app.fsproj", "Mid.VBPROJ", "Zed.csproj"],
+            "case-insensitive extensions, sorted like the solution files"
+        );
+        assert_eq!(launch_sources(&["Cargo.toml", "src"]), Vec::<&str>::new());
+        assert_eq!(launch_sources(&[]), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn a_root_project_file_name_is_a_bare_name_with_a_stem() {
+        // synthetic
+        assert!(is_root_project_file_name("App.csproj"));
+        assert!(is_root_project_file_name("My App.CsProj"));
+        assert!(!is_root_project_file_name(".csproj"), "no stem");
+        assert!(!is_root_project_file_name("App.csproj.user"));
+        assert!(!is_root_project_file_name("App.proj"));
+        assert!(!is_root_project_file_name("sub/App.csproj"));
+        assert!(!is_root_project_file_name("sub\\App.csproj"));
+        assert!(!is_root_project_file_name("csproj"));
+        assert!(!is_root_project_file_name(""));
+    }
+
+    #[test]
+    fn watch_arguments_prepend_watch_to_run_arguments() {
+        // synthetic
+        let project = console_project(vec![
+            entry(None, None, false),
+            LaunchEntry {
+                name: "Default".to_string(),
+                profile: None,
+                unavailable: None,
+            },
+        ]);
+        let with_profile = watch_arguments(&project, &project.entries[0], "/r/App/App.csproj");
+        assert_eq!(
+            with_profile,
+            [
+                "watch",
+                "run",
+                "--project",
+                "/r/App/App.csproj",
+                "--launch-profile",
+                "browser"
+            ]
+        );
+        let default = watch_arguments(&project, &project.entries[1], "/r/App/App.csproj");
+        assert_eq!(
+            default,
+            [
+                "watch",
+                "run",
+                "--project",
+                "/r/App/App.csproj",
+                "--no-launch-profile"
+            ]
+        );
+    }
+
+    #[test]
+    fn listening_url_reads_the_real_dotnet_run_output() {
+        let urls: Vec<String> = WEBDEMO_RUN_OUTPUT
+            .lines()
+            .filter_map(listening_url)
+            .collect();
+        assert_eq!(urls, ["http://localhost:5188"]);
+    }
+
+    #[test]
+    fn listening_url_maps_wildcard_hosts() {
+        // synthetic
+        for (line, expected) in [
+            (
+                "Now listening on: http://0.0.0.0:5000",
+                "http://localhost:5000",
+            ),
+            (
+                "Now listening on: http://[::]:5000",
+                "http://localhost:5000",
+            ),
+            ("Now listening on: https://*:7000", "https://localhost:7000"),
+            ("Now listening on: http://+:80", "http://localhost:80"),
+            ("Now listening on: http://+", "http://localhost"),
+            (
+                "      Now listening on: http://[::1]:5000",
+                "http://[::1]:5000",
+            ),
+            (
+                "Now listening on: https://example.test:443/base",
+                "https://example.test:443/base",
+            ),
+            (
+                "Now listening on:    http://localhost:5100   ",
+                "http://localhost:5100",
+            ),
+        ] {
+            assert_eq!(listening_url(line).as_deref(), Some(expected), "{line}");
+        }
+    }
+
+    #[test]
+    fn listening_url_ignores_other_lines() {
+        // synthetic
+        for line in [
+            "",
+            "Application started. Press Ctrl+C to shut down.",
+            "Now listening on:",
+            "Now listening on: not a url",
+            "Now listening on: ftp://localhost:21",
+            "Now listening on: http://",
+            "Now listening on: http://[::",
+            "now listening on: http://localhost:5000",
+            "Listening on http://localhost:5000",
+        ] {
+            assert_eq!(listening_url(line), None, "{line:?}");
+        }
+    }
+
+    #[test]
+    fn browser_url_joins_application_url_and_launch_url() {
+        // synthetic
+        let joined = |application_url, launch_url| {
+            browser_url(&entry(application_url, launch_url, true), None)
+        };
+        assert_eq!(
+            joined(Some("http://localhost:5188"), Some("hello")).as_deref(),
+            Some("http://localhost:5188/hello")
+        );
+        assert_eq!(
+            joined(Some("http://localhost:5188/"), Some("/swagger/")).as_deref(),
+            Some("http://localhost:5188/swagger/")
+        );
+        assert_eq!(
+            joined(Some("http://localhost:5188"), Some("https://x/y")).as_deref(),
+            Some("https://x/y"),
+            "an absolute launchUrl is used as it is"
+        );
+        assert_eq!(
+            joined(Some("http://localhost:5188"), None).as_deref(),
+            Some("http://localhost:5188")
+        );
+        assert_eq!(
+            joined(Some("http://localhost:5188"), Some("  ")).as_deref(),
+            Some("http://localhost:5188"),
+            "a blank launchUrl is none"
+        );
+        assert_eq!(
+            joined(
+                Some("https://localhost:7100;http://localhost:5100"),
+                Some("a?b=1")
+            )
+            .as_deref(),
+            Some("https://localhost:7100/a?b=1"),
+            "the first applicationUrl wins and a query survives"
+        );
+        assert_eq!(
+            joined(Some("http://*:5100"), Some("x")).as_deref(),
+            Some("http://localhost:5100/x"),
+            "a wildcard applicationUrl host is opened as localhost"
+        );
+    }
+
+    #[test]
+    fn browser_url_needs_launch_browser() {
+        // synthetic
+        assert_eq!(
+            browser_url(
+                &entry(Some("http://localhost:5188"), Some("hello"), false),
+                None
+            ),
+            None
+        );
+        let default = LaunchEntry {
+            name: "Default".to_string(),
+            profile: None,
+            unavailable: None,
+        };
+        assert_eq!(browser_url(&default, Some("http://localhost:5000")), None);
+    }
+
+    #[test]
+    fn wants_browser_follows_the_profile_switch_only() {
+        // synthetic
+        assert!(wants_browser(&entry(None, None, true)));
+        assert!(wants_browser(&entry(
+            Some("http://localhost:5188"),
+            None,
+            true
+        )));
+        assert!(!wants_browser(&entry(
+            Some("http://localhost:5188"),
+            Some("hello"),
+            false
+        )));
+        let default = LaunchEntry {
+            name: "Default".to_string(),
+            profile: None,
+            unavailable: None,
+        };
+        assert!(!wants_browser(&default));
+    }
+
+    #[test]
+    fn browser_url_falls_back_to_the_listening_url() {
+        // synthetic
+        let no_application_url = entry(None, Some("hello"), true);
+        assert_eq!(
+            browser_url(&no_application_url, Some("http://localhost:5000")).as_deref(),
+            Some("http://localhost:5000/hello")
+        );
+        assert_eq!(
+            browser_url(&entry(None, None, true), Some("http://localhost:5000")).as_deref(),
+            Some("http://localhost:5000")
+        );
+        assert_eq!(
+            browser_url(
+                &entry(Some(" ; "), None, true),
+                Some("http://localhost:5000")
+            )
+            .as_deref(),
+            Some("http://localhost:5000"),
+            "an applicationUrl with no URL in it is none"
+        );
+        // Without a base the URL cannot be built yet, so watching starts from the profile switch.
+        assert_eq!(browser_url(&no_application_url, None), None);
+        assert!(wants_browser(&no_application_url));
     }
 }

@@ -1,0 +1,18 @@
+  Determining projects to restore...
+  All projects are up-to-date for restore.
+  Multi -> /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R3/sample/Multi/bin/Debug/net10.0/Multi.dll
+/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R3/sample/Core/Shape.cs(11,13): warning CS0168: The variable 'unused' is declared but never used [/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R3/sample/Core/Core.csproj]
+/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R3/sample/Core/Shape.cs(5,19): warning CS8618: Non-nullable property 'Name' must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring the property as nullable. [/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R3/sample/Core/Core.csproj]
+  Core -> /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R3/sample/Core/bin/Debug/net11.0/Core.dll
+  Lib -> /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R3/sample/Lib/bin/Debug/net11.0/Lib.dll
+  App -> /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R3/sample/App/bin/Debug/net11.0/App.dll
+  Multi -> /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R3/sample/Multi/bin/Debug/net11.0/Multi.dll
+
+Build succeeded.
+
+/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R3/sample/Core/Shape.cs(11,13): warning CS0168: The variable 'unused' is declared but never used [/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R3/sample/Core/Core.csproj]
+/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R3/sample/Core/Shape.cs(5,19): warning CS8618: Non-nullable property 'Name' must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring the property as nullable. [/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R3/sample/Core/Core.csproj]
+    2 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:00.65

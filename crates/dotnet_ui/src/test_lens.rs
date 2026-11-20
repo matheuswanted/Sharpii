@@ -317,7 +317,7 @@ pub(crate) fn attach_scenario(
     }
 }
 
-fn task_is_running(terminal: &Terminal) -> bool {
+pub(crate) fn task_is_running(terminal: &Terminal) -> bool {
     terminal
         .task()
         .is_some_and(|task| task.status == TaskStatus::Running)

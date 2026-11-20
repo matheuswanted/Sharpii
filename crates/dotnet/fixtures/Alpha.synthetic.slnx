@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/Docs/">
+    <File Path="Docs/readme.md" />
+    <File Path="Docs/missing-file.md" />
+  </Folder>
+  <Folder Name="/Src/">
+    <Project Path="Lib/Lib.csproj" />
+    <Project Path="App/App.csproj" />
+  </Folder>
+  <Project Path="Ghost/Ghost.csproj" />
+</Solution>

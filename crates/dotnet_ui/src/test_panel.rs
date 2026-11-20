@@ -40,10 +40,12 @@ use util::ResultExt as _;
 use workspace::{
     Workspace,
     dock::{DockPosition, Panel, PanelEvent},
+    notifications::NotificationId,
 };
 use worktree::Snapshot;
 
 use crate::{
+    build_problems::show_toast,
     launch_profiles::{FileStamp, fingerprint},
     solution_view::{root_file_names, stored_solution_file},
     test_details::{
@@ -310,6 +312,41 @@ pub fn init(cx: &mut App) {
     .detach();
 }
 
+pub(crate) struct TestExplorerMissing;
+
+/// Runs (or debugs) the tests of the projects in `project_files` through the Tests panel: focuses
+/// it, which starts its listing, then asks the panel's own runner for each project in order. The
+/// second and later runs queue behind the first.
+pub fn run_project_tests(
+    workspace: &mut Workspace,
+    project_files: &[String],
+    debug: bool,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let Some(panel) = workspace.panel::<TestPanel>(cx) else {
+        return show_toast(
+            &workspace.weak_handle(),
+            NotificationId::unique::<TestExplorerMissing>(),
+            "The test explorer is not set up.",
+            true,
+            None,
+            cx,
+        );
+    };
+    workspace.focus_panel::<TestPanel>(window, cx);
+    panel.update(cx, |panel, cx| {
+        for project_file in project_files {
+            panel.start_run(
+                RunRequest::Row(TestRowKey::Project(project_file.clone())),
+                debug,
+                window,
+                cx,
+            );
+        }
+    });
+}
+
 impl TestPanel {
     pub fn load(
         workspace: WeakEntity<Workspace>,
@@ -423,16 +460,24 @@ impl TestPanel {
     }
 
     /// Run All and Run Failed name projects whose list is still being read: they wait for it, so
-    /// that every project they were asked for runs. A run of one row is not held back by listings
-    /// of other projects.
+    /// that every project they were asked for runs. A run of one row waits for the listing of its
+    /// own project (the project panel's Run Tests can ask before the list exists), and is not held
+    /// back by listings of other projects.
     fn waits_for_listings(&self, request: &RunRequest) -> bool {
-        !matches!(request, RunRequest::Row(_))
-            && self.is_discovering()
-            && self
-                .solution
-                .iter()
-                .flat_map(|solution| solution.projects.iter())
-                .any(|entry| matches!(entry.discovery, Discovery::Loading))
+        match request {
+            RunRequest::Row(TestRowKey::Project(path))
+            | RunRequest::Row(TestRowKey::Node { project: path, .. }) => self
+                .discovery_of(path)
+                .is_some_and(|entry| matches!(entry.discovery, Discovery::Loading)),
+            RunRequest::All | RunRequest::Failed => {
+                self.is_discovering()
+                    && self
+                        .solution
+                        .iter()
+                        .flat_map(|solution| solution.projects.iter())
+                        .any(|entry| matches!(entry.discovery, Discovery::Loading))
+            }
+        }
     }
 
     fn can_start(&self, request: &RunRequest) -> bool {

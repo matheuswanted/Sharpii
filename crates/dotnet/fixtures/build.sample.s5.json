@@ -1,0 +1,30 @@
+{
+ "exit": 0,
+ "seconds": 0.8,
+ "dll_mtime_changed": [
+  "App/bin/Debug/net11.0/App.dll",
+  "App/bin/Debug/net11.0/Core.dll",
+  "App/bin/Debug/net11.0/Lib.dll",
+  "Core/bin/Debug/net11.0/Core.dll",
+  "Lib/bin/Debug/net11.0/Core.dll",
+  "Lib/bin/Debug/net11.0/Lib.dll"
+ ],
+ "csc_ran": [],
+ "arrow_lines": [
+  "App -> App/bin/Debug/net11.0/App.dll",
+  "Core -> Core/bin/Debug/net11.0/Core.dll",
+  "Lib -> Lib/bin/Debug/net11.0/Lib.dll",
+  "Multi -> Multi/bin/Debug/net10.0/Multi.dll",
+  "Multi -> Multi/bin/Debug/net11.0/Multi.dll"
+ ],
+ "dlls_after": [
+  "App/bin/Debug/net11.0/App.dll",
+  "App/bin/Debug/net11.0/Core.dll",
+  "App/bin/Debug/net11.0/Lib.dll",
+  "Core/bin/Debug/net11.0/Core.dll",
+  "Lib/bin/Debug/net11.0/Core.dll",
+  "Lib/bin/Debug/net11.0/Lib.dll",
+  "Multi/bin/Debug/net10.0/Multi.dll",
+  "Multi/bin/Debug/net11.0/Multi.dll"
+ ]
+}

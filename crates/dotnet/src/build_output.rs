@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum BuildSeverity {
@@ -189,13 +189,14 @@ pub struct FileProblems {
 /// suffix), resolves a relative file against `base_directory` (the directory the build ran in),
 /// attaches a position-less diagnostic of a file at line 1 column 1, and groups by file.
 pub fn build_report(diagnostics: Vec<BuildDiagnostic>, base_directory: &str) -> BuildReport {
-    let mut seen = HashSet::new();
-    let mut report = BuildReport::default();
-    let mut by_file: std::collections::BTreeMap<String, Vec<BuildDiagnostic>> =
-        std::collections::BTreeMap::new();
-    for mut diagnostic in diagnostics {
-        let attachable = is_attachable(&diagnostic.file);
-        if attachable {
+    type Key = (String, Option<BuildPosition>, BuildSeverity, String, String);
+    let mut diagnostics = diagnostics;
+    let mut keys: Vec<Key> = Vec::with_capacity(diagnostics.len());
+    // A repeat can carry the project suffix that the first printed copy lacks: the owner of a
+    // diagnostic must not depend on which copy came first.
+    let mut projects: HashMap<Key, Option<String>> = HashMap::new();
+    for diagnostic in &mut diagnostics {
+        if is_attachable(&diagnostic.file) {
             diagnostic.file = resolve_path(&diagnostic.file, base_directory);
             diagnostic.position.get_or_insert(BuildPosition {
                 line: 1,
@@ -210,8 +211,23 @@ pub fn build_report(diagnostics: Vec<BuildDiagnostic>, base_directory: &str) -> 
             diagnostic.code.clone(),
             diagnostic.message.clone(),
         );
-        if !seen.insert(key) {
+        let project = projects.entry(key.clone()).or_insert(None);
+        if project.is_none() {
+            project.clone_from(&diagnostic.project);
+        }
+        keys.push(key);
+    }
+    let mut seen = HashSet::new();
+    let mut report = BuildReport::default();
+    let mut by_file: std::collections::BTreeMap<String, Vec<BuildDiagnostic>> =
+        std::collections::BTreeMap::new();
+    for (mut diagnostic, key) in diagnostics.into_iter().zip(keys) {
+        let attachable = is_attachable(&diagnostic.file);
+        if !seen.insert(key.clone()) {
             continue;
+        }
+        if diagnostic.project.is_none() {
+            diagnostic.project = projects.get(&key).cloned().flatten();
         }
         match diagnostic.severity {
             BuildSeverity::Error => report.errors += 1,
@@ -253,22 +269,253 @@ fn resolve_path(file: &str, base_directory: &str) -> String {
     format!("{}/{file}", base_directory.trim_end_matches('/'))
 }
 
-/// `["build", target, "-nologo", "-v", "q", "-tl:off", "--no-incremental"]`. An incremental build
-/// does not print the warnings of a project it skips, which would empty the problem list after a
-/// build that changed nothing.
-pub fn build_problems_arguments(target: &str) -> Vec<String> {
-    [
-        "build",
-        target,
-        "-nologo",
-        "-v",
-        "q",
-        "-tl:off",
-        "--no-incremental",
-    ]
-    .into_iter()
-    .map(str::to_string)
-    .collect()
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuildCommand {
+    Build,
+    Rebuild,
+    Clean,
+}
+
+/// Build: `["build", target, "-nologo", "-v", "m", "-tl:off"]`; Rebuild adds `--no-incremental`;
+/// Clean: `["clean", target, "-nologo", "-v", "m", "-tl:off"]`. Only `-v m` prints the
+/// `Name -> /abs/Name.dll` line of every project, also of the ones that did not compile.
+pub fn build_command_arguments(command: BuildCommand, target: &str) -> Vec<String> {
+    let verb = match command {
+        BuildCommand::Build | BuildCommand::Rebuild => "build",
+        BuildCommand::Clean => "clean",
+    };
+    let mut arguments: Vec<String> = [verb, target, "-nologo", "-v", "m", "-tl:off"]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    if command == BuildCommand::Rebuild {
+        arguments.push("--no-incremental".to_string());
+    }
+    arguments
+}
+
+/// One `  Name -> /abs/path/Name.dll` line of `dotnet build -v m`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuiltOutput {
+    pub project_name: String,
+    pub path: String,
+}
+
+/// A line is an output when, trimmed, it splits at the first ` -> `, the left side is non-empty
+/// and is not a diagnostic, and the right side is an absolute path that does not end in `/`.
+pub fn parse_built_outputs(lines: &[String]) -> Vec<BuiltOutput> {
+    lines
+        .iter()
+        .filter_map(|line| {
+            let line = line.trim();
+            let (name, path) = line.split_once(" -> ")?;
+            let (name, path) = (name.trim(), path.trim());
+            if name.is_empty()
+                || parse_build_line(line).is_some()
+                || !is_absolute(path)
+                || path.ends_with('/')
+            {
+                return None;
+            }
+            Some(BuiltOutput {
+                project_name: name.to_string(),
+                path: path.to_string(),
+            })
+        })
+        .collect()
+}
+
+/// The text of the result toast of a Clean: `Clean succeeded`, or why it failed.
+pub fn clean_summary(exit_code: Option<i32>) -> String {
+    match exit_code {
+        Some(0) => "Clean succeeded".to_string(),
+        Some(code) => format!("Clean failed: dotnet clean exited with code {code}"),
+        None => "Clean failed: dotnet clean did not report an exit code".to_string(),
+    }
+}
+
+/// How one output assembly relates to a build. Generic over the time type so that the crate does
+/// not depend on a file system.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputState {
+    /// The build wrote it.
+    Compiled,
+    /// Nothing wrote it since the last build that named it.
+    UpToDate,
+    /// Not seen before, missing, or written by something other than this build since the last
+    /// time it was seen.
+    Unknown,
+}
+
+/// `stamp`: what was stored after the last build that named the output (`None`: never seen, so no
+/// stat exists from the start of this build). `before` / `after`: the stat at the start / at the
+/// end of this build (`None`: the file is absent).
+pub fn classify_output<T: PartialEq>(
+    stamp: Option<&T>,
+    before: Option<&T>,
+    after: Option<&T>,
+) -> OutputState {
+    if after.is_none() || stamp.is_none() {
+        return OutputState::Unknown;
+    }
+    if after == stamp {
+        // MSBuild's obj -> bin copy restores a missing output with the obj file's mtime, so a
+        // file that was absent at the start still matches the stamp when CoreCompile was skipped.
+        return OutputState::UpToDate;
+    }
+    if after != before {
+        OutputState::Compiled
+    } else {
+        OutputState::Unknown
+    }
+}
+
+const SOURCE_PROJECT_EXTENSIONS: [&str; 4] = [".csproj", ".vbproj", ".fsproj", ".proj"];
+
+fn is_project_source_file(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    SOURCE_PROJECT_EXTENSIONS
+        .iter()
+        .any(|extension| lower.ends_with(extension))
+}
+
+/// A diagnostic of a project file is owned by that file. A diagnostic of any other file (a source
+/// file, an SDK `.targets` file, a tool name such as `CSC`) is owned by the project in its
+/// `[project]` suffix.
+fn owner(diagnostic: &BuildDiagnostic) -> Option<&str> {
+    if is_project_source_file(&diagnostic.file) {
+        return Some(&diagnostic.file);
+    }
+    diagnostic
+        .project
+        .as_deref()
+        .filter(|project| is_project_source_file(project))
+}
+
+fn is_project_level(diagnostic: &BuildDiagnostic) -> bool {
+    let lower = diagnostic.file.to_ascii_lowercase();
+    PROJECT_EXTENSIONS
+        .iter()
+        .any(|extension| lower.ends_with(extension))
+}
+
+fn project_for_output<'a>(output: &BuiltOutput, project_files: &'a [String]) -> Option<&'a str> {
+    let stem_of = |path: &str| {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        name.rsplit_once('.')
+            .map_or(name, |(stem, _)| stem)
+            .to_string()
+    };
+    let candidates: Vec<&String> = project_files
+        .iter()
+        .filter(|path| stem_of(path) == output.project_name)
+        .collect();
+    if candidates.len() <= 1 {
+        return candidates.first().map(|path| path.as_str());
+    }
+    candidates
+        .into_iter()
+        .filter_map(|path| {
+            let directory = path.rsplit_once('/').map_or("", |(directory, _)| directory);
+            output
+                .path
+                .strip_prefix(directory)
+                .is_some_and(|rest| rest.starts_with('/'))
+                .then_some((directory.len(), path.as_str()))
+        })
+        .max_by_key(|(length, _)| *length)
+        .map(|(_, path)| path)
+}
+
+/// What the problem list holds after a build, and the project files it cannot vouch for.
+///
+/// `previous`: the raw diagnostics of the last publish (resolved absolute files, positions
+/// filled). `current`: the diagnostics this build printed. `outputs`: `parse_built_outputs`.
+/// `states`: `classify_output` of every output path. `project_files`: absolute paths of the
+/// project files of the visible worktrees. `forced`: every project of this build counts as
+/// compiled (Rebuild).
+///
+/// An incremental build only prints the compile diagnostics of the projects it compiled, so a
+/// previous diagnostic of any other project stays. Restore-class diagnostics (of a project file or
+/// an SDK targets file) are printed again by every build that touches the project, so they are
+/// replaced for every project in the build. A diagnostic with no owner is replaced.
+pub fn merge_incremental(
+    previous: Vec<BuildDiagnostic>,
+    current: Vec<BuildDiagnostic>,
+    outputs: &[BuiltOutput],
+    states: &HashMap<String, OutputState>,
+    project_files: &[String],
+    forced: bool,
+) -> (Vec<BuildDiagnostic>, Vec<String>) {
+    let mut in_scope: HashSet<String> = HashSet::new();
+    let mut output_states: HashMap<String, Vec<OutputState>> = HashMap::new();
+    for output in outputs {
+        let Some(project) = project_for_output(output, project_files) else {
+            continue;
+        };
+        in_scope.insert(project.to_string());
+        let state = if forced {
+            OutputState::Compiled
+        } else {
+            states
+                .get(&output.path)
+                .copied()
+                .unwrap_or(OutputState::Unknown)
+        };
+        output_states
+            .entry(project.to_string())
+            .or_default()
+            .push(state);
+    }
+    for diagnostic in &current {
+        if let Some(project) = owner(diagnostic) {
+            in_scope.insert(project.to_string());
+        }
+    }
+    let project_state = |states: &[OutputState]| {
+        if states.iter().all(|state| *state == OutputState::Compiled) {
+            OutputState::Compiled
+        } else if states.contains(&OutputState::Unknown) {
+            OutputState::Unknown
+        } else {
+            OutputState::UpToDate
+        }
+    };
+    let mut compiled: HashSet<String> = output_states
+        .iter()
+        .filter(|(_, states)| project_state(states) == OutputState::Compiled)
+        .map(|(project, _)| project.clone())
+        .collect();
+    // A failing compile writes no dll, but it prints source diagnostics. A tool name (`MSBUILD`,
+    // `EXEC`) says nothing about the compiler: a custom target prints it on every build.
+    compiled.extend(
+        current
+            .iter()
+            .filter(|diagnostic| !is_project_level(diagnostic) && is_attachable(&diagnostic.file))
+            .filter_map(|diagnostic| owner(diagnostic).map(str::to_string)),
+    );
+    if forced {
+        compiled.extend(in_scope.iter().cloned());
+    }
+    let mut unknown: Vec<String> = output_states
+        .iter()
+        .filter(|(project, states)| {
+            project_state(states) == OutputState::Unknown && !compiled.contains(*project)
+        })
+        .map(|(project, _)| project.clone())
+        .collect();
+    unknown.sort();
+
+    let mut merged: Vec<BuildDiagnostic> = previous
+        .into_iter()
+        .filter(|diagnostic| match owner(diagnostic) {
+            None => false,
+            Some(project) if is_project_level(diagnostic) => !in_scope.contains(project),
+            Some(project) => !compiled.contains(project),
+        })
+        .collect();
+    merged.extend(current);
+    (merged, unknown)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -287,6 +534,9 @@ pub struct BuildOutcome {
     /// The build failed without printing a single located diagnostic (`dotnet` itself could not run),
     /// so the problems of the previous build were left as they were.
     pub kept_previous: bool,
+    /// Projects that were not compiled by this build and whose output was not seen before or was
+    /// written by something else since: their old problems stay, and may be out of date.
+    pub unknown_projects: usize,
 }
 
 /// The text of the result toast.
@@ -316,6 +566,17 @@ pub fn build_summary(outcome: &BuildOutcome) -> String {
     };
     if outcome.kept_previous {
         summary.push_str(". The problems of the previous build are kept.");
+    }
+    let unknown = match outcome.unknown_projects {
+        0 => None,
+        1 => Some("1 project was built outside this list or not seen before, so its warnings may be missing: Rebuild to refresh.".to_string()),
+        number => Some(format!(
+            "{number} projects were built outside this list or not seen before, so their warnings may be missing: Rebuild to refresh."
+        )),
+    };
+    if let Some(unknown) = unknown {
+        summary.push_str(if summary.ends_with('.') { " " } else { ". " });
+        summary.push_str(&unknown);
     }
     if outcome.hidden > 0 {
         summary.push_str(&format!(
@@ -935,22 +1196,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn build_arguments_are_documented() {
-        assert_eq!(
-            build_problems_arguments("/p/S.slnx"),
-            vec![
-                "build",
-                "/p/S.slnx",
-                "-nologo",
-                "-v",
-                "q",
-                "-tl:off",
-                "--no-incremental"
-            ]
-        );
-    }
-
     // TEST stage additions (W7 round 1). SYNTHETIC lines unless a comment says otherwise.
 
     #[test]
@@ -1111,5 +1356,1100 @@ mod tests {
             let diagnostic = parse(&format!("/p/a.cs(1,1): warning {code}: m [/p/a.csproj]"));
             assert_eq!(diagnostic.code, code);
         }
+    }
+
+    // R3. Real fixtures are copies of `zed-dotnet-plan/design/fixtures/R3/<source>`; the scratch
+    // solution `design/proof/R3/sample` (App -> Lib -> Core, Multi with net10.0;net11.0) is real
+    // `dotnet build -v m` output, one edit per step (see `SOURCES.txt` there).
+
+    // Real: source `target-incremental-noop.v-m.log` (nothing changed, 19 projects).
+    const TARGET_NOOP: &str = include_str!("../fixtures/build.target.noop.v-m.log");
+    // Real: source `target-incremental-touch-crm.v-m.log` (one source file of CRM touched).
+    const TARGET_TOUCH_CRM: &str = include_str!("../fixtures/build.target.touch-crm.v-m.log");
+    // Real: source `target-incremental-touch-crm.v-m.dll-mtimes.json`.
+    const TARGET_TOUCH_CRM_DLLS: &str =
+        include_str!("../fixtures/build.target.touch-crm.dll-mtimes.json");
+    // Real printed form, SYNTHETIC text and code: source `sdkwarn-t0-full-with-warning.v-m.log` and
+    // `sdkwarn-t1-flag-removed-incremental.v-m.log`.
+    const SDK_WARNING_T0: &str = include_str!("../fixtures/build.sdkwarn.t0.log");
+    const SDK_WARNING_T1: &str = include_str!("../fixtures/build.sdkwarn.t1.log");
+
+    const SAMPLE_DIRECTORY: &str =
+        "/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R3/sample";
+    const SDK_WARNING_PROJECT: &str = "/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R3/sample-sdkwarn/App/App.csproj";
+
+    /// Real: sources `scenarios/s0-full-rebuild` ... `s9-restore-original` (`.log` and `.json`).
+    fn scenario(step: usize) -> (&'static str, &'static str) {
+        match step {
+            0 => (
+                include_str!("../fixtures/build.sample.s0.log"),
+                include_str!("../fixtures/build.sample.s0.json"),
+            ),
+            1 => (
+                include_str!("../fixtures/build.sample.s1.log"),
+                include_str!("../fixtures/build.sample.s1.json"),
+            ),
+            2 => (
+                include_str!("../fixtures/build.sample.s2.log"),
+                include_str!("../fixtures/build.sample.s2.json"),
+            ),
+            3 => (
+                include_str!("../fixtures/build.sample.s3.log"),
+                include_str!("../fixtures/build.sample.s3.json"),
+            ),
+            4 => (
+                include_str!("../fixtures/build.sample.s4.log"),
+                include_str!("../fixtures/build.sample.s4.json"),
+            ),
+            5 => (
+                include_str!("../fixtures/build.sample.s5.log"),
+                include_str!("../fixtures/build.sample.s5.json"),
+            ),
+            6 => (
+                include_str!("../fixtures/build.sample.s6.log"),
+                include_str!("../fixtures/build.sample.s6.json"),
+            ),
+            7 => (
+                include_str!("../fixtures/build.sample.s7.log"),
+                include_str!("../fixtures/build.sample.s7.json"),
+            ),
+            8 => (
+                include_str!("../fixtures/build.sample.s8.log"),
+                include_str!("../fixtures/build.sample.s8.json"),
+            ),
+            _ => (
+                include_str!("../fixtures/build.sample.s9.log"),
+                include_str!("../fixtures/build.sample.s9.json"),
+            ),
+        }
+    }
+
+    fn sample_projects() -> Vec<String> {
+        ["App", "Core", "Lib", "Multi"]
+            .iter()
+            .map(|name| format!("{SAMPLE_DIRECTORY}/{name}/{name}.csproj"))
+            .collect()
+    }
+
+    /// The dlls the real build rewrote, from the `dll_mtime_changed` of the json (absolute).
+    fn changed_dlls(json: &str, directory: &str) -> Vec<String> {
+        let value: serde_json_lenient::Value =
+            serde_json_lenient::from_str(json).expect("a scenario json");
+        value["dll_mtime_changed"]
+            .as_array()
+            .expect("dll_mtime_changed")
+            .iter()
+            .filter_map(|path| path.as_str())
+            .map(|path| format!("{directory}/{path}"))
+            .collect()
+    }
+
+    /// What `BuildProblems` remembers (the raw list and the stamps of the outputs) against a model
+    /// of the disk: a counter per rewrite of an output.
+    struct Replay {
+        known: Vec<BuildDiagnostic>,
+        stamps: HashMap<String, u64>,
+        disk: HashMap<String, u64>,
+        tick: u64,
+        projects: Vec<String>,
+    }
+
+    impl Replay {
+        fn new(projects: Vec<String>) -> Self {
+            Self {
+                known: Vec::new(),
+                stamps: HashMap::new(),
+                disk: HashMap::new(),
+                tick: 0,
+                projects,
+            }
+        }
+
+        /// Something other than a Zed build rewrote these outputs.
+        fn compile_outside(&mut self, paths: &[String]) {
+            self.tick += 1;
+            for path in paths {
+                self.disk.insert(path.clone(), self.tick);
+            }
+        }
+
+        /// One Zed build whose process rewrites `compiled` while it runs. Returns the states of the
+        /// outputs and the unknown projects.
+        fn build(
+            &mut self,
+            log: &str,
+            compiled: &[String],
+            forced: bool,
+            replace_everything: bool,
+        ) -> (HashMap<String, OutputState>, Vec<String>) {
+            let before: HashMap<String, u64> = self
+                .stamps
+                .keys()
+                .filter_map(|path| Some((path.clone(), *self.disk.get(path)?)))
+                .collect();
+            self.compile_outside(compiled);
+            let outputs = parse_built_outputs(&lines(log));
+            let after: HashMap<String, u64> = outputs
+                .iter()
+                .filter_map(|output| Some((output.path.clone(), *self.disk.get(&output.path)?)))
+                .collect();
+            let states: HashMap<String, OutputState> = outputs
+                .iter()
+                .map(|output| {
+                    (
+                        output.path.clone(),
+                        classify_output(
+                            self.stamps.get(&output.path),
+                            before.get(&output.path),
+                            after.get(&output.path),
+                        ),
+                    )
+                })
+                .collect();
+            let previous = if replace_everything {
+                Vec::new()
+            } else {
+                std::mem::take(&mut self.known)
+            };
+            let (merged, unknown) = merge_incremental(
+                previous,
+                parse_build_output(&lines(log)),
+                &outputs,
+                &states,
+                &self.projects,
+                forced,
+            );
+            let report = build_report(merged, "/unused");
+            self.known = report
+                .files
+                .into_iter()
+                .flat_map(|file| file.diagnostics)
+                .chain(
+                    report
+                        .unattached
+                        .into_iter()
+                        .filter(|diagnostic| diagnostic.project.is_some()),
+                )
+                .collect();
+            self.stamps.extend(after);
+            (states, unknown)
+        }
+
+        fn rebuild_sample(&mut self, step: usize) {
+            let (log, _) = scenario(step);
+            let everything: Vec<String> = parse_built_outputs(&lines(log))
+                .into_iter()
+                .map(|output| output.path)
+                .collect();
+            self.build(log, &everything, true, true);
+        }
+
+        fn build_sample(&mut self, step: usize) -> (HashMap<String, OutputState>, Vec<String>) {
+            let (log, json) = scenario(step);
+            self.build(log, &changed_dlls(json, SAMPLE_DIRECTORY), false, false)
+        }
+    }
+
+    /// `(path relative to the sample, line, code)`, sorted.
+    fn listed(diagnostics: &[BuildDiagnostic]) -> Vec<(String, u32, String)> {
+        let mut listed: Vec<_> = diagnostics
+            .iter()
+            .map(|diagnostic| {
+                (
+                    diagnostic
+                        .file
+                        .strip_prefix(&format!("{SAMPLE_DIRECTORY}/"))
+                        .unwrap_or(&diagnostic.file)
+                        .to_string(),
+                    diagnostic.position.map_or(0, |position| position.line),
+                    diagnostic.code.clone(),
+                )
+            })
+            .collect();
+        listed.sort();
+        listed
+    }
+
+    fn entry(path: &str, line: u32, code: &str) -> (String, u32, String) {
+        (path.to_string(), line, code.to_string())
+    }
+
+    fn sample_truth() -> Vec<(String, u32, String)> {
+        vec![
+            entry("Core/Shape.cs", 5, "CS8618"),
+            entry("Core/Shape.cs", 9, "CS0168"),
+            entry("Lib/Util.cs", 7, "CS0219"),
+            entry("Multi/Thing.cs", 5, "CS8618"),
+        ]
+    }
+
+    fn synthetic_diagnostic(
+        file: &str,
+        code: &str,
+        project: Option<&str>,
+        position: Option<BuildPosition>,
+    ) -> BuildDiagnostic {
+        BuildDiagnostic {
+            file: file.to_string(),
+            position,
+            severity: BuildSeverity::Warning,
+            code: code.to_string(),
+            message: format!("m {code}"),
+            project: project.map(str::to_string),
+        }
+    }
+
+    fn output(name: &str, path: &str) -> BuiltOutput {
+        BuiltOutput {
+            project_name: name.to_string(),
+            path: path.to_string(),
+        }
+    }
+
+    #[test]
+    fn built_outputs_of_a_noop_build_are_the_nineteen_projects() {
+        let outputs = parse_built_outputs(&lines(TARGET_NOOP));
+
+        assert_eq!(outputs.len(), 19);
+        assert_eq!(outputs[0].project_name, "VendorSmart.Core.Common");
+        assert!(
+            outputs[0]
+                .path
+                .ends_with("/bin/Debug/net11.0/VendorSmart.Core.Common.dll")
+        );
+        assert!(outputs[0].path.starts_with('/'));
+    }
+
+    #[test]
+    fn an_output_line_needs_an_absolute_path_a_name_and_no_diagnostic() {
+        // Synthetic.
+        let outputs = parse_built_outputs(&lines(
+            "  Foo -> relative/x.dll\n\
+             \x20-> /x.dll\n\
+             a.cs(1,1): warning CS0001: a -> /b\n\
+             Dir -> /some/dir/\n\
+             Name With Space -> /p/Name With Space.dll\n\
+             no arrow here",
+        ));
+
+        assert_eq!(
+            outputs,
+            vec![output("Name With Space", "/p/Name With Space.dll")]
+        );
+    }
+
+    #[test]
+    fn a_multi_targeted_project_has_one_output_per_framework() {
+        let outputs = parse_built_outputs(&lines(scenario(0).0));
+
+        let multi: Vec<_> = outputs
+            .iter()
+            .filter(|output| output.project_name == "Multi")
+            .map(|output| output.path.rsplit('/').nth(1).unwrap_or_default())
+            .collect();
+        assert_eq!(multi, vec!["net11.0", "net10.0"]);
+    }
+
+    #[test]
+    fn merge_keeps_what_did_not_compile() {
+        let mut replay = Replay::new(sample_projects());
+        replay.rebuild_sample(0);
+        assert_eq!(listed(&replay.known), sample_truth());
+
+        let (states, unknown) = replay.build_sample(2);
+
+        assert_eq!(listed(&replay.known), sample_truth());
+        assert!(unknown.is_empty());
+        let lib = format!("{SAMPLE_DIRECTORY}/Lib/bin/Debug/net11.0/Lib.dll");
+        let core = format!("{SAMPLE_DIRECTORY}/Core/bin/Debug/net11.0/Core.dll");
+        assert_eq!(states[&lib], OutputState::Compiled);
+        assert_eq!(states[&core], OutputState::UpToDate);
+    }
+
+    #[test]
+    fn merge_drops_the_warning_of_a_project_that_compiled_without_it() {
+        let mut replay = Replay::new(sample_projects());
+        replay.rebuild_sample(0);
+
+        replay.build_sample(3);
+
+        assert_eq!(
+            listed(&replay.known),
+            vec![
+                entry("Core/Shape.cs", 5, "CS8618"),
+                entry("Core/Shape.cs", 9, "CS0168"),
+                entry("Multi/Thing.cs", 5, "CS8618"),
+            ]
+        );
+    }
+
+    #[test]
+    fn merge_follows_a_public_api_change_through_the_dependents() {
+        let mut replay = Replay::new(sample_projects());
+        replay.rebuild_sample(0);
+        replay.build_sample(3);
+
+        let (states, _) = replay.build_sample(5);
+
+        assert!(
+            listed(&replay.known).contains(&entry("Core/Shape.cs", 11, "CS0168")),
+            "{:?}",
+            listed(&replay.known)
+        );
+        assert!(!listed(&replay.known).contains(&entry("Core/Shape.cs", 9, "CS0168")));
+        for name in ["App", "Core", "Lib"] {
+            let dll = format!("{SAMPLE_DIRECTORY}/{name}/bin/Debug/net11.0/{name}.dll");
+            assert_eq!(states[&dll], OutputState::Compiled, "{name}");
+        }
+    }
+
+    #[test]
+    fn merge_keeps_the_other_projects_when_one_fails_and_clears_after_the_fix() {
+        let mut replay = Replay::new(sample_projects());
+        replay.rebuild_sample(0);
+
+        replay.build_sample(6);
+        assert_eq!(
+            listed(&replay.known),
+            vec![
+                entry("Core/Shape.cs", 5, "CS8618"),
+                entry("Core/Shape.cs", 9, "CS0168"),
+                entry("Lib/Util.cs", 7, "CS0219"),
+                entry("Lib/Util.cs", 8, "CS0103"),
+                entry("Multi/Thing.cs", 5, "CS8618"),
+            ]
+        );
+
+        replay.build_sample(7);
+        assert_eq!(
+            listed(&replay.known),
+            vec![
+                entry("Core/Shape.cs", 5, "CS8618"),
+                entry("Core/Shape.cs", 9, "CS0168"),
+                entry("Multi/Thing.cs", 5, "CS8618"),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_whole_sample_replay_equals_a_full_rebuild_at_the_start_and_the_end() {
+        let mut replay = Replay::new(sample_projects());
+        replay.rebuild_sample(0);
+        for step in 1..=9 {
+            let (_, unknown) = replay.build_sample(step);
+            assert!(unknown.is_empty(), "step {step}: {unknown:?}");
+        }
+
+        assert_eq!(listed(&replay.known), sample_truth());
+    }
+
+    #[test]
+    fn merge_of_a_partly_changed_multi_targeted_project_keeps_the_old_entries() {
+        // Synthetic: one of the two outputs of Multi was rewritten.
+        let project = "/s/Multi/Multi.csproj".to_string();
+        let net10 = "/s/Multi/bin/Debug/net10.0/Multi.dll";
+        let net11 = "/s/Multi/bin/Debug/net11.0/Multi.dll";
+        let outputs = vec![output("Multi", net10), output("Multi", net11)];
+        let states = HashMap::from([
+            (net10.to_string(), OutputState::UpToDate),
+            (net11.to_string(), OutputState::Compiled),
+        ]);
+        let old = synthetic_diagnostic("/s/Multi/Old.cs", "CS0001", Some(&project), position(1, 1));
+        let new = synthetic_diagnostic("/s/Multi/New.cs", "CS0002", Some(&project), position(2, 1));
+
+        let (merged, unknown) = merge_incremental(
+            vec![old.clone()],
+            vec![new.clone()],
+            &outputs,
+            &states,
+            std::slice::from_ref(&project),
+            false,
+        );
+
+        // A source diagnostic printed for the project means it compiled, so the old entry goes.
+        assert_eq!(merged, vec![new]);
+        assert!(unknown.is_empty());
+
+        // Nothing printed for the project: the old entry stays next to what the other framework
+        // says, and the next Rebuild refreshes it.
+        let (merged, unknown) = merge_incremental(
+            vec![old.clone()],
+            Vec::new(),
+            &outputs,
+            &states,
+            std::slice::from_ref(&project),
+            false,
+        );
+        assert_eq!(merged, vec![old]);
+        assert!(unknown.is_empty());
+    }
+
+    #[test]
+    fn merge_forced_marks_every_project_of_the_build_as_compiled() {
+        // Synthetic: a Rebuild of project A of two.
+        let a = "/s/A/A.csproj".to_string();
+        let b = "/s/B/B.csproj".to_string();
+        let outputs = vec![output("A", "/s/A/bin/A.dll")];
+        let previous = vec![
+            synthetic_diagnostic("/s/A/A.cs", "CS0001", Some(&a), position(1, 1)),
+            synthetic_diagnostic("/s/B/B.cs", "CS0002", Some(&b), position(1, 1)),
+        ];
+
+        let (merged, unknown) = merge_incremental(
+            previous,
+            Vec::new(),
+            &outputs,
+            &HashMap::new(),
+            &[a, b],
+            true,
+        );
+
+        assert_eq!(
+            merged.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(),
+            vec!["CS0002"]
+        );
+        assert!(unknown.is_empty());
+    }
+
+    #[test]
+    fn restore_diagnostics_are_replaced_by_every_build_that_names_the_project() {
+        // Real: the 38 project-level `NU` diagnostics of the target's no-op build; the previous list
+        // is the same diagnostics plus one the build no longer prints.
+        let outputs = parse_built_outputs(&lines(TARGET_NOOP));
+        let projects: Vec<String> = outputs
+            .iter()
+            .map(|output| {
+                let directory = output
+                    .path
+                    .split("/bin/")
+                    .next()
+                    .unwrap_or_default()
+                    .to_string();
+                format!("{directory}/{}.csproj", output.project_name)
+            })
+            .collect();
+        let current = parse_build_output(&lines(TARGET_NOOP));
+        let gone = synthetic_diagnostic(&projects[0], "NU1903", Some(&projects[0]), None);
+        // Synthetic: a project outside this build.
+        let outside =
+            synthetic_diagnostic("/other/B.csproj", "NU1903", Some("/other/B.csproj"), None);
+        let states: HashMap<String, OutputState> = outputs
+            .iter()
+            .map(|output| (output.path.clone(), OutputState::UpToDate))
+            .collect();
+
+        let (merged, unknown) = merge_incremental(
+            vec![gone.clone(), outside.clone()],
+            current.clone(),
+            &outputs,
+            &states,
+            &projects,
+            false,
+        );
+
+        assert!(!merged.contains(&gone));
+        assert!(merged.contains(&outside));
+        assert_eq!(merged.len(), current.len() + 1);
+        assert!(unknown.is_empty());
+    }
+
+    #[test]
+    fn a_diagnostic_without_an_owner_is_replaced() {
+        // Synthetic: no `[project]` suffix and not a project file.
+        let project = "/p/A/A.csproj".to_string();
+        let previous = vec![synthetic_diagnostic(
+            "/p/A/A.cs",
+            "CS0001",
+            None,
+            position(1, 1),
+        )];
+
+        let (merged, _) = merge_incremental(
+            previous,
+            Vec::new(),
+            &[],
+            &HashMap::new(),
+            &[project],
+            false,
+        );
+
+        assert!(merged.is_empty());
+    }
+
+    #[test]
+    fn a_sdk_targets_warning_is_owned_by_its_project() {
+        let first = parse_build_output(&lines(SDK_WARNING_T0));
+        assert_eq!(first.len(), 2);
+        assert_eq!(owner(&first[0]), Some(SDK_WARNING_PROJECT));
+        let mut replay = Replay::new(vec![SDK_WARNING_PROJECT.to_string()]);
+        let dll = SDK_WARNING_PROJECT.replace("App.csproj", "bin/Debug/net11.0/App.dll");
+        replay.build(SDK_WARNING_T0, std::slice::from_ref(&dll), true, true);
+        assert_eq!(replay.known.len(), 1);
+
+        replay.build(SDK_WARNING_T1, &[], false, false);
+
+        assert!(replay.known.is_empty(), "{:?}", replay.known);
+    }
+
+    #[test]
+    fn a_targets_diagnostic_of_a_project_outside_the_build_stays() {
+        // Synthetic: the same warning with another project's suffix while only A is in scope.
+        let a = "/p/A/A.csproj".to_string();
+        let b = "/p/B/B.csproj".to_string();
+        let previous = vec![synthetic_diagnostic(
+            "/sdk/Microsoft.Common.CurrentVersion.targets",
+            "MSB3277",
+            Some(&b),
+            None,
+        )];
+        let outputs = vec![output("A", "/p/A/bin/A.dll")];
+        let states = HashMap::from([("/p/A/bin/A.dll".to_string(), OutputState::UpToDate)]);
+
+        let (merged, _) = merge_incremental(
+            previous.clone(),
+            Vec::new(),
+            &outputs,
+            &states,
+            &[a, b],
+            false,
+        );
+
+        assert_eq!(merged, previous);
+    }
+
+    #[test]
+    fn an_unattached_diagnostic_of_an_up_to_date_project_stays() {
+        // Synthetic: `CSC : warning CS8032` of A while only B compiled.
+        let a = "/p/A/A.csproj".to_string();
+        let b = "/p/B/B.csproj".to_string();
+        let owned = synthetic_diagnostic("CSC", "CS8032", Some(&a), None);
+        let ownerless = synthetic_diagnostic("CSC", "CS8032", None, None);
+        let outputs = vec![output("A", "/p/A/bin/A.dll"), output("B", "/p/B/bin/B.dll")];
+        let states = HashMap::from([
+            ("/p/A/bin/A.dll".to_string(), OutputState::UpToDate),
+            ("/p/B/bin/B.dll".to_string(), OutputState::Compiled),
+        ]);
+
+        let (merged, _) = merge_incremental(
+            vec![owned.clone(), ownerless],
+            Vec::new(),
+            &outputs,
+            &states,
+            &[a, b],
+            false,
+        );
+
+        assert_eq!(merged, vec![owned]);
+    }
+
+    #[test]
+    fn a_tool_diagnostic_is_no_evidence_that_the_project_compiled() {
+        // Synthetic: a custom target prints `MSBUILD : warning MSB9999` on every build, also when
+        // CoreCompile was skipped.
+        let a = "/p/A/A.csproj".to_string();
+        let kept = synthetic_diagnostic(
+            "/p/A/A.cs",
+            "CS0168",
+            Some(&a),
+            Some(BuildPosition {
+                line: 1,
+                column: 1,
+                end: None,
+            }),
+        );
+        let tool = synthetic_diagnostic("MSBUILD", "MSB9999", Some(&a), None);
+        let outputs = vec![output("A", "/p/A/bin/A.dll")];
+        let states = HashMap::from([("/p/A/bin/A.dll".to_string(), OutputState::UpToDate)]);
+
+        let (merged, unknown) = merge_incremental(
+            vec![kept.clone()],
+            vec![tool.clone()],
+            &outputs,
+            &states,
+            std::slice::from_ref(&a),
+            false,
+        );
+
+        assert_eq!(merged, vec![kept, tool]);
+        assert!(unknown.is_empty());
+    }
+
+    #[test]
+    fn classify_output_covers_the_table() {
+        assert_eq!(
+            classify_output(None, Some(&1), Some(&2)),
+            OutputState::Unknown
+        );
+        assert_eq!(
+            classify_output::<u64>(None, None, Some(&2)),
+            OutputState::Unknown
+        );
+        assert_eq!(
+            classify_output(Some(&1), None, Some(&2)),
+            OutputState::Compiled
+        );
+        assert_eq!(
+            classify_output(Some(&1), Some(&1), Some(&2)),
+            OutputState::Compiled
+        );
+        assert_eq!(
+            classify_output(Some(&1), Some(&1), Some(&1)),
+            OutputState::UpToDate
+        );
+        assert_eq!(
+            classify_output(Some(&1), Some(&2), Some(&2)),
+            OutputState::Unknown
+        );
+        assert_eq!(
+            classify_output(Some(&1), Some(&1), None),
+            OutputState::Unknown
+        );
+        assert_eq!(
+            classify_output(Some(&1), None, Some(&1)),
+            OutputState::UpToDate
+        );
+    }
+
+    #[test]
+    fn merge_returns_the_unknown_projects() {
+        let projects = sample_projects();
+        let outputs = parse_built_outputs(&lines(scenario(1).0));
+        let states: HashMap<String, OutputState> = outputs
+            .iter()
+            .map(|output| (output.path.clone(), OutputState::Unknown))
+            .collect();
+        let previous = parse_build_output(&lines(scenario(0).0));
+        let previous = build_report(previous, "/unused")
+            .files
+            .into_iter()
+            .flat_map(|file| file.diagnostics)
+            .collect::<Vec<_>>();
+
+        let (merged, unknown) = merge_incremental(
+            previous.clone(),
+            parse_build_output(&lines(scenario(1).0)),
+            &outputs,
+            &states,
+            &projects,
+            false,
+        );
+
+        assert_eq!(listed(&merged), sample_truth());
+        assert_eq!(unknown, projects);
+
+        let (_, unknown) = merge_incremental(
+            previous.clone(),
+            parse_build_output(&lines(scenario(1).0)),
+            &outputs,
+            &states,
+            &projects,
+            true,
+        );
+        assert!(unknown.is_empty());
+
+        // A project that printed a source diagnostic compiled, whatever its outputs say.
+        let (_, unknown) = merge_incremental(
+            previous,
+            parse_build_output(&lines(scenario(2).0)),
+            &outputs,
+            &states,
+            &projects,
+            false,
+        );
+        assert!(!unknown.contains(&format!("{SAMPLE_DIRECTORY}/Lib/Lib.csproj")));
+        assert_eq!(unknown.len(), 3);
+    }
+
+    #[test]
+    fn a_partly_unknown_multi_targeted_project_is_unknown() {
+        // Synthetic: one output compiled, the other unknown.
+        let project = "/s/Multi/Multi.csproj".to_string();
+        let outputs = vec![
+            output("Multi", "/s/Multi/bin/net10.0/Multi.dll"),
+            output("Multi", "/s/Multi/bin/net11.0/Multi.dll"),
+        ];
+        let states = HashMap::from([
+            (
+                "/s/Multi/bin/net10.0/Multi.dll".to_string(),
+                OutputState::Compiled,
+            ),
+            (
+                "/s/Multi/bin/net11.0/Multi.dll".to_string(),
+                OutputState::Unknown,
+            ),
+        ]);
+
+        let (_, unknown) = merge_incremental(
+            Vec::new(),
+            Vec::new(),
+            &outputs,
+            &states,
+            std::slice::from_ref(&project),
+            false,
+        );
+
+        assert_eq!(unknown, vec![project]);
+    }
+
+    #[test]
+    fn build_summary_says_how_many_projects_are_unknown() {
+        let mut outcome = outcome(Some(0), 0, 38);
+        assert_eq!(build_summary(&outcome), "Build succeeded: 38 warnings");
+
+        outcome.unknown_projects = 1;
+        assert_eq!(
+            build_summary(&outcome),
+            "Build succeeded: 38 warnings. 1 project was built outside this list or not seen before, so its warnings may be missing: Rebuild to refresh."
+        );
+
+        outcome.unknown_projects = 19;
+        outcome.hidden = 3;
+        assert_eq!(
+            build_summary(&outcome),
+            "Build succeeded: 38 warnings. 19 projects were built outside this list or not seen before, so their warnings may be missing: Rebuild to refresh. (3 not shown: generated or edited files, or outside this project)"
+        );
+
+        outcome.kept_previous = true;
+        outcome.hidden = 0;
+        assert_eq!(
+            build_summary(&outcome),
+            "Build succeeded: 38 warnings. The problems of the previous build are kept. 19 projects were built outside this list or not seen before, so their warnings may be missing: Rebuild to refresh."
+        );
+    }
+
+    #[test]
+    fn an_output_of_two_same_named_projects_maps_by_directory() {
+        // Synthetic: `A/Tests/Tests.csproj` and `B/Tests/Tests.csproj`; the output lies under B.
+        let a = "/s/A/Tests/Tests.csproj".to_string();
+        let b = "/s/B/Tests/Tests.csproj".to_string();
+        let outputs = vec![output("Tests", "/s/B/Tests/bin/Debug/net11.0/Tests.dll")];
+        let states = HashMap::from([(
+            "/s/B/Tests/bin/Debug/net11.0/Tests.dll".to_string(),
+            OutputState::Compiled,
+        )]);
+        let previous = vec![
+            synthetic_diagnostic("/s/A/Tests/A.cs", "CS0001", Some(&a), position(1, 1)),
+            synthetic_diagnostic("/s/B/Tests/B.cs", "CS0002", Some(&b), position(1, 1)),
+        ];
+
+        let (merged, _) =
+            merge_incremental(previous, Vec::new(), &outputs, &states, &[a, b], false);
+
+        assert_eq!(
+            merged.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(),
+            vec!["CS0001"]
+        );
+
+        // An output under neither directory is ignored, so the project is not compiled.
+        let outputs = vec![output("Tests", "/elsewhere/Tests.dll")];
+        let (merged, _) = merge_incremental(
+            merged,
+            Vec::new(),
+            &outputs,
+            &HashMap::new(),
+            &[
+                "/s/A/Tests/Tests.csproj".to_string(),
+                "/s/B/Tests/Tests.csproj".to_string(),
+            ],
+            false,
+        );
+        assert_eq!(merged.len(), 1);
+    }
+
+    #[test]
+    fn build_report_keeps_the_project_of_a_repeat() {
+        // Synthetic: the same diagnostic printed first without and then with the suffix.
+        let report = build_report(
+            parse_build_output(&lines(
+                "/p/a.cs(1,2): warning CS0001: m\n\
+                 /p/a.cs(1,2): warning CS0001: m [/p/x.csproj]",
+            )),
+            "/p",
+        );
+
+        assert_eq!(report.warnings, 1);
+        assert_eq!(
+            report.files[0].diagnostics[0].project.as_deref(),
+            Some("/p/x.csproj")
+        );
+    }
+
+    #[test]
+    fn the_target_touch_build_prints_only_the_project_that_compiled() {
+        let diagnostics = parse_build_output(&lines(TARGET_TOUCH_CRM));
+        let distinct: HashSet<_> = diagnostics.iter().map(identity).collect();
+        let crm: Vec<_> = distinct
+            .iter()
+            .filter(|(_, _, _, code, _)| code.starts_with("CS"))
+            .collect();
+
+        assert_eq!(distinct.len(), 160);
+        assert_eq!(crm.len(), 121);
+        assert!(
+            diagnostics
+                .iter()
+                .filter(|diagnostic| diagnostic.code.starts_with("CS"))
+                .all(|diagnostic| owner(diagnostic)
+                    .is_some_and(|project| project.ends_with("/VendorSmart.Core.CRM.csproj")))
+        );
+        assert_eq!(parse_built_outputs(&lines(TARGET_TOUCH_CRM)).len(), 19);
+        let changed = changed_dlls(TARGET_TOUCH_CRM_DLLS, "/t");
+        assert_eq!(
+            changed,
+            vec!["/t/VendorSmart.Core.CRM/bin/Debug/net11.0/VendorSmart.Core.CRM.dll"]
+        );
+    }
+
+    /// Run with `dn test dotnet -- --ignored`. The full rebuild log is 1.9 MB and is not copied into
+    /// the fork; `R3_TARGET_REBUILD_LOG` overrides its path.
+    #[test]
+    #[ignore = "reads the 1.9 MB full rebuild log of the target, which is not in the fork"]
+    fn the_real_target_touch_build_gives_the_full_list_back() {
+        // Real: sources `target-rebuild.v-m.log` (Rebuild Solution of zed-dotnet-target, 2165
+        // distinct diagnostics) and the touch and no-op builds copied above.
+        let path = std::env::var("R3_TARGET_REBUILD_LOG")
+            .unwrap_or_else(|_| format!("{PLAN}/design/fixtures/R3/target-rebuild.v-m.log"));
+        let rebuild =
+            std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{path}: {error}"));
+        let outputs = parse_built_outputs(&lines(&rebuild));
+        assert_eq!(outputs.len(), 19);
+        let projects: Vec<String> = outputs
+            .iter()
+            .map(|output| {
+                let directory = output.path.split("/bin/").next().unwrap_or_default();
+                format!("{directory}/{}.csproj", output.project_name)
+            })
+            .collect();
+        let up_to_date = |except: Option<&str>| -> HashMap<String, OutputState> {
+            outputs
+                .iter()
+                .map(|output| {
+                    let state = if except.is_some_and(|name| output.project_name == name) {
+                        OutputState::Compiled
+                    } else {
+                        OutputState::UpToDate
+                    };
+                    (output.path.clone(), state)
+                })
+                .collect()
+        };
+        let (full, unknown) = merge_incremental(
+            Vec::new(),
+            parse_build_output(&lines(&rebuild)),
+            &outputs,
+            &up_to_date(None),
+            &projects,
+            true,
+        );
+        let full = build_report(full, "/unused");
+        assert_eq!(
+            full.files
+                .iter()
+                .map(|file| file.diagnostics.len())
+                .sum::<usize>(),
+            2165
+        );
+        assert!(unknown.is_empty());
+        let full: Vec<BuildDiagnostic> = full
+            .files
+            .into_iter()
+            .flat_map(|file| file.diagnostics)
+            .collect();
+        let identities = |diagnostics: &[BuildDiagnostic]| -> HashSet<_> {
+            diagnostics.iter().map(identity).collect()
+        };
+
+        let touch_outputs = parse_built_outputs(&lines(TARGET_TOUCH_CRM));
+        let (merged, unknown) = merge_incremental(
+            full.clone(),
+            parse_build_output(&lines(TARGET_TOUCH_CRM)),
+            &touch_outputs,
+            &up_to_date(Some("VendorSmart.Core.CRM")),
+            &projects,
+            false,
+        );
+        let merged = build_report(merged, "/unused");
+        let merged: Vec<BuildDiagnostic> = merged
+            .files
+            .into_iter()
+            .flat_map(|file| file.diagnostics)
+            .collect();
+        assert_eq!(merged.len(), 2165);
+        assert_eq!(identities(&merged), identities(&full));
+        assert!(unknown.is_empty());
+
+        let noop_outputs = parse_built_outputs(&lines(TARGET_NOOP));
+        let (after_noop, unknown) = merge_incremental(
+            merged.clone(),
+            parse_build_output(&lines(TARGET_NOOP)),
+            &noop_outputs,
+            &up_to_date(None),
+            &projects,
+            false,
+        );
+        let after_noop = build_report(after_noop, "/unused");
+        assert_eq!(
+            after_noop
+                .files
+                .iter()
+                .map(|file| file.diagnostics.len())
+                .sum::<usize>(),
+            2165
+        );
+        assert!(unknown.is_empty());
+
+        // CRM compiled outside the list: unknown, the list stays.
+        let mut crm_unknown = up_to_date(None);
+        for output in &noop_outputs {
+            if output.project_name == "VendorSmart.Core.CRM" {
+                crm_unknown.insert(output.path.clone(), OutputState::Unknown);
+            }
+        }
+        let (kept, unknown) = merge_incremental(
+            merged,
+            parse_build_output(&lines(TARGET_NOOP)),
+            &noop_outputs,
+            &crm_unknown,
+            &projects,
+            false,
+        );
+        assert_eq!(
+            build_report(kept, "/unused")
+                .files
+                .iter()
+                .map(|file| file.diagnostics.len())
+                .sum::<usize>(),
+            2165
+        );
+        assert_eq!(unknown.len(), 1);
+        assert!(unknown[0].ends_with("/VendorSmart.Core.CRM/VendorSmart.Core.CRM.csproj"));
+
+        // The first build of a session: an empty list, every output unknown.
+        let every_unknown: HashMap<String, OutputState> = noop_outputs
+            .iter()
+            .map(|output| (output.path.clone(), OutputState::Unknown))
+            .collect();
+        let (first, unknown) = merge_incremental(
+            Vec::new(),
+            parse_build_output(&lines(TARGET_NOOP)),
+            &noop_outputs,
+            &every_unknown,
+            &projects,
+            false,
+        );
+        let first = build_report(first, "/unused");
+        assert_eq!(
+            first
+                .files
+                .iter()
+                .map(|file| file.diagnostics.len())
+                .sum::<usize>(),
+            38
+        );
+        assert_eq!(unknown.len(), 19);
+    }
+
+    #[test]
+    fn command_arguments_are_documented() {
+        assert_eq!(
+            build_command_arguments(BuildCommand::Build, "/p/S.slnx"),
+            vec!["build", "/p/S.slnx", "-nologo", "-v", "m", "-tl:off"]
+        );
+        assert_eq!(
+            build_command_arguments(BuildCommand::Rebuild, "/p/S.slnx"),
+            vec![
+                "build",
+                "/p/S.slnx",
+                "-nologo",
+                "-v",
+                "m",
+                "-tl:off",
+                "--no-incremental"
+            ]
+        );
+        assert_eq!(
+            build_command_arguments(BuildCommand::Clean, "/p/S.slnx"),
+            vec!["clean", "/p/S.slnx", "-nologo", "-v", "m", "-tl:off"]
+        );
+    }
+
+    #[test]
+    fn clean_summary_names_the_exit_code() {
+        assert_eq!(clean_summary(Some(0)), "Clean succeeded");
+        assert_eq!(
+            clean_summary(Some(1)),
+            "Clean failed: dotnet clean exited with code 1"
+        );
+        assert_eq!(
+            clean_summary(None),
+            "Clean failed: dotnet clean did not report an exit code"
+        );
+    }
+    // Added by the TEST stage (round 2): malformed and degenerate input of the merge and the
+    // output parser. All synthetic.
+    #[test]
+    fn built_outputs_survive_crlf_and_trailing_blanks_and_reject_directories() {
+        let parsed = parse_built_outputs(&lines(
+            "  A -> /p/A/bin/A.dll\r\n  B ->   /p/B/bin/B.dll   \r\n  C -> /p/C/bin/\r\n  D -> \r\n  -> /p/E.dll\r\n",
+        ));
+        let names: Vec<&str> = parsed.iter().map(|o| o.project_name.as_str()).collect();
+        assert_eq!(names, ["A", "B"]);
+        assert_eq!(parsed[1].path, "/p/B/bin/B.dll");
+    }
+
+    #[test]
+    fn merge_with_nothing_at_all_returns_nothing() {
+        let (merged, unknown) =
+            merge_incremental(Vec::new(), Vec::new(), &[], &HashMap::new(), &[], false);
+        assert!(merged.is_empty());
+        assert!(unknown.is_empty());
+    }
+
+    #[test]
+    fn an_output_without_a_state_is_unknown_and_keeps_the_entries() {
+        let project = "/p/A/A.csproj".to_string();
+        let previous = vec![synthetic_diagnostic(
+            "/p/A/A.cs",
+            "CS0001",
+            Some(&project),
+            position(1, 1),
+        )];
+
+        let (merged, unknown) = merge_incremental(
+            previous.clone(),
+            Vec::new(),
+            &[output("A", "/p/A/bin/A.dll")],
+            &HashMap::new(),
+            std::slice::from_ref(&project),
+            false,
+        );
+
+        assert_eq!(merged, previous);
+        assert_eq!(unknown, vec![project]);
+    }
+
+    #[test]
+    fn an_output_that_no_project_file_claims_is_ignored() {
+        let project = "/p/A/A.csproj".to_string();
+        let previous = vec![synthetic_diagnostic(
+            "/p/A/A.cs",
+            "CS0001",
+            Some(&project),
+            position(1, 1),
+        )];
+        let mut states = HashMap::new();
+        states.insert("/elsewhere/Z/bin/Z.dll".to_string(), OutputState::Compiled);
+
+        let (merged, unknown) = merge_incremental(
+            previous.clone(),
+            Vec::new(),
+            &[output("Z", "/elsewhere/Z/bin/Z.dll")],
+            &states,
+            &[project],
+            false,
+        );
+
+        assert_eq!(merged, previous);
+        assert!(unknown.is_empty());
     }
 }
