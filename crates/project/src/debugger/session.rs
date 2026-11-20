@@ -755,6 +755,8 @@ pub struct Session {
     // dotnet-fork:
     last_stop_reason: Option<dap::StoppedEventReason>,
     // dotnet-fork:
+    stop_count: u64,
+    // dotnet-fork:
     /// The thread of the latest `stopped` event, `None` when that event did not name one.
     last_stop_thread: Option<ThreadId>,
     id: SessionId,
@@ -936,6 +938,8 @@ impl Session {
                 last_stopped_thread: None,
                 // dotnet-fork:
                 last_stop_reason: None,
+                // dotnet-fork:
+                stop_count: 0,
                 // dotnet-fork:
                 last_stop_thread: None,
                 active_snapshot: Default::default(),
@@ -1646,6 +1650,8 @@ impl Session {
         // dotnet-fork:
         self.last_stop_reason = Some(event.reason.clone());
         // dotnet-fork:
+        self.stop_count += 1;
+        // dotnet-fork:
         self.last_stop_thread = event.thread_id.map(ThreadId);
         self.state.stopped();
         // todo(debugger): Find a clean way to get around the clone
@@ -2343,6 +2349,8 @@ impl Session {
 
     fn on_continue_response(
         thread_id: ThreadId,
+        // dotnet-fork:
+        stop_count: u64,
     ) -> impl FnOnce(
         &mut Self,
         Result<dap::ContinueResponse>,
@@ -2350,6 +2358,8 @@ impl Session {
     ) -> Option<dap::ContinueResponse>
     + 'static {
         move |this, response, cx| match response.log_err() {
+            // dotnet-fork:
+            Some(response) if this.stop_count != stop_count => Some(response),
             Some(response) => {
                 if response.all_threads_continued.unwrap_or(true) {
                     this.active_snapshot.thread_states.continue_all_threads();
@@ -2535,6 +2545,8 @@ impl Session {
     ) {
         self.select_historic_snapshot(None, cx);
 
+        // dotnet-fork:
+        let stop_count = self.stop_count;
         self.active_snapshot
             .thread_states
             .continue_thread(thread_id);
@@ -2545,7 +2557,8 @@ impl Session {
                     single_thread,
                 },
             },
-            Self::on_continue_response(thread_id),
+            // dotnet-fork:
+            Self::on_continue_response(thread_id, stop_count),
             cx,
         )
         .detach();

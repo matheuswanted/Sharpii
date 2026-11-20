@@ -509,6 +509,10 @@
   // Whether to use additional LSP queries to format (and amend) the code after
   // every "trigger" symbol input, defined by LSP server capabilities.
   "use_on_type_format": true,
+  // dotnet-fork:
+  // Whether breakpoints and the execution arrow in the gutter can be dragged to another line
+  // while debugging. Set it per language: `"languages": { "Rust": { "debugger_gutter_drag": true } }`.
+  "debugger_gutter_drag": false,
   // Whether to automatically add matching closing characters when typing
   // opening parenthesis, bracket, brace, single or double quote characters.
   // For example, when you type '(', Zed will add a closing ) at the correct position.
@@ -2502,6 +2506,8 @@
     },
     "CSharp": {
       "language_servers": ["roslyn", "!csharp-ls", "!omnisharp", "..."],
+      // dotnet-fork:
+      "debugger_gutter_drag": true,
     },
     "CSS": {
       "prettier": {

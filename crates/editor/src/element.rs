@@ -9786,8 +9786,19 @@ impl Element for EditorElement {
                     }
 
                     // dotnet-fork:
-                    let debug_gutter_items =
-                        self.layout_debug_gutter(&gutter, &breakpoint_rows, window, cx);
+                    let no_run_buttons = HashSet::default();
+                    // dotnet-fork:
+                    let debug_gutter_items = self.layout_debug_gutter(
+                        &gutter,
+                        &breakpoint_rows,
+                        if gutter_settings.runnables {
+                            &run_indicator_rows
+                        } else {
+                            &no_run_buttons
+                        },
+                        window,
+                        cx,
+                    );
 
                     let git_gutter_width = Self::gutter_strip_width(line_height, cx)
                         + gutter_dimensions
