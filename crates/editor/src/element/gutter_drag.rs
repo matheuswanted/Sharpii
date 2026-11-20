@@ -1,4 +1,4 @@
-use collections::HashMap;
+use collections::{HashMap, HashSet};
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement as _, MouseButton, MouseMoveEvent,
     MouseUpEvent, ParentElement as _, Pixels, Window,
@@ -14,10 +14,8 @@ use crate::{
     ActiveDebugLine, DisplayPoint, DisplayRow, Editor, EditorSnapshot, SelectionEffects,
     actions::SetNextStatement, display_map::ToDisplayPoint,
 };
-use language::Point;
+use language::{Point, language_settings::LanguageSettings};
 use sum_tree::Bias;
-
-const CSHARP: &str = "CSharp";
 
 #[derive(Clone, Debug)]
 pub(crate) enum GutterDragSource {
@@ -80,13 +78,11 @@ impl Editor {
         });
     }
 
-    /// Breakpoint drag and the execution arrow exist only in an editor of one C# buffer.
+    /// Breakpoint drag and the execution arrow drag exist only in an editor of one buffer whose language
+    /// has `debugger_gutter_drag` on.
     pub(super) fn gutter_drag_enabled(&self, cx: &gpui::App) -> bool {
         self.buffer.read(cx).as_singleton().is_some_and(|buffer| {
-            buffer
-                .read(cx)
-                .language()
-                .is_some_and(|language| language.name().as_ref() == CSHARP)
+            LanguageSettings::for_buffer(buffer.read(cx), cx).debugger_gutter_drag
         })
     }
 
@@ -382,6 +378,7 @@ impl EditorElement {
         &self,
         gutter: &Gutter<'_>,
         breakpoint_rows: &HashMap<DisplayRow, (Anchor, Breakpoint, Option<BreakpointSessionState>)>,
+        run_button_rows: &HashSet<DisplayRow>,
         window: &mut Window,
         cx: &mut gpui::App,
     ) -> Vec<AnyElement> {
@@ -390,10 +387,10 @@ impl EditorElement {
         }
         self.editor.update(cx, |editor, cx| {
             let mut items = Vec::new();
-            let enabled = editor.gutter_drag_enabled(cx);
+            // A run button owns its gutter slot, as it does for a breakpoint; the row highlight still marks the stop.
             if let Some(row) = editor
                 .execution_arrow_row(gutter.snapshot, cx)
-                .filter(|_| enabled)
+                .filter(|row| !run_button_rows.contains(row))
             {
                 let draggable = editor.draggable_arrow_row(gutter.snapshot, cx) == Some(row);
                 let color = arrow_color(
@@ -475,7 +472,11 @@ impl EditorElement {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{EditorMode, RowHighlightOptions, actions::Cancel, editor_tests::init_test};
+    use crate::{
+        EditorMode, RowHighlightOptions,
+        actions::Cancel,
+        editor_tests::{init_test, update_test_language_settings},
+    };
     use gpui::{AppContext as _, Entity, Modifiers, TestAppContext, VisualTestContext};
     use multi_buffer::{MultiBuffer, PathKey};
     use project::{
@@ -577,8 +578,31 @@ mod tests {
         )
     }
 
+    /// `SettingsStore::test` drops the `languages` of default.json, so the per-language defaults of
+    /// the real file are installed here: C# gets `debugger_gutter_drag` from default.json itself.
+    fn use_production_language_defaults(cx: &mut TestAppContext) {
+        use settings::RootUserSettings as _;
+        let production =
+            settings::SettingsContent::parse_json_with_comments(&settings::default_settings())
+                .expect("default.json parses");
+        let languages = production.project.all_languages.languages;
+        update_test_language_settings(cx, &move |settings| {
+            settings.languages = languages.clone();
+        });
+    }
+
+    fn buffer_language_allows_drag(
+        buffer: &Entity<language::Buffer>,
+        cx: &mut VisualTestContext,
+    ) -> bool {
+        buffer.read_with(cx, |buffer, cx| {
+            LanguageSettings::for_buffer(buffer, cx).debugger_gutter_drag
+        })
+    }
+
     async fn csharp_editor(cx: &mut TestAppContext) -> (Fixture, &mut VisualTestContext) {
         init_test(cx, |_| {});
+        use_production_language_defaults(cx);
         editor_in_language(cx, "CSharp").await
     }
 
@@ -969,6 +993,7 @@ mod tests {
     #[gpui::test]
     async fn no_drag_starts_in_a_multibuffer(cx: &mut TestAppContext) {
         init_test(cx, |_| {});
+        use_production_language_defaults(cx);
         let (project, buffer, _path) = project_with_buffer(cx, "CSharp").await;
         let window =
             cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
@@ -998,6 +1023,7 @@ mod tests {
             )
         });
         cx.run_until_parked();
+        assert!(buffer_language_allows_drag(&buffer, cx));
         assert!(editor.read_with(cx, |editor, cx| !editor.gutter_drag_enabled(cx)));
         highlight_row(&editor, 2, cx);
         set_breakpoint(&editor, 3, Breakpoint::new_standard(), cx);
@@ -1007,7 +1033,10 @@ mod tests {
         });
 
         assert_eq!(drag_state(&editor, cx), None);
-        assert!(cx.debug_bounds("execution_arrow").is_none());
+        assert!(
+            cx.debug_bounds("execution_arrow").is_some(),
+            "the arrow is drawn, it just cannot be dragged"
+        );
         assert!(
             cx.debug_bounds("ICON-DebugBreakpoint").is_some(),
             "the breakpoint is drawn"
@@ -1020,6 +1049,7 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         init_test(cx, |_| {});
+        use_production_language_defaults(cx);
         let (project, buffer, path) = project_with_buffer(cx, "CSharp").await;
         let window =
             cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
@@ -1200,6 +1230,98 @@ mod tests {
         assert!(cx.debug_bounds("execution_arrow").is_none());
     }
 
+    // Synthetic: a runnable with no templates on one row of the C# fixture, enough for the gutter to draw a run button.
+    fn add_runnable(
+        editor: &Entity<Editor>,
+        buffer: &Entity<language::Buffer>,
+        row: u32,
+        cx: &mut VisualTestContext,
+    ) {
+        editor.update_in(cx, |editor, _, cx| {
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            let offset = snapshot.point_to_offset(Point::new(row, 0));
+            editor.runnables.insert(
+                buffer.read(cx).remote_id(),
+                row,
+                buffer.read(cx).version(),
+                crate::runnables::RunnableTasks {
+                    templates: Vec::new(),
+                    offset: snapshot.anchor_before(offset),
+                    column: 0,
+                    extra_variables: HashMap::default(),
+                    context_range: multi_buffer::BufferOffset(offset.0)
+                        ..multi_buffer::BufferOffset(offset.0),
+                },
+            );
+            cx.notify();
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    async fn the_arrow_leaves_a_row_that_has_a_run_button_to_the_button(cx: &mut TestAppContext) {
+        let (fixture, cx) = csharp_editor(cx).await;
+        let Fixture { editor, buffer, .. } = &fixture;
+        add_runnable(editor, buffer, 5, cx);
+        assert!(
+            cx.debug_bounds("ICON-PlayOutlined").is_some(),
+            "the run button is drawn on row 5"
+        );
+
+        highlight_row(editor, 5, cx);
+        assert!(cx.debug_bounds("execution_arrow").is_none());
+        assert!(cx.debug_bounds("ICON-PlayOutlined").is_some());
+
+        editor.update_in(cx, |editor, _, _| {
+            editor.clear_row_highlights::<ActiveDebugLine>()
+        });
+        highlight_row(editor, 6, cx);
+        assert!(cx.debug_bounds("execution_arrow").is_some());
+    }
+
+    // TEST stage R2: with `gutter.runnables` off no run button is drawn, so the arrow keeps its row
+    // even where a runnable exists (the rule must follow the setting, not the runnable).
+    #[gpui::test]
+    async fn the_arrow_stays_on_a_runnable_row_when_run_buttons_are_off(cx: &mut TestAppContext) {
+        let (fixture, cx) = csharp_editor(cx).await;
+        let Fixture { editor, buffer, .. } = &fixture;
+        add_runnable(editor, buffer, 5, cx);
+        crate::editor_tests::update_test_editor_settings(cx, &|settings| {
+            settings.gutter.get_or_insert_default().runnables = Some(false);
+        });
+        cx.run_until_parked();
+
+        highlight_row(editor, 5, cx);
+
+        assert!(cx.debug_bounds("ICON-PlayOutlined").is_none());
+        assert!(cx.debug_bounds("execution_arrow").is_some());
+    }
+
+    // TEST stage R2: with the production languages installed, a language that default.json does not
+    // list (Rust here) still resolves drag off from the top-level default.
+    #[gpui::test]
+    async fn an_unlisted_language_does_not_drag_with_the_production_defaults(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx, |_| {});
+        use_production_language_defaults(cx);
+        let (fixture, cx) = editor_in_language(cx, "Rust").await;
+        let Fixture {
+            editor,
+            buffer,
+            path,
+        } = &fixture;
+        assert!(!buffer_language_allows_drag(buffer, cx));
+        set_breakpoint(editor, 1, conditional(), cx);
+        assert!(cx.debug_bounds("breakpoint_drag").is_none());
+
+        press(editor, 1, cx);
+        drag_over(editor, 4, cx);
+        release_on(editor, 4, cx);
+
+        assert_eq!(breakpoints(editor, path, cx), vec![(1, conditional())]);
+    }
+
     #[gpui::test]
     async fn breakpoint_icon_keeps_its_slot(cx: &mut TestAppContext) {
         let (fixture, cx) = csharp_editor(cx).await;
@@ -1223,14 +1345,39 @@ mod tests {
         assert_eq!(wrapper.origin.x, gutter_x + strip + gpui::px(2.));
     }
 
+    fn drag_setting(
+        language: &str,
+        value: bool,
+    ) -> impl Fn(&mut settings::AllLanguageSettingsContent) {
+        let language = language.to_string();
+        move |settings| {
+            settings
+                .languages
+                .0
+                .entry(language.clone())
+                .or_default()
+                .debugger_gutter_drag = Some(value);
+        }
+    }
+
     #[gpui::test]
-    async fn a_buffer_that_is_not_csharp_has_no_arrow_and_no_drag(cx: &mut TestAppContext) {
+    async fn the_arrow_is_drawn_in_a_buffer_of_any_language(cx: &mut TestAppContext) {
         init_test(cx, |_| {});
         // A language named "Rust" with no grammar: only the name is read.
         let (fixture, cx) = editor_in_language(cx, "Rust").await;
-        let Fixture { editor, path, .. } = &fixture;
+        let Fixture { editor, .. } = &fixture;
         highlight_row(editor, 5, cx);
-        assert!(cx.debug_bounds("execution_arrow").is_none());
+        let arrow = cx
+            .debug_bounds("execution_arrow")
+            .expect("the arrow is drawn");
+        assert!(arrow.contains(&icon_at(editor, 5, cx)));
+    }
+
+    #[gpui::test]
+    async fn dragging_is_off_by_default_outside_csharp(cx: &mut TestAppContext) {
+        init_test(cx, |_| {});
+        let (fixture, cx) = editor_in_language(cx, "Rust").await;
+        let Fixture { editor, path, .. } = &fixture;
         set_breakpoint(editor, 1, conditional(), cx);
         assert!(cx.debug_bounds("breakpoint_drag").is_none());
 
@@ -1242,6 +1389,105 @@ mod tests {
         release_on(editor, 4, cx);
 
         assert_eq!(breakpoints(editor, path, cx), vec![(1, conditional())]);
+    }
+
+    #[gpui::test]
+    async fn the_language_setting_turns_dragging_on_outside_csharp(cx: &mut TestAppContext) {
+        init_test(cx, |_| {});
+        update_test_language_settings(cx, &drag_setting("Rust", true));
+        let (fixture, cx) = editor_in_language(cx, "Rust").await;
+        let Fixture { editor, path, .. } = &fixture;
+        set_breakpoint(editor, 1, conditional(), cx);
+        assert!(cx.debug_bounds("breakpoint_drag").is_some());
+
+        press(editor, 1, cx);
+        drag_over(editor, 4, cx);
+        release_on(editor, 4, cx);
+
+        assert_eq!(breakpoints(editor, path, cx), vec![(4, conditional())]);
+    }
+
+    #[gpui::test]
+    async fn csharp_setting_off_overrides_the_default_json_default(cx: &mut TestAppContext) {
+        init_test(cx, |_| {});
+        use_production_language_defaults(cx);
+        let (fixture, cx) = editor_in_language(cx, "CSharp").await;
+        let Fixture { editor, path, .. } = &fixture;
+        set_breakpoint(editor, 1, conditional(), cx);
+        assert!(
+            cx.debug_bounds("breakpoint_drag").is_some(),
+            "C# starts with drag on from default.json"
+        );
+
+        update_test_language_settings(cx, &drag_setting("CSharp", false));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("breakpoint_drag").is_none());
+        press(editor, 1, cx);
+        drag_over(editor, 4, cx);
+        release_on(editor, 4, cx);
+
+        assert_eq!(breakpoints(editor, path, cx), vec![(1, conditional())]);
+    }
+
+    // TEST stage R2: the real assets/settings/default.json (not a copy): off at the top level, on for C#
+    // and for no other language.
+    #[test]
+    fn default_json_turns_drag_on_for_csharp_only() {
+        use settings::RootUserSettings as _;
+        let production =
+            settings::SettingsContent::parse_json_with_comments(&settings::default_settings())
+                .expect("default.json parses");
+        let all = production.project.all_languages;
+
+        assert_eq!(all.defaults.debugger_gutter_drag, Some(false));
+        let on: Vec<_> = all
+            .languages
+            .0
+            .iter()
+            .filter(|(_, language)| language.debugger_gutter_drag == Some(true))
+            .map(|(name, _)| name.as_str())
+            .collect();
+        assert_eq!(on, ["CSharp"]);
+    }
+
+    #[gpui::test]
+    async fn a_multibuffer_never_drags_even_where_the_language_setting_is_on(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx, |_| {});
+        use_production_language_defaults(cx);
+        let (project, buffer, _path) = project_with_buffer(cx, "CSharp").await;
+        let window =
+            cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let cx = VisualTestContext::from_window(*window, cx).into_mut();
+        let (editor, cx) = cx.add_window_view(|window, cx| {
+            let multi_buffer = cx.new(|cx| {
+                let mut multi_buffer = MultiBuffer::new(language::Capability::ReadWrite);
+                let snapshot = buffer.read(cx).snapshot();
+                multi_buffer.set_excerpt_ranges_for_path(
+                    PathKey::sorted(0),
+                    buffer.clone(),
+                    &snapshot,
+                    vec![
+                        multi_buffer::ExcerptRange::new(Point::row_range(0..4)),
+                        multi_buffer::ExcerptRange::new(Point::row_range(8..12)),
+                    ],
+                    cx,
+                );
+                multi_buffer
+            });
+            Editor::new(
+                EditorMode::full(),
+                multi_buffer,
+                Some(project.clone()),
+                window,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+
+        assert!(buffer_language_allows_drag(&buffer, cx));
+        assert!(editor.read_with(cx, |editor, cx| !editor.gutter_drag_enabled(cx)));
     }
 
     #[gpui::test]

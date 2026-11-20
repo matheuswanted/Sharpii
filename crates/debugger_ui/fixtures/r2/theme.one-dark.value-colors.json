@@ -1,0 +1,15 @@
+{
+ "theme": "One Dark",
+ "source": "/Users/matheussantos/Projects/zed-dotnet/assets/themes/one/one.json",
+ "syntax": {
+  "string": "#a1c181ff",
+  "number": "#bf956aff",
+  "boolean": "#bf956aff",
+  "variable": "#acb2beff",
+  "variable.special": "#bf956aff",
+  "type": "#6eb4bfff",
+  "comment": "#5d636fff"
+ },
+ "status.error": "#d07277ff",
+ "text": "#dce0e5ff"
+}

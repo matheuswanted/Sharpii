@@ -810,3 +810,210 @@ async fn a_thread_exit_reported_twice_is_handled(
     harness.add_watch("order.Id");
     assert_eq!(harness.watchers().len(), 1);
 }
+
+// R2: a failed watch while the program runs, and the colour of values.
+// Real: the answer of sharpdbg to `evaluate` with the frame of an earlier stop, sent right after `continue`,
+// captured by /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R2/dap/capture_running_eval.py
+// (source in /Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/R2/SOURCES.txt).
+const STALE_FRAME: &str =
+    include_str!("../../fixtures/r2/dap.sharpdbg.evaluate-stale-frame-after-continue.json");
+// Real: `variable.special`, `status.error` and `text` of the theme files named in each fixture's `source`
+// (Catppuccin Mocha from the owner's extension dir, One Dark from assets/themes/one/one.json).
+const CATPPUCCIN_MOCHA: &str =
+    include_str!("../../fixtures/r2/theme.catppuccin-mocha.value-colors.json");
+const ONE_DARK: &str = include_str!("../../fixtures/r2/theme.one-dark.value-colors.json");
+
+#[gpui::test]
+async fn a_failed_watch_says_it_is_not_available_while_the_program_runs(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    let mut harness = started(executor, cx).await;
+    let message = evaluate_message(STALE_FRAME, "after_continue_same_frame");
+    harness
+        .program
+        .lock()
+        .unwrap()
+        .evaluations
+        .insert("count + 1".to_string(), Err(message.clone()));
+    harness.add_watch("count + 1");
+    assert_eq!(harness.row("count + 1", 0).1, message);
+
+    harness
+        .client
+        .fake_event(Events::Continued(dap::ContinuedEvent {
+            thread_id: THREAD,
+            all_threads_continued: Some(true),
+        }))
+        .await;
+    harness.cx.run_until_parked();
+
+    assert_eq!(
+        harness.row("count + 1", 0).1,
+        crate::session::running::variable_list::WATCH_UNAVAILABLE_WHILE_RUNNING
+    );
+    assert_eq!(harness.watchers()[0].2, Some(message));
+}
+
+#[gpui::test]
+async fn a_failed_watch_of_a_program_that_has_exited_does_not_say_it_is_running(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    let mut harness = started(executor, cx).await;
+    let message = evaluate_message(STALE_FRAME, "after_continue_same_frame");
+    harness
+        .program
+        .lock()
+        .unwrap()
+        .evaluations
+        .insert("count + 1".to_string(), Err(message));
+    harness.add_watch("count + 1");
+
+    harness
+        .client
+        .fake_event(Events::Thread(ThreadEvent {
+            reason: ThreadEventReason::Exited,
+            thread_id: THREAD,
+        }))
+        .await;
+    harness.cx.run_until_parked();
+
+    assert_eq!(
+        harness.row("count + 1", 0).1,
+        crate::session::running::variable_list::WATCH_UNAVAILABLE
+    );
+}
+
+#[gpui::test]
+async fn a_watch_that_was_unavailable_shows_its_value_at_the_next_stop(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    let mut harness = started(executor, cx).await;
+    let message = evaluate_message(STALE_FRAME, "after_continue_same_frame");
+    harness
+        .program
+        .lock()
+        .unwrap()
+        .evaluations
+        .insert("count + 1".to_string(), Err(message));
+    harness.add_watch("count + 1");
+    harness
+        .client
+        .fake_event(Events::Continued(dap::ContinuedEvent {
+            thread_id: THREAD,
+            all_threads_continued: Some(true),
+        }))
+        .await;
+    harness.cx.run_until_parked();
+    harness.program.lock().unwrap().evaluations.insert(
+        "count + 1".to_string(),
+        Ok(evaluate_body(STALE_FRAME, "while_stopped")),
+    );
+
+    harness.stop_again().await;
+
+    assert_eq!(harness.row("count + 1", 0).1, "3");
+    assert_eq!(harness.watchers()[0].2, None);
+}
+
+fn theme_color(theme: &serde_json::Value, value: &serde_json::Value) -> gpui::Hsla {
+    let hex = value
+        .as_str()
+        .expect("a hex colour")
+        .trim_start_matches('#');
+    let digits = u32::from_str_radix(hex, 16).expect("hex digits");
+    match hex.len() {
+        6 => gpui::rgb(digits).into(),
+        8 => gpui::rgba(digits).into(),
+        _ => panic!("unexpected colour in {}", theme["theme"]),
+    }
+}
+
+#[test]
+fn object_values_are_not_drawn_in_the_error_colour() {
+    use crate::session::running::variable_list::not_the_error_color;
+    let theme: serde_json::Value = serde_json::from_str(CATPPUCCIN_MOCHA).expect("theme fixture");
+    let special = theme_color(&theme, &theme["syntax"]["variable.special"]);
+    let error = theme_color(&theme, &theme["status.error"]);
+    let text = theme_color(&theme, &theme["text"]);
+    let string = theme_color(&theme, &theme["syntax"]["string"]);
+
+    assert_eq!(special, error, "in this theme objects are the error red");
+    assert_eq!(not_the_error_color(special, error, text), text);
+    assert_eq!(not_the_error_color(string, error, text), string);
+}
+
+#[test]
+fn a_theme_whose_special_colour_differs_from_error_keeps_it() {
+    use crate::session::running::variable_list::not_the_error_color;
+    let theme: serde_json::Value = serde_json::from_str(ONE_DARK).expect("theme fixture");
+    let special = theme_color(&theme, &theme["syntax"]["variable.special"]);
+    let error = theme_color(&theme, &theme["status.error"]);
+    let text = theme_color(&theme, &theme["text"]);
+
+    assert_ne!(special, error);
+    assert_eq!(not_the_error_color(special, error, text), special);
+}
+
+// Synthetic: the active theme with `variable.special` set to `special`, or to the theme's own `error`
+// colour when `None` (the Catppuccin situation). Returns `error` and `text`.
+fn set_special_colour(
+    harness: &mut Harness,
+    special: Option<gpui::Hsla>,
+) -> (gpui::Hsla, gpui::Hsla) {
+    use theme::{ActiveTheme as _, GlobalTheme};
+    harness.cx.update(|_, cx| {
+        let mut theme = (**cx.theme()).clone();
+        let error = theme.styles.status.error;
+        theme.styles.syntax = theme::SyntaxTheme::merge(
+            theme.styles.syntax.clone(),
+            vec![(
+                "variable.special".to_string(),
+                gpui::HighlightStyle {
+                    color: Some(special.unwrap_or(error)),
+                    ..Default::default()
+                },
+            )],
+        );
+        let text = theme.styles.colors.text;
+        GlobalTheme::update_theme(cx, std::sync::Arc::new(theme));
+        (error, text)
+    })
+}
+
+#[gpui::test]
+async fn an_object_value_row_is_not_drawn_in_the_error_colour(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    let mut harness = started(executor, cx).await;
+    let (error, text) = set_special_colour(&mut harness, None);
+    let list = harness.list();
+
+    let color = list.update(&mut harness.cx, |list, cx| {
+        list.value_color_of("{DebugVarsApp.Person}", cx)
+    });
+
+    assert_ne!(color, Some(error));
+    assert_eq!(color, Some(text));
+}
+
+#[gpui::test]
+async fn an_object_value_row_keeps_its_colour_when_the_theme_does_not_clash(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    let mut harness = started(executor, cx).await;
+    let special = gpui::hsla(0.6, 0.5, 0.5, 1.0);
+    let (error, _) = set_special_colour(&mut harness, Some(special));
+    assert_ne!(special, error);
+    let list = harness.list();
+
+    let color = list.update(&mut harness.cx, |list, cx| {
+        list.value_color_of("{DebugVarsApp.Person}", cx)
+    });
+
+    assert_eq!(color, Some(special));
+}

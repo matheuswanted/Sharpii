@@ -1,0 +1,41 @@
+{
+ "frame_id": 1,
+ "note": "evaluate answers with the frameId of a stop, one while stopped, then one sent right after `continue`",
+ "while_stopped": {
+  "seq": 18,
+  "type": "response",
+  "request_seq": 7,
+  "success": true,
+  "command": "evaluate",
+  "body": {
+   "result": "3",
+   "type": "int",
+   "variablesReference": 0
+  }
+ },
+ "continue_response": {
+  "seq": 20,
+  "type": "response",
+  "request_seq": 8,
+  "success": true,
+  "command": "continue",
+  "body": {
+   "allThreadsContinued": true
+  }
+ },
+ "after_continue_same_frame": {
+  "seq": 24,
+  "type": "response",
+  "request_seq": 9,
+  "success": false,
+  "command": "evaluate",
+  "message": "Failed to evaluate expression: Frame ID does not exist",
+  "body": {
+   "error": {
+    "id": 0,
+    "format": "Failed to evaluate expression: Frame ID does not exist",
+    "showUser": false
+   }
+  }
+ }
+}

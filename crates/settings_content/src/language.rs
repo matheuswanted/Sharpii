@@ -761,6 +761,12 @@ pub struct LanguageSettingsContent {
     ///
     /// Default: true
     pub use_on_type_format: Option<bool>,
+    // dotnet-fork:
+    /// Whether breakpoints and the execution arrow in the gutter can be dragged to another line
+    /// while debugging this language.
+    ///
+    /// Default: false (true for C#)
+    pub debugger_gutter_drag: Option<bool>,
     /// Which code actions to run on save before the formatter.
     /// These are not run if formatting is off.
     ///

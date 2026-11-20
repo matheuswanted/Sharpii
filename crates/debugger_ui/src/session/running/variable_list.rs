@@ -22,7 +22,7 @@ use itertools::Itertools;
 use menu::{SelectFirst, SelectLast, SelectNext, SelectPrevious};
 use project::debugger::{
     dap_command::DataBreakpointContext,
-    session::{Session, SessionEvent, Watcher},
+    session::{Session, SessionEvent, ThreadStatus, Watcher},
 };
 use std::{collections::HashMap, ops::Range, sync::Arc};
 // dotnet-fork:
@@ -202,6 +202,19 @@ impl ListEntry {
         SharedString::from(id).into()
     }
 }
+
+// dotnet-fork:
+/// A value is never drawn in the colour that marks an error: some themes (Catppuccin) give
+/// `variable.special`, the colour of every object value, the same red as `error`.
+pub(crate) fn not_the_error_color(color: Hsla, error: Hsla, text: Hsla) -> Hsla {
+    if color == error { text } else { color }
+}
+
+// dotnet-fork:
+pub(crate) const WATCH_UNAVAILABLE_WHILE_RUNNING: &str = "not available while running";
+
+// dotnet-fork:
+pub(crate) const WATCH_UNAVAILABLE: &str = "not available";
 
 struct VariableColor {
     name: Option<Hsla>,
@@ -1474,6 +1487,38 @@ impl VariableList {
     }
 
     // dotnet-fork:
+    /// What a watch row shows as its value. A failed watch shows the adapter's error, except while no
+    /// thread is stopped: an answer to a frame that has gone says nothing about the expression.
+    fn watcher_text(&self, watcher: &Watcher, cx: &App) -> String {
+        match &watcher.error {
+            Some(_) if self.disabled => {
+                let running = self
+                    .weak_running
+                    .read_with(cx, |running, cx| running.thread_status(cx))
+                    .ok()
+                    .flatten()
+                    .is_some_and(|status| {
+                        matches!(status, ThreadStatus::Running | ThreadStatus::Stepping)
+                    });
+                if running {
+                    WATCH_UNAVAILABLE_WHILE_RUNNING.to_string()
+                } else {
+                    WATCH_UNAVAILABLE.to_string()
+                }
+            }
+            Some(error) => error.to_string(),
+            None => watcher.value.to_string(),
+        }
+    }
+
+    // dotnet-fork:
+    /// The colour a value is drawn in, as `variable_color` picks it for the current theme.
+    #[cfg(test)]
+    pub(crate) fn value_color_of(&self, value: &str, cx: &Context<Self>) -> Option<Hsla> {
+        self.variable_color(None, value, None, cx).value
+    }
+
+    // dotnet-fork:
     /// For each row: name, the value as shown (summary or value), the type suffix and the pin mark.
     #[cfg(test)]
     pub(crate) fn row_displays(&self, cx: &App) -> Vec<(String, String, Option<String>, bool)> {
@@ -1484,9 +1529,7 @@ impl VariableList {
                 let display = self.row_display(entry, state, cx);
                 let value = match &entry.entry {
                     DapEntry::Variable(variable) => variable.value.clone(),
-                    DapEntry::Watcher(watcher) => {
-                        watcher.error.as_ref().unwrap_or(&watcher.value).to_string()
-                    }
+                    DapEntry::Watcher(watcher) => self.watcher_text(watcher, cx),
                     DapEntry::Scope(_) => String::new(),
                 };
                 Some((
@@ -1653,6 +1696,10 @@ impl VariableList {
             .or_else(|| {
                 syntax_color_for(Self::syntax_token_for_value(value, type_hint))
                     .or_else(|| syntax_color_for("variable.special"))
+            })
+            // dotnet-fork:
+            .map(|color| {
+                not_the_error_color(color, cx.theme().status().error, cx.theme().colors().text)
             });
 
         VariableColor { name, value }
@@ -1942,7 +1989,7 @@ impl VariableList {
                             entry,
                             &variable_color,
                             // dotnet-fork:
-                            watcher.error.as_ref().unwrap_or(&watcher.value).to_string(),
+                            self.watcher_text(watcher, cx),
                             display.summary,
                             display.suffix.is_some(),
                             cx,

@@ -46,6 +46,9 @@ mod variable_pins;
 // dotnet-fork:
 #[cfg(test)]
 mod watches;
+// dotnet-fork:
+#[cfg(test)]
+mod continue_race;
 
 pub fn init_test(cx: &mut gpui::TestAppContext) {
     #[cfg(test)]

@@ -8,7 +8,7 @@ use dap::{
     client::DebugAdapterClient,
     requests::{Goto, GotoTargets, Initialize, Scopes, StackTrace, Threads},
 };
-use editor::{Editor, actions::SetNextStatement};
+use editor::{Editor, ToPoint as _, actions::SetNextStatement};
 use gpui::{
     BackgroundExecutor, Entity, Focusable as _, TestAppContext, VisualTestContext, WindowHandle,
 };
@@ -106,6 +106,7 @@ async fn stopped_session(
     cursor_line: u32,
 ) -> (Harness, VisualTestContext) {
     init_test(cx);
+    use_production_language_defaults(cx);
     open_stopped_window(
         executor,
         cx,
@@ -115,6 +116,24 @@ async fn stopped_session(
         cursor_line,
     )
     .await
+}
+
+/// `SettingsStore::test` drops the `languages` of default.json: install them, so C# gets
+/// `debugger_gutter_drag` from the real file.
+fn use_production_language_defaults(cx: &mut TestAppContext) {
+    use gpui::UpdateGlobal as _;
+    use settings::RootUserSettings as _;
+    let production =
+        settings::SettingsContent::parse_json_with_comments(&settings::default_settings())
+            .expect("default.json parses");
+    let languages = production.project.all_languages.languages;
+    cx.update(|cx| {
+        settings::SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, &|content: &mut settings::SettingsContent| {
+                content.project.all_languages.languages = languages.clone();
+            });
+        });
+    });
 }
 
 /// One more project, window and stopped session in the same app. Every project counts its own
@@ -1534,5 +1553,274 @@ async fn dropping_a_breakpoint_on_the_arrow_row_moves_it_and_sends_no_goto(
     release(&mut cx, to);
 
     assert_eq!(breakpoint_rows(&harness, &cx), [7]);
+    assert!(no_requests(&harness));
+}
+
+// R2: Continue after a stop that follows it at once, the arrow in every language, drag per language.
+// Synthetic: the adapter's answers, the `Rust` language with no grammar, the stop events.
+fn session_of(
+    harness: &Harness,
+    cx: &mut VisualTestContext,
+) -> Entity<project::debugger::session::Session> {
+    harness
+        .workspace
+        .update(cx, |multi, _, cx| {
+            multi
+                .workspace()
+                .read(cx)
+                .project()
+                .read(cx)
+                .dap_store()
+                .read(cx)
+                .sessions()
+                .next()
+                .cloned()
+        })
+        .unwrap()
+        .expect("a session")
+}
+
+fn thread_status(
+    session: &Entity<project::debugger::session::Session>,
+    cx: &mut VisualTestContext,
+) -> project::debugger::session::ThreadStatus {
+    session.update(cx, |session, _| {
+        session.thread_status(project::debugger::session::ThreadId(1))
+    })
+}
+
+/// The zero-based rows of the `ActiveDebugLine` highlight and of the breakpoint store's active position.
+fn arrow_and_active_rows(harness: &Harness, cx: &VisualTestContext) -> (Option<u32>, Option<u32>) {
+    harness.editor.read_with(cx, |editor, cx| {
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        let highlighted = editor
+            .highlighted_rows::<editor::ActiveDebugLine>(cx)
+            .next()
+            .map(|(range, _)| range.start.to_point(&snapshot).row);
+        let active = editor
+            .breakpoint_store()
+            .and_then(|store| store.read(cx).active_position().cloned())
+            .map(|frame| {
+                let buffer = editor.buffer().read(cx).as_singleton().expect("one buffer");
+                buffer
+                    .read(cx)
+                    .snapshot()
+                    .summary_for_anchor::<language::Point>(&frame.position)
+                    .row
+            });
+        (highlighted, active)
+    })
+}
+
+/// Continue, then the next stop at `line` straight away, before the client has run: the order in which
+/// the live session can see the `continue` response after the event.
+async fn continue_and_stop_at_once(
+    harness: &Harness,
+    cx: &mut VisualTestContext,
+    line: u64,
+) -> Entity<project::debugger::session::Session> {
+    let session = session_of(harness, cx);
+    let current_line = Arc::new(std::sync::atomic::AtomicU64::new(CURRENT_LINE));
+    harness.client.on_request::<StackTrace, _>({
+        let current_line = current_line.clone();
+        move |_, _| {
+            Ok(dap::StackTraceResponse {
+                stack_frames: vec![frame(
+                    current_line.load(std::sync::atomic::Ordering::SeqCst),
+                )],
+                total_frames: None,
+            })
+        }
+    });
+    harness
+        .client
+        .on_request::<dap::requests::Continue, _>(|_, _| {
+            Ok(dap::ContinueResponse {
+                all_threads_continued: Some(true),
+            })
+        });
+    session.update(cx, |session, cx| {
+        session.continue_program(project::debugger::session::ThreadId(1), cx)
+    });
+    current_line.store(line, std::sync::atomic::Ordering::SeqCst);
+    harness.client.fake_event(stopped_event()).await;
+    cx.run_until_parked();
+    session
+}
+
+#[gpui::test(iterations = 50)]
+async fn a_stop_right_after_continue_keeps_the_stopped_state_and_the_arrow(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    let (harness, mut cx) =
+        stopped_session(executor, cx, true, vec![target(1, 7)], Ok(()), 8).await;
+
+    let session = continue_and_stop_at_once(&harness, &mut cx, 6).await;
+
+    assert_eq!(
+        thread_status(&session, &mut cx),
+        project::debugger::session::ThreadStatus::Stopped
+    );
+    assert_eq!(arrow_and_active_rows(&harness, &cx), (Some(5), Some(5)));
+    assert!(cx.debug_bounds("execution_arrow").is_some());
+}
+
+#[gpui::test(iterations = 50)]
+async fn a_continue_right_after_a_goto_stop_ends_in_the_next_stop(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    let (harness, mut cx) =
+        stopped_session(executor, cx, true, vec![target(1, 7)], Ok(()), 8).await;
+    harness
+        .client
+        .fake_event(dap::messages::Events::Stopped(dap::StoppedEvent {
+            reason: dap::StoppedEventReason::Goto,
+            description: None,
+            thread_id: Some(1),
+            preserve_focus_hint: None,
+            text: None,
+            all_threads_stopped: None,
+            hit_breakpoint_ids: None,
+        }))
+        .await;
+    cx.run_until_parked();
+
+    let session = continue_and_stop_at_once(&harness, &mut cx, 6).await;
+
+    assert_eq!(
+        thread_status(&session, &mut cx),
+        project::debugger::session::ThreadStatus::Stopped
+    );
+    assert_eq!(arrow_and_active_rows(&harness, &cx), (Some(5), Some(5)));
+}
+
+#[gpui::test]
+async fn the_arrow_goes_away_when_the_program_continues(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    let (harness, mut cx) =
+        stopped_session(executor, cx, true, vec![target(1, 7)], Ok(()), 8).await;
+    assert!(cx.debug_bounds("execution_arrow").is_some());
+    let session = session_of(&harness, &mut cx);
+    harness
+        .client
+        .on_request::<dap::requests::Continue, _>(|_, _| {
+            Ok(dap::ContinueResponse {
+                all_threads_continued: Some(true),
+            })
+        });
+
+    session.update(&mut cx, |session, cx| {
+        session.continue_program(project::debugger::session::ThreadId(1), cx)
+    });
+    cx.run_until_parked();
+
+    assert!(cx.debug_bounds("execution_arrow").is_none());
+    assert_eq!(arrow_and_active_rows(&harness, &cx), (None, None));
+}
+
+fn rust() -> Arc<Language> {
+    Arc::new(Language::new(
+        LanguageConfig {
+            name: "Rust".into(),
+            ..Default::default()
+        },
+        None,
+    ))
+}
+
+fn switch_to_rust(harness: &Harness, cx: &mut VisualTestContext) {
+    harness.editor.update_in(cx, |editor, _, cx| {
+        let buffer = editor.buffer().read(cx).as_singleton().unwrap();
+        buffer.update(cx, |buffer, cx| buffer.set_language(Some(rust()), cx));
+    });
+    cx.run_until_parked();
+}
+
+fn set_gutter_drag(cx: &mut VisualTestContext, language: &str, value: bool) {
+    use gpui::UpdateGlobal as _;
+    let language = language.to_string();
+    cx.update(|_, cx| {
+        settings::SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, &|content: &mut settings::SettingsContent| {
+                content
+                    .project
+                    .all_languages
+                    .languages
+                    .0
+                    .entry(language.clone())
+                    .or_default()
+                    .debugger_gutter_drag = Some(value);
+            });
+        });
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+async fn the_arrow_is_draggable_in_another_language_when_the_setting_is_on(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    let (harness, mut cx) =
+        stopped_session(executor, cx, true, vec![target(7, 7)], Ok(()), 8).await;
+    switch_to_rust(&harness, &mut cx);
+    set_gutter_drag(&mut cx, "Rust", true);
+    let (from, to) = (
+        gutter_point(&harness, 7, &cx),
+        gutter_point(&harness, 6, &cx),
+    );
+
+    press_and_move(&mut cx, from, to);
+    assert!(cx.debug_bounds("gutter_drag_ghost").is_some());
+    release(&mut cx, to);
+
+    let calls = harness.calls.lock().unwrap();
+    assert_eq!(calls.targets_lines, [7]);
+    assert_eq!(calls.gotos, [(1, 7)]);
+}
+
+#[gpui::test]
+async fn the_arrow_is_not_draggable_in_another_language_by_default(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    let (harness, mut cx) =
+        stopped_session(executor, cx, true, vec![target(7, 7)], Ok(()), 8).await;
+    switch_to_rust(&harness, &mut cx);
+    let (from, to) = (
+        gutter_point(&harness, 7, &cx),
+        gutter_point(&harness, 6, &cx),
+    );
+
+    press_and_move(&mut cx, from, to);
+    assert!(cx.debug_bounds("execution_arrow").is_some());
+    assert!(cx.debug_bounds("gutter_drag_ghost").is_none());
+    release(&mut cx, to);
+
+    assert!(no_requests(&harness));
+}
+
+#[gpui::test]
+async fn the_arrow_is_not_draggable_when_the_setting_is_off_for_csharp(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    let (harness, mut cx) =
+        stopped_session(executor, cx, true, vec![target(7, 7)], Ok(()), 8).await;
+    set_gutter_drag(&mut cx, "CSharp", false);
+    let (from, to) = (
+        gutter_point(&harness, 7, &cx),
+        gutter_point(&harness, 6, &cx),
+    );
+
+    press_and_move(&mut cx, from, to);
+    assert!(cx.debug_bounds("execution_arrow").is_some());
+    assert!(cx.debug_bounds("gutter_drag_ghost").is_none());
+    release(&mut cx, to);
+
     assert!(no_requests(&harness));
 }

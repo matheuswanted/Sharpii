@@ -1,0 +1,15 @@
+{
+ "theme": "Catppuccin Mocha",
+ "source": "/Users/matheussantos/Projects/zed-dotnet-data/extensions/installed/catppuccin/themes/catppuccin-mauve.json",
+ "syntax": {
+  "string": "#a6e3a1",
+  "number": "#fab387",
+  "boolean": "#fab387",
+  "variable": "#cdd6f4",
+  "variable.special": "#f38ba8",
+  "type": "#f9e2af",
+  "comment": "#9399b2"
+ },
+ "status.error": "#f38ba8",
+ "text": "#cdd6f4"
+}

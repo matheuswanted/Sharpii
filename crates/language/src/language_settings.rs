@@ -152,6 +152,9 @@ pub struct LanguageSettings {
     /// Whether to use additional LSP queries to format (and amend) the code after
     /// every "trigger" symbol input, defined by LSP server capabilities.
     pub use_on_type_format: bool,
+    // dotnet-fork:
+    /// Whether breakpoints and the execution arrow in the gutter can be dragged.
+    pub debugger_gutter_drag: bool,
     /// Controls automatic indentation behavior when typing.
     pub auto_indent: AutoIndentMode,
     /// Whether indentation of pasted content should be adjusted based on the context.
@@ -899,6 +902,8 @@ impl settings::Settings for AllLanguageSettings {
                 use_autoclose: settings.use_autoclose.unwrap(),
                 use_auto_surround: settings.use_auto_surround.unwrap(),
                 use_on_type_format: settings.use_on_type_format.unwrap(),
+                // dotnet-fork:
+                debugger_gutter_drag: settings.debugger_gutter_drag.unwrap(),
                 auto_indent: settings.auto_indent.unwrap(),
                 auto_indent_on_paste: settings.auto_indent_on_paste.unwrap(),
                 always_treat_brackets_as_autoclosed: settings
