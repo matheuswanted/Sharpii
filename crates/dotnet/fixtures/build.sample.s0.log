@@ -1,0 +1,24 @@
+  Determining projects to restore...
+  All projects are up-to-date for restore.
+/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R3/sample/Core/Shape.cs(9,13): warning CS0168: The variable 'unused' is declared but never used [/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R3/sample/Core/Core.csproj]
+/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R3/sample/Core/Shape.cs(5,19): warning CS8618: Non-nullable property 'Name' must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring the property as nullable. [/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R3/sample/Core/Core.csproj]
+  Core -> /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R3/sample/Core/bin/Debug/net11.0/Core.dll
+/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R3/sample/Lib/Util.cs(7,13): warning CS0219: The variable 'temp' is assigned but its value is never used [/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R3/sample/Lib/Lib.csproj]
+  Lib -> /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R3/sample/Lib/bin/Debug/net11.0/Lib.dll
+/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R3/sample/Multi/Thing.cs(5,19): warning CS8618: Non-nullable property 'Label' must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring the property as nullable. [/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R3/sample/Multi/Multi.csproj::TargetFramework=net11.0]
+  Multi -> /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R3/sample/Multi/bin/Debug/net11.0/Multi.dll
+  App -> /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R3/sample/App/bin/Debug/net11.0/App.dll
+/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R3/sample/Multi/Thing.cs(5,19): warning CS8618: Non-nullable property 'Label' must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring the property as nullable. [/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R3/sample/Multi/Multi.csproj::TargetFramework=net10.0]
+  Multi -> /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R3/sample/Multi/bin/Debug/net10.0/Multi.dll
+
+Build succeeded.
+
+/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R3/sample/Core/Shape.cs(9,13): warning CS0168: The variable 'unused' is declared but never used [/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R3/sample/Core/Core.csproj]
+/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R3/sample/Core/Shape.cs(5,19): warning CS8618: Non-nullable property 'Name' must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring the property as nullable. [/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R3/sample/Core/Core.csproj]
+/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R3/sample/Lib/Util.cs(7,13): warning CS0219: The variable 'temp' is assigned but its value is never used [/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R3/sample/Lib/Lib.csproj]
+/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R3/sample/Multi/Thing.cs(5,19): warning CS8618: Non-nullable property 'Label' must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring the property as nullable. [/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R3/sample/Multi/Multi.csproj::TargetFramework=net11.0]
+/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R3/sample/Multi/Thing.cs(5,19): warning CS8618: Non-nullable property 'Label' must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring the property as nullable. [/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R3/sample/Multi/Multi.csproj::TargetFramework=net10.0]
+    5 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:00.80

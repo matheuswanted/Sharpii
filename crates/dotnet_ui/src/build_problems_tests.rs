@@ -7,11 +7,11 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use dotnet::build_problems_arguments;
+use dotnet::{BuildCommand, build_command_arguments};
 use fs::{FakeFs, Fs as _};
 use futures::{StreamExt as _, channel::oneshot};
 use gpui::{App, AppContext as _, Entity, TestAppContext, VisualTestContext};
@@ -27,8 +27,9 @@ use workspace::{AppState, MultiWorkspace, Workspace, notifications::Notification
 
 use crate::{
     build_problems::{
-        BUILD_SERVER_ID, BuildProgress, BuildProject, BuildResult, BuildSolution,
-        ClearBuildProblems, Restore, ShownToasts,
+        BUILD_SERVER_ID, BuildAction, BuildProgress, BuildProject, BuildResult, BuildSolution,
+        BuildTarget, ClearBuildProblems, FilterDirectory, RebuildSolution, Restore, RunBuildAction,
+        ShownToasts, TestProblems,
     },
     test_runner::{DotnetInvocation, ProcessEvent, ProcessLauncher, RunningProcess, TestLauncher},
     test_support::toast_shown,
@@ -58,6 +59,87 @@ const PROGRAM: &str = "/root/Syntax/Program.cs";
 fn rooted(text: &str) -> String {
     text.replace(SAMPLE_ROOT, "/root")
 }
+
+// Real: the ten steps of the scratch solution `design/proof/R3/sample` (App -> Lib -> Core, Multi
+// with net10.0;net11.0): `dotnet build Sample.slnx -nologo -v m -tl:off`, one edit per step, with
+// the json of what the build rewrote. Sources: zed-dotnet-plan/design/fixtures/R3/scenarios/s0..s9.
+const R3_STEPS: [(&str, &str); 10] = [
+    (
+        include_str!("../../dotnet/fixtures/build.sample.s0.log"),
+        include_str!("../../dotnet/fixtures/build.sample.s0.json"),
+    ),
+    (
+        include_str!("../../dotnet/fixtures/build.sample.s1.log"),
+        include_str!("../../dotnet/fixtures/build.sample.s1.json"),
+    ),
+    (
+        include_str!("../../dotnet/fixtures/build.sample.s2.log"),
+        include_str!("../../dotnet/fixtures/build.sample.s2.json"),
+    ),
+    (
+        include_str!("../../dotnet/fixtures/build.sample.s3.log"),
+        include_str!("../../dotnet/fixtures/build.sample.s3.json"),
+    ),
+    (
+        include_str!("../../dotnet/fixtures/build.sample.s4.log"),
+        include_str!("../../dotnet/fixtures/build.sample.s4.json"),
+    ),
+    (
+        include_str!("../../dotnet/fixtures/build.sample.s5.log"),
+        include_str!("../../dotnet/fixtures/build.sample.s5.json"),
+    ),
+    (
+        include_str!("../../dotnet/fixtures/build.sample.s6.log"),
+        include_str!("../../dotnet/fixtures/build.sample.s6.json"),
+    ),
+    (
+        include_str!("../../dotnet/fixtures/build.sample.s7.log"),
+        include_str!("../../dotnet/fixtures/build.sample.s7.json"),
+    ),
+    (
+        include_str!("../../dotnet/fixtures/build.sample.s8.log"),
+        include_str!("../../dotnet/fixtures/build.sample.s8.json"),
+    ),
+    (
+        include_str!("../../dotnet/fixtures/build.sample.s9.log"),
+        include_str!("../../dotnet/fixtures/build.sample.s9.json"),
+    ),
+];
+const R3_SAMPLE_ROOT: &str = "/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R3/sample";
+
+fn r3_rooted(text: &str) -> String {
+    text.replace(R3_SAMPLE_ROOT, "/root")
+}
+
+/// SYNTHETIC tree of the scratch solution: the four projects, a source file at every position
+/// the logs name, and the dlls the builds name.
+fn sample_tree() -> serde_json::Value {
+    json!({
+        "App.slnx": "<Solution><Project Path=\"App/App.csproj\" /><Project Path=\"Lib/Lib.csproj\" /><Project Path=\"Core/Core.csproj\" /><Project Path=\"Multi/Multi.csproj\" /></Solution>",
+        "App": { "App.csproj": "<Project />\n", "bin": { "Debug": { "net11.0": { "App.dll": "dll" } } } },
+        "Lib": {
+            "Lib.csproj": "<Project />\n",
+            "Util.cs": source_text(),
+            "bin": { "Debug": { "net11.0": { "Lib.dll": "dll" } } },
+        },
+        "Core": {
+            "Core.csproj": "<Project />\n",
+            "Shape.cs": source_text(),
+            "bin": { "Debug": { "net11.0": { "Core.dll": "dll" } } },
+        },
+        "Multi": {
+            "Multi.csproj": "<Project />\n",
+            "Thing.cs": source_text(),
+            "bin": { "Debug": {
+                "net10.0": { "Multi.dll": "dll" },
+                "net11.0": { "Multi.dll": "dll" },
+            } },
+        },
+    })
+}
+
+const LIB_DLL: &str = "/root/Lib/bin/Debug/net11.0/Lib.dll";
+const UTIL: &str = "/root/Lib/Util.cs";
 
 /// SYNTHETIC source text: every line is 43 characters, so every position of the real logs (the
 /// widest is column 27 on line 11) lies inside the file and survives clipping.
@@ -90,6 +172,11 @@ struct Script {
     exit_code: Option<i32>,
     release: Option<oneshot::Receiver<()>>,
     fail_to_start: bool,
+    /// Files the process rewrites while it runs: after the start stat and before the end stat,
+    /// like the dlls of the projects a build compiles.
+    touch: Vec<String>,
+    /// Files the process recreates with a given mtime, like MSBuild's obj -> bin copy.
+    restore: Vec<(String, SystemTime)>,
 }
 
 impl Script {
@@ -99,6 +186,8 @@ impl Script {
             exit_code: Some(exit_code),
             release: None,
             fail_to_start: false,
+            touch: Vec::new(),
+            restore: Vec::new(),
         }
     }
 
@@ -122,6 +211,43 @@ impl Script {
         (self, sender)
     }
 
+    fn touching(mut self, paths: &[&str]) -> Script {
+        self.touch = paths.iter().map(|path| path.to_string()).collect();
+        self
+    }
+
+    /// Step `step` of the scratch solution (real `dotnet build -v m` output, one edit per step).
+    /// `touch` is every dll the real build rewrote (`dll_mtime_changed`), under /root.
+    fn step(step: usize) -> Script {
+        let (log, json) = R3_STEPS[step];
+        let value: serde_json::Value = serde_json::from_str(json).expect("a scenario json");
+        let exit_code = value["exit"].as_i64().expect("an exit code") as i32;
+        let mut script = Script::of(&r3_rooted(log), exit_code);
+        script.touch = value["dll_mtime_changed"]
+            .as_array()
+            .expect("dll_mtime_changed")
+            .iter()
+            .filter_map(|path| path.as_str())
+            .map(|path| format!("/root/{path}"))
+            .collect();
+        script
+    }
+
+    /// The same step as a full rebuild: it writes every output.
+    fn rebuilding(step: usize) -> Script {
+        let mut script = Script::step(step);
+        script.touch = script
+            .lines
+            .iter()
+            .filter_map(|line| {
+                line.trim()
+                    .split_once(" -> ")
+                    .map(|(_, path)| path.to_string())
+            })
+            .collect();
+        script
+    }
+
     fn failing_to_start() -> Script {
         Script {
             fail_to_start: true,
@@ -133,11 +259,24 @@ impl Script {
 struct ScriptedLauncher {
     scripts: Mutex<VecDeque<Script>>,
     launched: Mutex<Vec<DotnetInvocation>>,
+    /// The text of a solution filter at the time `dotnet` was started with it.
+    filters: Mutex<Vec<(PathBuf, String)>>,
     kills: Arc<AtomicUsize>,
+    fs: Arc<FakeFs>,
 }
 
 impl ProcessLauncher for ScriptedLauncher {
     fn launch(&self, invocation: DotnetInvocation, cx: &App) -> Result<RunningProcess> {
+        if let Some(filter) = invocation
+            .arguments
+            .get(1)
+            .filter(|argument| argument.ends_with(".slnf"))
+        {
+            self.filters.lock().map_err(|_| anyhow!("poisoned"))?.push((
+                PathBuf::from(filter),
+                std::fs::read_to_string(filter).unwrap_or_default(),
+            ));
+        }
         self.launched
             .lock()
             .map_err(|_| anyhow!("poisoned"))?
@@ -154,7 +293,17 @@ impl ProcessLauncher for ScriptedLauncher {
         let (events_sender, events) = futures::channel::mpsc::unbounded();
         let (kill_sender, mut kill_receiver) = futures::channel::mpsc::unbounded::<()>();
         let kills = self.kills.clone();
+        let fs = self.fs.clone();
         cx.background_spawn(async move {
+            for path in &script.touch {
+                fs.touch_path(path).await;
+            }
+            for (path, mtime) in &script.restore {
+                let resume = fs.get_and_increment_mtime();
+                fs.set_next_mtime(*mtime);
+                fs.insert_file(path, b"dll".to_vec()).await;
+                fs.set_next_mtime(resume.timestamp_for_user());
+            }
             for line in script.lines {
                 events_sender.unbounded_send(ProcessEvent::Line(line)).ok();
             }
@@ -198,10 +347,13 @@ async fn setup_tree(
     root_tree: serde_json::Value,
     scripts: Vec<Script>,
 ) -> (Harness, &mut VisualTestContext) {
+    let fs = FakeFs::new(cx.executor());
     let launcher = Arc::new(ScriptedLauncher {
         scripts: Mutex::new(scripts.into()),
         launched: Mutex::default(),
+        filters: Mutex::default(),
         kills: Arc::default(),
+        fs: fs.clone(),
     });
     cx.update(|cx| {
         AppState::test(cx);
@@ -211,7 +363,6 @@ async fn setup_tree(
         cx.set_global(TestLauncher(launcher.clone()));
         crate::build_problems::init(cx);
     });
-    let fs = FakeFs::new(cx.executor());
     fs.insert_tree("/root", root_tree).await;
     fs.insert_tree("/plain", json!({ "notes.txt": "not a .NET folder" }))
         .await;
@@ -248,6 +399,38 @@ impl Harness {
     fn build(&self, cx: &mut VisualTestContext) {
         cx.dispatch_action(BuildSolution);
         cx.run_until_parked();
+    }
+
+    fn rebuild(&self, cx: &mut VisualTestContext) {
+        cx.dispatch_action(RebuildSolution);
+        cx.run_until_parked();
+    }
+
+    /// What a context menu entry does.
+    fn run(&self, action: BuildAction, target: BuildTarget, cx: &mut VisualTestContext) {
+        cx.dispatch_action(RunBuildAction { action, target });
+        cx.run_until_parked();
+    }
+
+    /// The raw diagnostics the next merge starts from, as `file code line`.
+    fn known(&self, cx: &VisualTestContext) -> Vec<String> {
+        let problems = cx.read(|cx| cx.global::<TestProblems>().0[0].clone());
+        let mut known: Vec<String> = problems.read_with(cx, |problems, _| {
+            problems
+                .known()
+                .iter()
+                .map(|diagnostic| {
+                    format!(
+                        "{} {} {}",
+                        diagnostic.file,
+                        diagnostic.code,
+                        diagnostic.position.map_or(0, |position| position.line)
+                    )
+                })
+                .collect()
+        });
+        known.sort();
+        known
     }
 
     /// (errors, warnings) as the status bar counts them.
@@ -414,7 +597,7 @@ async fn build_solution_runs_dotnet_build_with_the_documented_arguments_in_the_s
     assert_eq!(launched.len(), 1);
     assert_eq!(
         launched[0].arguments,
-        build_problems_arguments("/root/App.slnx")
+        build_command_arguments(BuildCommand::Build, "/root/App.slnx")
     );
     assert_eq!(launched[0].directory, PathBuf::from("/root"));
     let expected_environment = cx
@@ -508,7 +691,7 @@ async fn a_zero_width_position_shows_one_character(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn a_second_build_replaces_the_first_and_clears_paths_it_no_longer_reports(
+async fn a_rebuild_replaces_the_first_build_and_clears_paths_it_no_longer_reports(
     cx: &mut TestAppContext,
 ) {
     let (harness, cx) = setup(cx, vec![Script::both(), Script::of(&rooted(SYNTAX), 1)]).await;
@@ -522,7 +705,7 @@ async fn a_second_build_replaces_the_first_and_clears_paths_it_no_longer_reports
     assert_eq!(harness.counts(cx), (5, 2));
     assert!(!harness.groups(&buffer, cx).is_empty());
 
-    harness.build(cx);
+    harness.rebuild(cx);
 
     assert_eq!(harness.build_paths(cx), vec!["Syntax/Program.cs"]);
     assert_eq!(harness.counts(cx), (3, 0));
@@ -605,7 +788,7 @@ async fn a_build_that_cannot_start_keeps_the_previous_problems_and_says_so(
         .lock()
         .expect("scripts")
         .push_back(Script::clean());
-    harness.build(cx);
+    harness.rebuild(cx);
     assert_eq!(
         harness.toast(&result_id(), cx).as_deref(),
         Some("Build succeeded")
@@ -700,7 +883,7 @@ async fn a_failed_build_offers_show_problems_and_a_clean_one_autohides(cx: &mut 
     });
     assert_eq!(title.as_deref(), Some("Diagnostics"));
 
-    harness.build(cx);
+    harness.rebuild(cx);
     assert_eq!(
         harness.toast(&result_id(), cx).as_deref(),
         Some("Build succeeded")
@@ -759,7 +942,7 @@ async fn build_project_builds_the_project_of_the_active_file(cx: &mut TestAppCon
     assert_eq!(launched.len(), 1);
     assert_eq!(
         launched[0].arguments,
-        build_problems_arguments("/root/Lib/Lib.csproj")
+        build_command_arguments(BuildCommand::Build, "/root/Lib/Lib.csproj")
     );
     assert_eq!(launched[0].directory, PathBuf::from("/root/Lib"));
 }
@@ -1109,10 +1292,12 @@ fn offered_actions(cx: &mut VisualTestContext) -> Vec<&'static str> {
     })
 }
 
-const FOUR_ACTIONS: [&str; 4] = [
+const SIX_ACTIONS: [&str; 6] = [
     "dotnet::BuildProject",
     "dotnet::BuildSolution",
     "dotnet::ClearBuildProblems",
+    "dotnet::RebuildProject",
+    "dotnet::RebuildSolution",
     "dotnet::Restore",
 ];
 
@@ -1133,7 +1318,7 @@ async fn the_actions_are_offered_only_when_a_worktree_has_a_dotnet_root(cx: &mut
         .add_window_view(|window, cx| MultiWorkspace::test_new(dotnet_project.clone(), window, cx));
     let _ = multi_workspace;
     dotnet_cx.run_until_parked();
-    assert_eq!(offered_actions(dotnet_cx), FOUR_ACTIONS);
+    assert_eq!(offered_actions(dotnet_cx), SIX_ACTIONS);
 
     let plain_project = Project::test(fs.clone(), ["/plain".as_ref()], cx).await;
     let (_multi_workspace, plain_cx) = cx
@@ -1144,7 +1329,7 @@ async fn the_actions_are_offered_only_when_a_worktree_has_a_dotnet_root(cx: &mut
     fs.insert_file("/plain/P.csproj", b"<Project />".to_vec())
         .await;
     plain_cx.run_until_parked();
-    assert_eq!(offered_actions(plain_cx), FOUR_ACTIONS);
+    assert_eq!(offered_actions(plain_cx), SIX_ACTIONS);
 
     fs.remove_file("/plain/P.csproj".as_ref(), Default::default())
         .await
@@ -1155,10 +1340,13 @@ async fn the_actions_are_offered_only_when_a_worktree_has_a_dotnet_root(cx: &mut
 
 #[gpui::test]
 async fn no_process_is_started_in_a_plain_workspace(cx: &mut TestAppContext) {
+    let fs = FakeFs::new(cx.executor());
     let launcher = Arc::new(ScriptedLauncher {
         scripts: Mutex::new(VecDeque::from([Script::clean()])),
         launched: Mutex::default(),
+        filters: Mutex::default(),
         kills: Arc::default(),
+        fs: fs.clone(),
     });
     cx.update(|cx| {
         AppState::test(cx);
@@ -1167,7 +1355,6 @@ async fn no_process_is_started_in_a_plain_workspace(cx: &mut TestAppContext) {
         cx.set_global(TestLauncher(launcher.clone()));
         crate::build_problems::init(cx);
     });
-    let fs = FakeFs::new(cx.executor());
     fs.insert_tree("/plain", json!({ "notes.txt": "not a .NET folder" }))
         .await;
     let project = Project::test(fs, ["/plain".as_ref()], cx).await;
@@ -1388,7 +1575,7 @@ async fn build_solution_builds_the_solution_chosen_in_the_project_panel(cx: &mut
     harness.build(cx);
     assert_eq!(
         harness.launched()[0].arguments,
-        build_problems_arguments("/root/A.slnx"),
+        build_command_arguments(BuildCommand::Build, "/root/A.slnx"),
         "without a choice the first solution is built"
     );
 
@@ -1405,7 +1592,7 @@ async fn build_solution_builds_the_solution_chosen_in_the_project_panel(cx: &mut
 
     assert_eq!(
         harness.launched()[1].arguments,
-        build_problems_arguments("/root/B.slnx")
+        build_command_arguments(BuildCommand::Build, "/root/B.slnx")
     );
 }
 
@@ -1956,4 +2143,554 @@ async fn a_watcher_overflow_during_the_build_hides_only_the_file_that_changed(
     cx.run_until_parked();
 
     assert_eq!(harness.build_paths(cx), vec!["Lib/Greeter.cs"]);
+}
+
+// R3: incremental builds, rebuilds and the menu actions.
+
+const UP_TO_DATE_SENTENCE: &str = "built outside this list or not seen before";
+
+fn sample_root_projects() -> Vec<&'static str> {
+    vec![
+        "/root/Core/Core.csproj",
+        "/root/Lib/Lib.csproj",
+        "/root/Multi/Multi.csproj",
+    ]
+}
+
+#[gpui::test]
+async fn an_incremental_build_keeps_the_problems_of_projects_that_did_not_compile(
+    cx: &mut TestAppContext,
+) {
+    let (harness, cx) = setup_tree(
+        cx,
+        sample_tree(),
+        vec![Script::rebuilding(0), Script::step(2)],
+    )
+    .await;
+    harness.rebuild(cx);
+    assert_eq!(harness.counts(cx), (0, 4));
+
+    harness.build(cx);
+
+    assert_eq!(
+        harness.counts(cx),
+        (0, 4),
+        "Lib compiled, the others did not"
+    );
+    assert_eq!(
+        harness.build_paths(cx),
+        vec!["Core/Shape.cs", "Lib/Util.cs", "Multi/Thing.cs"]
+    );
+    let message = harness.toast(&result_id(), cx).expect("a result toast");
+    assert_eq!(message, "Build succeeded: 4 warnings");
+}
+
+#[gpui::test]
+async fn an_incremental_build_replaces_the_problems_of_the_project_that_compiled(
+    cx: &mut TestAppContext,
+) {
+    let (harness, cx) = setup_tree(
+        cx,
+        sample_tree(),
+        vec![Script::rebuilding(0), Script::step(3)],
+    )
+    .await;
+    harness.rebuild(cx);
+
+    harness.build(cx);
+
+    assert_eq!(
+        harness.counts(cx),
+        (0, 3),
+        "Lib compiled without its warning"
+    );
+    assert_eq!(
+        harness.build_paths(cx),
+        vec!["Core/Shape.cs", "Multi/Thing.cs"]
+    );
+}
+
+#[gpui::test]
+async fn a_rebuild_of_the_solution_replaces_everything(cx: &mut TestAppContext) {
+    // Synthetic: a Rebuild that prints one warning for Lib only.
+    let only_lib = Script::of(
+        "  Lib -> /root/Lib/bin/Debug/net11.0/Lib.dll\n\
+         /root/Lib/Util.cs(7,13): warning CS0219: m [/root/Lib/Lib.csproj]",
+        0,
+    )
+    .touching(&[LIB_DLL]);
+    let (harness, cx) = setup_tree(cx, sample_tree(), vec![Script::rebuilding(0), only_lib]).await;
+    harness.rebuild(cx);
+    assert_eq!(harness.counts(cx), (0, 4));
+
+    harness.rebuild(cx);
+
+    assert_eq!(harness.counts(cx), (0, 1));
+    assert_eq!(harness.build_paths(cx), vec!["Lib/Util.cs"]);
+}
+
+#[gpui::test]
+async fn a_rebuild_of_a_project_keeps_the_other_projects(cx: &mut TestAppContext) {
+    // Synthetic: the Rebuild of Lib prints nothing for it.
+    let lib_only =
+        Script::of("  Lib -> /root/Lib/bin/Debug/net11.0/Lib.dll", 0).touching(&[LIB_DLL]);
+    let (harness, cx) = setup_tree(cx, sample_tree(), vec![Script::rebuilding(0), lib_only]).await;
+    harness.rebuild(cx);
+
+    harness.run(
+        BuildAction::Rebuild,
+        BuildTarget::Project(PathBuf::from("/root/Lib/Lib.csproj")),
+        cx,
+    );
+
+    assert_eq!(
+        harness.counts(cx),
+        (0, 3),
+        "Lib's warning is gone, the rest stays"
+    );
+    assert_eq!(
+        harness.build_paths(cx),
+        vec!["Core/Shape.cs", "Multi/Thing.cs"]
+    );
+}
+
+#[gpui::test]
+async fn a_failed_incremental_build_keeps_what_it_did_not_touch(cx: &mut TestAppContext) {
+    let (harness, cx) = setup_tree(
+        cx,
+        sample_tree(),
+        vec![Script::rebuilding(0), Script::step(6)],
+    )
+    .await;
+    harness.rebuild(cx);
+
+    harness.build(cx);
+
+    assert_eq!(harness.counts(cx), (1, 4), "Lib fails, Core and Multi stay");
+    assert_eq!(
+        harness.toast(&result_id(), cx).as_deref(),
+        Some("Build failed: 1 error, 4 warnings")
+    );
+}
+
+#[gpui::test]
+async fn the_first_build_of_a_session_on_an_up_to_date_solution_says_the_list_is_incomplete(
+    cx: &mut TestAppContext,
+) {
+    let (harness, cx) = setup_tree(cx, sample_tree(), vec![Script::step(1), Script::step(1)]).await;
+
+    harness.build(cx);
+
+    assert_eq!(harness.counts(cx), (0, 0));
+    assert_eq!(
+        harness.toast(&result_id(), cx).as_deref(),
+        Some(
+            "Build succeeded. 4 projects were built outside this list or not seen before, so their warnings may be missing: Rebuild to refresh."
+        )
+    );
+
+    harness.build(cx);
+
+    assert_eq!(
+        harness.toast(&result_id(), cx).as_deref(),
+        Some("Build succeeded"),
+        "the second build of the session has seen every output"
+    );
+}
+
+#[gpui::test]
+async fn a_rebuild_solution_has_no_unknown_projects(cx: &mut TestAppContext) {
+    let (harness, cx) = setup_tree(cx, sample_tree(), vec![Script::rebuilding(0)]).await;
+
+    harness.rebuild(cx);
+
+    let message = harness.toast(&result_id(), cx).expect("a result toast");
+    assert_eq!(message, "Build succeeded: 4 warnings");
+    assert!(!message.contains(UP_TO_DATE_SENTENCE));
+}
+
+#[gpui::test]
+async fn a_build_run_between_two_builds_marks_the_project_unknown(cx: &mut TestAppContext) {
+    let (harness, cx) = setup_tree(
+        cx,
+        sample_tree(),
+        vec![Script::rebuilding(0), Script::step(1)],
+    )
+    .await;
+    harness.rebuild(cx);
+    // The Tests panel's `dotnet test` or a terminal rewrites Lib.dll outside any Zed build.
+    harness.fs.touch_path(LIB_DLL).await;
+
+    harness.build(cx);
+
+    assert_eq!(harness.counts(cx), (0, 4), "Lib's entries stay");
+    assert_eq!(
+        harness.toast(&result_id(), cx).as_deref(),
+        Some(
+            "Build succeeded: 4 warnings. 1 project was built outside this list or not seen before, so its warnings may be missing: Rebuild to refresh."
+        )
+    );
+}
+
+#[gpui::test]
+async fn an_output_restored_by_the_obj_copy_with_its_old_mtime_is_up_to_date(
+    cx: &mut TestAppContext,
+) {
+    let (harness, cx) = setup_tree(
+        cx,
+        sample_tree(),
+        vec![Script::rebuilding(0), Script::step(1)],
+    )
+    .await;
+    harness.rebuild(cx);
+    let stamp = harness
+        .fs
+        .metadata(LIB_DLL.as_ref())
+        .await
+        .expect("the stat works")
+        .expect("Lib.dll exists")
+        .mtime
+        .timestamp_for_user();
+    harness
+        .fs
+        .remove_file(LIB_DLL.as_ref(), Default::default())
+        .await
+        .expect("Lib.dll is removed");
+    let mut scripts = harness.launcher.scripts.lock().expect("scripts");
+    let next = scripts.front_mut().expect("the build script");
+    next.restore.push((LIB_DLL.to_string(), stamp));
+    drop(scripts);
+
+    harness.build(cx);
+
+    assert_eq!(
+        harness.counts(cx),
+        (0, 4),
+        "CoreCompile was skipped, Lib's entries stay"
+    );
+    let message = harness.toast(&result_id(), cx).expect("a result toast");
+    assert_eq!(message, "Build succeeded: 4 warnings");
+}
+
+#[gpui::test]
+async fn a_build_run_between_two_builds_after_a_save_is_not_silent(cx: &mut TestAppContext) {
+    let (harness, cx) = setup_tree(
+        cx,
+        sample_tree(),
+        vec![Script::rebuilding(0), Script::step(1)],
+    )
+    .await;
+    harness.rebuild(cx);
+    let buffer = harness.open(UTIL, cx).await;
+    harness.fs.touch_path(LIB_DLL).await;
+    buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "// ")], None, cx));
+    cx.run_until_parked();
+    assert_eq!(
+        harness.counts(cx),
+        (0, 3),
+        "the edit retired the entries of Util.cs"
+    );
+
+    harness.build(cx);
+
+    assert_eq!(harness.counts(cx), (0, 3));
+    let message = harness.toast(&result_id(), cx).expect("a result toast");
+    assert!(
+        message.contains("1 project was built outside this list"),
+        "{message}"
+    );
+}
+
+#[gpui::test]
+async fn a_file_edited_between_builds_is_not_resurrected_by_the_next_incremental_build(
+    cx: &mut TestAppContext,
+) {
+    let (harness, cx) = setup_tree(
+        cx,
+        sample_tree(),
+        vec![Script::rebuilding(0), Script::step(1)],
+    )
+    .await;
+    harness.rebuild(cx);
+    let buffer = harness.open(UTIL, cx).await;
+    buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "// ")], None, cx));
+    cx.run_until_parked();
+
+    // Lib did not compile in this build.
+    harness.build(cx);
+
+    assert_eq!(
+        harness.build_paths(cx),
+        vec!["Core/Shape.cs", "Multi/Thing.cs"]
+    );
+    assert!(
+        harness
+            .known(cx)
+            .iter()
+            .any(|known| known.contains("Util.cs")),
+        "the disk still holds what the build read, so the entries wait out of view"
+    );
+}
+
+#[gpui::test]
+async fn an_edit_that_is_undone_gets_its_problems_back_at_the_next_incremental_build(
+    cx: &mut TestAppContext,
+) {
+    let (harness, cx) = setup_tree(
+        cx,
+        sample_tree(),
+        vec![Script::rebuilding(0), Script::step(1)],
+    )
+    .await;
+    harness.rebuild(cx);
+    let buffer = harness.open(UTIL, cx).await;
+    assert_eq!(harness.counts(cx), (0, 4));
+    buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "// ")], None, cx));
+    cx.run_until_parked();
+    assert_eq!(
+        harness.counts(cx),
+        (0, 3),
+        "the edit hides the file's entries"
+    );
+    buffer.update(cx, |buffer, cx| buffer.undo(cx));
+    cx.run_until_parked();
+    assert!(
+        !buffer.read_with(cx, |buffer, _| buffer.is_dirty()),
+        "the buffer is clean again"
+    );
+
+    // Lib did not compile in this build, and the file on disk never changed.
+    harness.build(cx);
+
+    assert_eq!(harness.counts(cx), (0, 4));
+    assert!(harness.build_paths(cx).contains(&"Lib/Util.cs".to_string()));
+}
+
+#[gpui::test]
+async fn publish_keeps_unattached_diagnostics_that_have_an_owner_in_known(cx: &mut TestAppContext) {
+    // Synthetic: a tool diagnostic without a file, printed for Lib while it compiles.
+    let first = Script::of(
+        "  Lib -> /root/Lib/bin/Debug/net11.0/Lib.dll\n\
+         CSC : warning CS8032: m [/root/Lib/Lib.csproj]",
+        0,
+    )
+    .touching(&[LIB_DLL]);
+    let second = Script::of("  Lib -> /root/Lib/bin/Debug/net11.0/Lib.dll", 0);
+    let (harness, cx) = setup_tree(cx, sample_tree(), vec![first, second]).await;
+    harness.rebuild(cx);
+    assert_eq!(harness.known(cx), vec!["CSC CS8032 0".to_string()]);
+    assert_eq!(
+        harness.counts(cx),
+        (0, 0),
+        "an unattached warning is counted nowhere"
+    );
+
+    harness.build(cx);
+
+    assert_eq!(
+        harness.known(cx),
+        vec!["CSC CS8032 0".to_string()],
+        "Lib did not compile, so what it printed stays"
+    );
+    assert_eq!(harness.counts(cx), (0, 0));
+}
+
+#[gpui::test]
+async fn the_arguments_follow_the_command(cx: &mut TestAppContext) {
+    let (harness, cx) = setup_tree(
+        cx,
+        tree(),
+        vec![Script::clean(), Script::clean(), Script::clean()],
+    )
+    .await;
+
+    harness.build(cx);
+    harness.rebuild(cx);
+    harness.run(
+        BuildAction::Clean,
+        BuildTarget::Solution(PathBuf::from("/root/App.slnx")),
+        cx,
+    );
+
+    let launched = harness.launched();
+    assert_eq!(launched.len(), 3);
+    assert_eq!(
+        launched[0].arguments,
+        build_command_arguments(BuildCommand::Build, "/root/App.slnx")
+    );
+    assert!(
+        !launched[0]
+            .arguments
+            .contains(&"--no-incremental".to_string())
+    );
+    assert_eq!(
+        launched[1].arguments,
+        build_command_arguments(BuildCommand::Rebuild, "/root/App.slnx")
+    );
+    assert!(
+        launched[1]
+            .arguments
+            .contains(&"--no-incremental".to_string())
+    );
+    assert_eq!(
+        launched[2].arguments,
+        build_command_arguments(BuildCommand::Clean, "/root/App.slnx")
+    );
+    assert_eq!(launched[2].arguments[0], "clean");
+    for invocation in launched {
+        assert_eq!(invocation.directory, PathBuf::from("/root"));
+    }
+}
+
+#[gpui::test]
+async fn clean_runs_dotnet_clean_and_keeps_the_problems(cx: &mut TestAppContext) {
+    let (harness, cx) = setup_tree(
+        cx,
+        sample_tree(),
+        vec![Script::rebuilding(0), Script::clean(), Script::of("", 1)],
+    )
+    .await;
+    harness.rebuild(cx);
+    let clean = |harness: &Harness, cx: &mut VisualTestContext| {
+        harness.run(
+            BuildAction::Clean,
+            BuildTarget::Solution(PathBuf::from("/root/App.slnx")),
+            cx,
+        )
+    };
+
+    clean(&harness, cx);
+
+    assert_eq!(
+        harness.toast(&result_id(), cx).as_deref(),
+        Some("Clean succeeded")
+    );
+    assert!(recorded_toast(&result_id(), cx).expect("recorded").1);
+    assert_eq!(
+        harness.counts(cx),
+        (0, 4),
+        "a clean does not touch the list"
+    );
+
+    clean(&harness, cx);
+
+    assert_eq!(
+        harness.toast(&result_id(), cx).as_deref(),
+        Some("Clean failed: dotnet clean exited with code 1")
+    );
+    assert_eq!(harness.counts(cx), (0, 4));
+}
+
+#[gpui::test]
+async fn a_menu_action_builds_the_project_it_names(cx: &mut TestAppContext) {
+    let (harness, cx) = setup_tree(cx, sample_tree(), vec![Script::clean()]).await;
+
+    harness.run(
+        BuildAction::Rebuild,
+        BuildTarget::Project(PathBuf::from("/root/Lib/Lib.csproj")),
+        cx,
+    );
+
+    let launched = harness.launched();
+    assert_eq!(launched.len(), 1);
+    assert_eq!(
+        launched[0].arguments,
+        build_command_arguments(BuildCommand::Rebuild, "/root/Lib/Lib.csproj")
+    );
+    assert_eq!(launched[0].directory, PathBuf::from("/root/Lib"));
+    let (message, ..) = recorded_toast(&progress_id(), cx).expect("the progress toast");
+    assert_eq!(message, "Rebuilding Lib.csproj...");
+}
+
+#[gpui::test]
+async fn a_folder_action_builds_through_a_solution_filter(cx: &mut TestAppContext) {
+    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/dotnet-build-filter-test");
+    cx.update(|cx| cx.set_global(FilterDirectory(directory.clone())));
+    let (harness, cx) = setup_tree(
+        cx,
+        sample_tree(),
+        vec![Script::clean(), Script::failing_to_start()],
+    )
+    .await;
+    let folder = BuildTarget::Folder {
+        solution: PathBuf::from("/root/App.slnx"),
+        projects: vec!["Core/Core.csproj".to_string(), "Lib/Lib.csproj".to_string()],
+        name: "Src".to_string(),
+    };
+
+    harness.run(BuildAction::Build, folder.clone(), cx);
+
+    let launched = harness.launched();
+    let filter = PathBuf::from(&launched[0].arguments[1]);
+    assert!(filter.starts_with(&directory), "{filter:?}");
+    assert_eq!(filter.extension().and_then(|e| e.to_str()), Some("slnf"));
+    assert_eq!(launched[0].directory, PathBuf::from("/root"));
+    let written = harness.launcher.filters.lock().expect("filters").clone();
+    let text = &written
+        .iter()
+        .find(|(path, _)| *path == filter)
+        .expect("filter written")
+        .1;
+    let value: serde_json::Value = serde_json::from_str(text).expect("a JSON filter");
+    assert_eq!(
+        value,
+        json!({"solution": {"path": "/root/App.slnx", "projects": ["Core/Core.csproj", "Lib/Lib.csproj"]}})
+    );
+    assert!(
+        !filter.exists(),
+        "the filter is deleted when the build ends"
+    );
+    let (message, ..) = recorded_toast(&progress_id(), cx).expect("the progress toast");
+    assert_eq!(message, "Building Src...");
+
+    harness.run(BuildAction::Rebuild, folder, cx);
+
+    let launched = harness.launched();
+    let second = PathBuf::from(&launched[1].arguments[1]);
+    assert_ne!(second, filter);
+    assert!(
+        !second.exists(),
+        "a build that could not start leaves no filter"
+    );
+    std::fs::remove_dir(&directory).ok();
+}
+
+#[gpui::test]
+async fn the_sample_replay_equals_a_full_rebuild_at_the_start_and_the_end(cx: &mut TestAppContext) {
+    let mut scripts = vec![Script::rebuilding(0)];
+    scripts.extend((1..=9).map(Script::step));
+    let (harness, cx) = setup_tree(cx, sample_tree(), scripts).await;
+    harness.rebuild(cx);
+    assert_eq!(harness.counts(cx), (0, 4));
+
+    for _ in 1..=9 {
+        harness.build(cx);
+        assert!(
+            !harness
+                .toast(&result_id(), cx)
+                .is_some_and(|message| message.contains(UP_TO_DATE_SENTENCE))
+        );
+    }
+
+    assert_eq!(harness.counts(cx), (0, 4));
+    assert_eq!(
+        harness.build_paths(cx),
+        sample_root_projects()
+            .iter()
+            .map(|project| {
+                let directory = project
+                    .trim_start_matches("/root/")
+                    .split('/')
+                    .next()
+                    .unwrap_or_default();
+                match directory {
+                    "Core" => "Core/Shape.cs",
+                    "Lib" => "Lib/Util.cs",
+                    _ => "Multi/Thing.cs",
+                }
+                .to_string()
+            })
+            .collect::<Vec<_>>()
+    );
 }

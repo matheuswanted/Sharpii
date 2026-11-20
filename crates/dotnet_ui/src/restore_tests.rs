@@ -1,4 +1,7 @@
-use std::sync::{Arc, Mutex};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
 
 use anyhow::anyhow;
 use fs::FakeFs;
@@ -12,7 +15,7 @@ use serde_json::json;
 use workspace::{AppState, MultiWorkspace, Workspace, notifications::NotificationId};
 
 use crate::{
-    build_problems::Restore,
+    build_problems::{BuildAction, BuildTarget, Restore, RunBuildAction},
     build_problems_tests::recorded_toast,
     restore::{
         RestorableProjects, RestoreProjects, RestoreResult, RestoreResultToast, Restoring,
@@ -27,6 +30,8 @@ const LIB_PROJECT: &str = "/root/Lib/Lib.csproj";
 // zed-dotnet-plan/design/fixtures/W7/roslyn-log-messages.window-logMessage.txt, with the sample
 // paths rewritten to /root.
 const UNRESOLVED: &str = "[initialized] [LanguageServerProjectSystem] Project /root/App/App.csproj has unresolved dependencies";
+// Synthetic: the same text about a project of the second worktree.
+const UNRESOLVED_OTHER_WORKTREE: &str = "[initialized] [LanguageServerProjectSystem] Project /root2/App/App.csproj has unresolved dependencies";
 const RESTORE_COMPLETE: &str = "[initialized] [LanguageServerProjectSystem] Restore complete";
 
 #[derive(Clone)]
@@ -221,6 +226,14 @@ impl Harness {
         cx.run_until_parked();
     }
 
+    fn restore_target(&self, target: BuildTarget, cx: &mut VisualTestContext) {
+        cx.dispatch_action(RunBuildAction {
+            action: BuildAction::Restore,
+            target,
+        });
+        cx.run_until_parked();
+    }
+
     fn toast(&self, id: &NotificationId, cx: &mut VisualTestContext) -> Option<String> {
         if !toast_shown(&self.workspace, id, cx) {
             return None;
@@ -375,7 +388,9 @@ async fn restore_runs_for_every_roslyn_server(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn unresolved_dependencies_log_offers_restore_once(cx: &mut TestAppContext) {
+async fn the_unresolved_dependencies_offer_appears_once_per_worktree_per_session(
+    cx: &mut TestAppContext,
+) {
     let (harness, cx) = setup(cx, &["roslyn"], &[GREETER], RestoreBehavior::Succeed).await;
 
     for _ in 0..3 {
@@ -406,8 +421,61 @@ async fn unresolved_dependencies_log_offers_restore_once(cx: &mut TestAppContext
     harness.log(0, UNRESOLVED, cx);
     assert_eq!(
         harness.offers(cx),
+        1,
+        "a finished restore does not offer again in the same session"
+    );
+
+    harness.log(0, UNRESOLVED_OTHER_WORKTREE, cx);
+    assert_eq!(
+        harness.offers(cx),
         2,
-        "a finished restore re-arms the offer"
+        "a message about another worktree is offered once"
+    );
+    harness.log(0, UNRESOLVED_OTHER_WORKTREE, cx);
+    assert_eq!(harness.offers(cx), 2);
+}
+
+#[gpui::test]
+async fn restore_of_one_project_asks_the_server_about_that_project_only(cx: &mut TestAppContext) {
+    let (harness, cx) = setup(cx, &["roslyn"], &[GREETER], RestoreBehavior::Succeed).await;
+
+    harness.restore_target(BuildTarget::Project(PathBuf::from(LIB_PROJECT)), cx);
+
+    let calls = harness.calls();
+    assert_eq!(
+        calls[1],
+        format!("roslyn: restore {{\"projectFilePaths\":[\"{LIB_PROJECT}\"]}}")
+    );
+    assert_eq!(calls[2], format!("roslyn: watched changed {LIB_PROJECT}"));
+    assert_eq!(
+        harness.result(cx).as_deref(),
+        Some("Restore finished. The language server is reloading the projects.")
+    );
+
+    harness.restore_target(
+        BuildTarget::Project(PathBuf::from("/root/Unknown/Unknown.csproj")),
+        cx,
+    );
+    assert_eq!(harness.result(cx).as_deref(), Some("Nothing to restore."));
+    assert_eq!(harness.calls().len(), 4, "only the listing was asked");
+}
+
+#[gpui::test]
+async fn restore_of_a_folder_restores_its_projects(cx: &mut TestAppContext) {
+    let (harness, cx) = setup(cx, &["roslyn"], &[GREETER], RestoreBehavior::Succeed).await;
+
+    harness.restore_target(
+        BuildTarget::Folder {
+            solution: PathBuf::from("/root/App.slnx"),
+            projects: vec!["App/App.csproj".to_string(), "Lib/Lib.csproj".to_string()],
+            name: "Src".to_string(),
+        },
+        cx,
+    );
+
+    assert_eq!(
+        harness.calls()[1],
+        format!("roslyn: restore {{\"projectFilePaths\":[\"{APP_PROJECT}\",\"{LIB_PROJECT}\"]}}")
     );
 }
 

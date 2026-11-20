@@ -1,27 +1,140 @@
 use std::{
+    collections::HashSet,
     path::{Path, PathBuf},
+    rc::Rc,
     sync::Arc,
+    time::Duration,
 };
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use collections::HashMap;
-use dap::DapRegistry;
+use dap::{DapRegistry, client::SessionId};
 use db::kvp::KeyValueStore;
 use dotnet::{
     LaunchEntry, LaunchSelection, ProjectFile, RunnableProject, Solution, parse_launch_settings,
 };
 use fs::{Fs, MTime};
-use gpui::{AnyElement, App, Context, Entity, SharedString, Task, WeakEntity, Window};
-use project::{TaskSourceKind, WorktreeId};
-use task::{
-    BuildTaskDefinition, DebugScenario, ResolvedTask, SaveStrategy, TaskContext, TaskTemplate,
+use gpui::{
+    AnyElement, App, AppContext as _, AsyncApp, BoxShadow, Context, Entity, Global, SharedString,
+    Task, WeakEntity, Window, actions, px,
 };
-use ui::{ContextMenu, ContextMenuEntry, IconPosition, PopoverMenu, Tooltip, prelude::*};
+use project::{TaskSourceKind, WorktreeId, debugger::session::OutputToken};
+use task::{
+    BuildTaskDefinition, DebugScenario, ResolvedTask, SaveStrategy, SpawnInTerminal, TaskContext,
+    TaskTemplate,
+};
+use terminal::Terminal;
+use terminal_view::terminal_panel::TerminalPanel;
+use ui::{
+    ContextMenu, ContextMenuEntry, IconPosition, PopoverMenu, PopoverMenuHandle, Tooltip,
+    prelude::*,
+};
 use util::{ResultExt as _, rel_path::RelPath};
 use workspace::{Toast, Workspace, notifications::NotificationId};
 use worktree::Snapshot;
 
-use crate::test_lens::{debug_adapter, quote_arguments, task_shell_kind};
+use crate::test_lens::{debug_adapter, quote_arguments, task_is_running, task_shell_kind};
+
+actions!(
+    dotnet,
+    [
+        /// Runs the selected launch profile of the active .NET project.
+        RunProfile,
+        /// Debugs the selected launch profile of the active .NET project.
+        DebugProfile,
+        /// Opens the launch profile menu of the project panel.
+        SelectLaunchProfile,
+        /// Switches the project panel between the file system and the solution view.
+        ToggleSolutionView,
+    ]
+);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RunKind {
+    Run,
+    Watch,
+}
+
+/// How often the browser watcher looks at the output of a run.
+const POLL_INTERVAL: Duration = Duration::from_millis(250);
+/// How many of the last output lines a poll looks at.
+const RECENT_LINES: usize = 100;
+/// How long the Debug watcher waits for the debug session to appear.
+const SESSION_WAIT: Duration = Duration::from_secs(60);
+
+/// What the watcher sees of a run: the recent output lines and whether it still runs.
+pub(crate) struct OutputSnapshot {
+    pub recent_lines: Vec<String>,
+    pub running: bool,
+}
+
+/// Polls `read` every `POLL_INTERVAL` and returns the URL of the first `Now listening on:` line
+/// seen while the run is still going; `None` when the run ends first or `read` has nothing to
+/// read.
+pub(crate) async fn wait_for_listening(
+    mut read: impl FnMut(&mut AsyncApp) -> Option<OutputSnapshot>,
+    cx: &mut AsyncApp,
+) -> Option<String> {
+    loop {
+        let snapshot = read(cx)?;
+        if !snapshot.running {
+            return None;
+        }
+        if let Some(url) = snapshot
+            .recent_lines
+            .iter()
+            .find_map(|line| dotnet::listening_url(line))
+        {
+            return Some(url);
+        }
+        cx.background_executor().timer(POLL_INTERVAL).await;
+    }
+}
+
+type SpawnTerminal =
+    Rc<dyn Fn(&SpawnInTerminal, &mut Window, &mut App) -> Task<Result<WeakEntity<Terminal>>>>;
+
+/// How a launcher run reaches a terminal. Production uses the workspace's terminal panel; a test
+/// sets this global to hand out a terminal it can read and feed.
+#[derive(Clone)]
+pub(crate) struct TerminalSpawner(pub(crate) SpawnTerminal);
+
+impl Global for TerminalSpawner {}
+
+/// The test platform keeps only the last URL it was asked to open, so a test that counts the
+/// openings reads them here.
+#[cfg(test)]
+pub(crate) struct RecordedUrls(pub(crate) Rc<std::cell::RefCell<Vec<String>>>);
+
+#[cfg(test)]
+impl Global for RecordedUrls {}
+
+fn open_browser(cx: &mut App, url: &str) {
+    #[cfg(test)]
+    if let Some(recorded) = cx.try_global::<RecordedUrls>() {
+        recorded.0.borrow_mut().push(url.to_string());
+    }
+    cx.open_url(url);
+}
+
+fn spawn_in_terminal(
+    workspace: &WeakEntity<Workspace>,
+    task: &SpawnInTerminal,
+    window: &mut Window,
+    cx: &mut App,
+) -> Task<Result<WeakEntity<Terminal>>> {
+    if let Some(spawner) = cx.try_global::<TerminalSpawner>().cloned() {
+        return (spawner.0)(task, window, cx);
+    }
+    let panel = workspace
+        .read_with(cx, |workspace, cx| workspace.panel::<TerminalPanel>(cx))
+        .ok()
+        .flatten();
+    let Some(panel) = panel else {
+        return Task::ready(Err(anyhow!("The terminal panel is not available")));
+    };
+    panel.update(cx, |panel, cx| panel.spawn_task(task, window, cx))
+}
 
 const STORE_NAMESPACE: &str = "dotnet_launch_profile";
 const LAUNCH_SETTINGS_PATH: &str = "Properties/launchSettings.json";
@@ -51,6 +164,11 @@ struct WorktreeLaunch {
     requested: Vec<FileStamp>,
     stored: Option<LaunchSelection>,
     task: Option<Task<()>>,
+    /// The chevron's menu, so that a palette action can open it.
+    menu: PopoverMenuHandle<ContextMenu>,
+    /// Waits for the app of the last Run or Debug to listen, then opens the browser. A new Run
+    /// replaces it: a dropped task is cancelled.
+    browser: Option<Task<()>>,
 }
 
 enum Loaded {
@@ -77,6 +195,8 @@ impl WorktreeLaunch {
             requested: Vec::new(),
             stored,
             task: None,
+            menu: PopoverMenuHandle::default(),
+            browser: None,
         }
     }
 
@@ -197,17 +317,114 @@ impl LaunchProfiles {
     }
 
     pub fn run(&mut self, worktree_id: WorktreeId, window: &mut Window, cx: &mut Context<Self>) {
-        match self.run_task(worktree_id, cx) {
-            Ok((source_kind, resolved)) => {
-                self.workspace
+        self.start_run(worktree_id, RunKind::Run, window, cx);
+    }
+
+    /// `dotnet watch run` with the selected profile.
+    pub fn run_with_watch(
+        &mut self,
+        worktree_id: WorktreeId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.start_run(worktree_id, RunKind::Watch, window, cx);
+    }
+
+    fn start_run(
+        &mut self,
+        worktree_id: WorktreeId,
+        kind: RunKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (source_kind, resolved, entry) = match self.run_task(worktree_id, kind, cx) {
+            Ok(run) => run,
+            Err(error) => return self.show_error(format!("{error:#}"), cx),
+        };
+        self.workspace
+            .update(cx, |workspace, cx| {
+                workspace.dismiss_toast(&error_toast_id(), cx)
+            })
+            .log_err();
+        if let Some(launch) = self.worktrees.get_mut(&worktree_id) {
+            launch.browser = None;
+        }
+        let workspace = self.workspace.clone();
+        let launch = cx.weak_entity();
+        window
+            .spawn(cx, async move |cx| {
+                Workspace::save_for_task(&workspace, SaveStrategy::All, cx).await;
+                // The two things `schedule_resolved_task` records, so that the launcher's run
+                // stays the task `task: rerun` repeats.
+                workspace
                     .update(cx, |workspace, cx| {
-                        workspace.dismiss_toast(&error_toast_id(), cx);
-                        workspace.schedule_resolved_task(source_kind, resolved, false, window, cx);
+                        if let Some(provider) = workspace.debugger_provider() {
+                            provider.task_scheduled(cx);
+                        }
+                        let inventory = workspace
+                            .project()
+                            .read(cx)
+                            .task_store()
+                            .read(cx)
+                            .task_inventory()
+                            .cloned();
+                        if let Some(inventory) = inventory {
+                            inventory.update(cx, |inventory, _| {
+                                inventory.task_scheduled(source_kind, resolved.clone())
+                            });
+                        }
                     })
                     .log_err();
-            }
-            Err(error) => self.show_error(format!("{error:#}"), cx),
-        }
+                let spawned = cx.update(|window, cx| {
+                    spawn_in_terminal(&workspace, &resolved.resolved, window, cx)
+                })?;
+                let terminal = spawned.await;
+                let terminal = match terminal {
+                    Ok(terminal) => terminal,
+                    Err(error) => {
+                        launch
+                            .update(cx, |launch, cx| launch.show_error(format!("{error:#}"), cx))
+                            .log_err();
+                        return Ok(());
+                    }
+                };
+                if dotnet::wants_browser(&entry) {
+                    let watcher = cx.update(|_, cx| {
+                        cx.spawn(async move |cx| {
+                            let listening = wait_for_listening(
+                                |cx| {
+                                    terminal
+                                        .read_with(cx, |terminal, _| OutputSnapshot {
+                                            recent_lines: terminal
+                                                .last_n_non_empty_lines(RECENT_LINES),
+                                            // A spawned task always has its state; a terminal
+                                            // without one has nothing that could end.
+                                            running: terminal.task().is_none()
+                                                || task_is_running(terminal),
+                                        })
+                                        .ok()
+                                },
+                                cx,
+                            )
+                            .await;
+                            if let Some(url) = listening
+                                .and_then(|listening| dotnet::browser_url(&entry, Some(&listening)))
+                            {
+                                cx.update(|cx| open_browser(cx, &url));
+                            }
+                        })
+                    })?;
+                    launch
+                        .update(cx, |launch, _| {
+                            if let Some(state) = launch.worktrees.get_mut(&worktree_id) {
+                                state.browser = Some(watcher);
+                            }
+                        })
+                        .log_err();
+                }
+                anyhow::Ok(())
+            })
+            .detach_and_log_err(cx);
     }
 
     pub fn debug(&mut self, worktree_id: WorktreeId, window: &mut Window, cx: &mut Context<Self>) {
@@ -216,7 +433,99 @@ impl LaunchProfiles {
             self.show_error(format!("The {adapter} debug adapter is not installed"), cx);
             return;
         }
-        self.start_debug_scenario(worktree_id, window, cx);
+        let eligible = self
+            .selected(worktree_id)
+            .map(|(_, entry)| entry.clone())
+            .filter(|entry| dotnet::wants_browser(entry));
+        let sessions_before = session_ids(&self.workspace, cx);
+        if !self.start_debug_scenario(worktree_id, window, cx) {
+            return;
+        }
+        if let Some(entry) = eligible {
+            self.watch_debug_session(worktree_id, entry, sessions_before, cx);
+        }
+    }
+
+    /// Opens the browser once the output of the new debug session says the app listens.
+    fn watch_debug_session(
+        &mut self,
+        worktree_id: WorktreeId,
+        entry: LaunchEntry,
+        sessions_before: HashSet<u32>,
+        cx: &mut Context<Self>,
+    ) {
+        let workspace = self.workspace.clone();
+        let watcher = cx.spawn(async move |_, cx| {
+            let mut session_id: Option<u32> = None;
+            let mut polls_without_session = 0usize;
+            let mut output_token = OutputToken(0);
+            let listening = wait_for_listening(
+                |cx| {
+                    let snapshot = workspace
+                        .read_with(cx, |workspace, cx| {
+                            let dap_store = workspace.project().read(cx).dap_store().read(cx);
+                            let followed = session_to_follow(
+                                session_id,
+                                dap_store.sessions().map(|session| {
+                                    let session = session.read(cx);
+                                    (session.session_id().0, session.is_terminated())
+                                }),
+                                &sessions_before,
+                            )?;
+                            let found = dap_store.session_by_id(SessionId(followed))?.read(cx);
+                            session_id = Some(followed);
+                            // Only what arrived since the last poll: the lines read before
+                            // held no URL, or the watcher would have stopped.
+                            let (events, next_token) = found.output(output_token);
+                            let lines: Vec<String> = events
+                                .flat_map(|event| event.output.lines().map(str::to_string))
+                                .collect();
+                            output_token = next_token;
+                            Some(OutputSnapshot {
+                                recent_lines: lines,
+                                running: !found.is_terminated(),
+                            })
+                        })
+                        .ok()?;
+                    match snapshot {
+                        Some(snapshot) => Some(snapshot),
+                        None => {
+                            polls_without_session += 1;
+                            (POLL_INTERVAL * polls_without_session as u32 <= SESSION_WAIT)
+                                .then_some(OutputSnapshot {
+                                    recent_lines: Vec::new(),
+                                    running: true,
+                                })
+                        }
+                    }
+                },
+                cx,
+            )
+            .await;
+            if let Some(url) =
+                listening.and_then(|listening| dotnet::browser_url(&entry, Some(&listening)))
+            {
+                cx.update(|cx| open_browser(cx, &url));
+            }
+        });
+        if let Some(state) = self.worktrees.get_mut(&worktree_id) {
+            state.browser = Some(watcher);
+        }
+    }
+
+    /// Opens the chevron's menu; nothing happens until the control has been drawn once.
+    pub fn show_menu(&self, worktree_id: WorktreeId, window: &mut Window, cx: &mut App) {
+        if let Some(launch) = self.worktrees.get(&worktree_id) {
+            launch.menu.show(window, cx);
+        }
+    }
+
+    /// Whether the chevron's menu is open.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn menu_is_deployed(&self, worktree_id: WorktreeId) -> bool {
+        self.worktrees
+            .get(&worktree_id)
+            .is_some_and(|launch| launch.menu.is_deployed())
     }
 
     /// Builds the scenario of the selection and hands it to the debugger; a failure is a toast.
@@ -225,24 +534,26 @@ impl LaunchProfiles {
         worktree_id: WorktreeId,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         match self.debug_scenario(debug_adapter(cx), worktree_id) {
-            Ok(scenario) => {
-                self.workspace
-                    .update(cx, |workspace, cx| {
-                        workspace.dismiss_toast(&error_toast_id(), cx);
-                        workspace.start_debug_session(
-                            scenario,
-                            TaskContext::default().into(),
-                            None,
-                            Some(worktree_id),
-                            window,
-                            cx,
-                        );
-                    })
-                    .log_err();
+            Ok(scenario) => self
+                .workspace
+                .update(cx, |workspace, cx| {
+                    workspace.dismiss_toast(&error_toast_id(), cx);
+                    workspace.start_debug_session(
+                        scenario,
+                        TaskContext::default().into(),
+                        None,
+                        Some(worktree_id),
+                        window,
+                        cx,
+                    );
+                })
+                .is_ok(),
+            Err(error) => {
+                self.show_error(format!("{error:#}"), cx);
+                false
             }
-            Err(error) => self.show_error(format!("{error:#}"), cx),
         }
     }
 
@@ -279,20 +590,38 @@ impl LaunchProfiles {
     fn run_task(
         &self,
         worktree_id: WorktreeId,
+        kind: RunKind,
         cx: &App,
-    ) -> Result<(TaskSourceKind, ResolvedTask)> {
+    ) -> Result<(TaskSourceKind, ResolvedTask, LaunchEntry)> {
         let (project, entry, project_file) = self.selection(worktree_id)?;
         let project_directory = parent_directory(&project_file)?;
         let shell_kind = self
             .workspace
             .read_with(cx, |workspace, cx| task_shell_kind(workspace, cx))?;
 
-        let arguments = dotnet::run_arguments(project, entry, &project_file.to_string_lossy())
-            .iter()
-            .map(|argument| literal(argument))
-            .collect();
+        let project_file_text = project_file.to_string_lossy();
+        let arguments = match kind {
+            RunKind::Run => dotnet::run_arguments(project, entry, &project_file_text),
+            RunKind::Watch => dotnet::watch_arguments(project, entry, &project_file_text),
+        }
+        .iter()
+        .map(|argument| literal(argument))
+        .collect();
+        let label_text = match kind {
+            RunKind::Run => format!("Run {}", label(project, entry)),
+            RunKind::Watch => format!("Run {} (watch)", label(project, entry)),
+        };
+        // The launcher opens the browser itself, once, so `dotnet watch` must not open a second one.
+        let env = match kind {
+            RunKind::Run => HashMap::default(),
+            RunKind::Watch => HashMap::from_iter([(
+                "DOTNET_WATCH_SUPPRESS_LAUNCH_BROWSER".to_string(),
+                "1".to_string(),
+            )]),
+        };
         let template = TaskTemplate {
-            label: literal(&format!("Run {}", label(project, entry))),
+            label: literal(&label_text),
+            env,
             command: "dotnet".to_string(),
             args: quote_arguments(arguments, shell_kind),
             // `dotnet run` ignores `workingDirectory`, and a directory that does not exist would
@@ -312,7 +641,7 @@ impl LaunchProfiles {
         let resolved = template
             .resolve_task(&source_kind.to_id_base(), &TaskContext::default())
             .context("Could not resolve the run task")?;
-        Ok((source_kind, resolved))
+        Ok((source_kind, resolved, entry.clone()))
     }
 
     fn debug_scenario(
@@ -379,6 +708,43 @@ impl LaunchProfiles {
                 workspace.show_toast(Toast::new(error_toast_id(), message).autohide(), cx);
             })
             .log_err();
+    }
+}
+
+/// Ids of every debug session of the workspace's project, terminated ones included: a session
+/// that ended but whose tab is still open must not pass for the one a Debug starts.
+fn session_ids(workspace: &WeakEntity<Workspace>, cx: &App) -> HashSet<u32> {
+    workspace
+        .read_with(cx, |workspace, cx| {
+            workspace
+                .project()
+                .read(cx)
+                .dap_store()
+                .read(cx)
+                .sessions()
+                .map(|session| session.read(cx).session_id().0)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The session the Debug watcher reads: the one it already follows, else the lowest-numbered
+/// live session that did not exist when the Debug started.
+fn session_to_follow(
+    followed: Option<u32>,
+    sessions: impl IntoIterator<Item = (u32, bool)>,
+    sessions_before: &HashSet<u32>,
+) -> Option<u32> {
+    match followed {
+        Some(followed) => sessions
+            .into_iter()
+            .map(|(id, _)| id)
+            .find(|id| *id == followed),
+        None => sessions
+            .into_iter()
+            .filter(|(id, terminated)| !terminated && !sessions_before.contains(id))
+            .map(|(id, _)| id)
+            .min(),
     }
 }
 
@@ -487,11 +853,16 @@ async fn read_runnable_projects(
     watched: &mut Vec<String>,
 ) -> Result<Vec<RunnableProject>> {
     let root = snapshot.abs_path();
-    let text = fs
-        .load(&root.join(solution_file))
-        .await
-        .with_context(|| format!("Could not read {solution_file}"))?;
-    let solution = Solution::parse(solution_file, &text)?;
+    // A root that holds only a project file has no solution to read: the project is the solution.
+    let solution = if dotnet::is_root_project_file_name(solution_file) {
+        Solution::single_project(solution_file)
+    } else {
+        let text = fs
+            .load(&root.join(solution_file))
+            .await
+            .with_context(|| format!("Could not read {solution_file}"))?;
+        Solution::parse(solution_file, &text)?
+    };
 
     let mut runnable = Vec::new();
     for solution_project in solution.projects() {
@@ -588,11 +959,24 @@ pub fn render_launch_control(
     // trailing chevron is the split button's (git_ui/src/git_ui.rs:1345-1348, XSmall `ChevronDown`).
     let group = h_flex()
         .id("launch-profile-control")
+        .relative()
         .flex_none()
         .rounded_sm()
         .bg(cx.theme().colors().element_background)
         .debug_selector(|| "launch-profile-control".into())
         .on_click(|_, _, cx| cx.stop_propagation());
+    // The inset outline of `SplitButton` (ui/src/components/button/split_button.rs): in some
+    // themes `element_background` equals the panel background, so the fill alone cannot show.
+    let outline = div()
+        .absolute()
+        .inset_0()
+        .rounded_sm()
+        .shadow(vec![
+            BoxShadow::new(px(0.), px(0.), cx.theme().colors().border.opacity(0.8))
+                .spread_radius(px(1.))
+                .inset(),
+        ])
+        .debug_selector(|| "launch-profile-outline".into());
     let button =
         |id: &'static str, icon: IconName| IconButton::new(id, icon).icon_size(IconSize::Small);
     let chevron =
@@ -618,6 +1002,7 @@ pub fn render_launch_control(
                             .disabled(true)
                             .tooltip(Tooltip::text(reason)),
                     )
+                    .child(outline)
                     .into_any_element(),
             );
         }
@@ -657,6 +1042,7 @@ pub fn render_launch_control(
     let projects = Arc::clone(projects);
     let launch = launch.downgrade();
     let menu = PopoverMenu::new("launch-profile-menu")
+        .with_handle(state.menu.clone())
         .trigger_with_tooltip(
             chevron("launch-profile-chevron"),
             Tooltip::text("Select launch profile"),
@@ -689,6 +1075,7 @@ pub fn render_launch_control(
                     .debug_selector(|| "launch-profile-chevron".into())
                     .child(menu),
             )
+            .child(outline)
             .into_any_element(),
     )
 }
@@ -704,6 +1091,18 @@ fn launch_menu(
     worktree_id: WorktreeId,
 ) -> Entity<ContextMenu> {
     ContextMenu::build(window, cx, move |mut menu, _, _| {
+        menu = menu
+            .entry("Run with Watch", None, {
+                let launch = launch.clone();
+                move |window, cx| {
+                    launch
+                        .update(cx, |launch, cx| {
+                            launch.run_with_watch(worktree_id, window, cx)
+                        })
+                        .log_err();
+                }
+            })
+            .separator();
         for project in projects.iter() {
             menu = menu.header(project.name.clone());
             for entry in &project.entries {
@@ -751,8 +1150,7 @@ mod tests {
 
     use super::*;
     use crate::test_support::{
-        RecordingDebuggerProvider, RecordingTerminalProvider, argv_of_command_line,
-        argv_through_shell, toast_shown,
+        RecordingDebuggerProvider, argv_of_command_line, argv_through_shell, toast_shown,
     };
 
     // Real: the files of zed-dotnet-target (copies in crates/dotnet/fixtures, source
@@ -814,6 +1212,9 @@ mod tests {
         launch: Entity<LaunchProfiles>,
         worktree_id: WorktreeId,
         spawned: Rc<RefCell<Vec<SpawnInTerminal>>>,
+        /// The terminal of every launcher run, in order; the test writes the app's output here.
+        terminals: Rc<RefCell<Vec<Entity<Terminal>>>>,
+        opened_urls: Rc<RefCell<Vec<String>>>,
         scenarios: Rc<RefCell<Vec<DebugScenario>>>,
         scenario_worktrees: Rc<RefCell<Vec<Option<WorktreeId>>>>,
     }
@@ -836,11 +1237,34 @@ mod tests {
         let workspace =
             multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
         let spawned = Rc::new(RefCell::new(Vec::new()));
+        let terminals: Rc<RefCell<Vec<Entity<Terminal>>>> = Rc::default();
+        let opened_urls: Rc<RefCell<Vec<String>>> = Rc::default();
+        cx.update(|_, cx| {
+            let recorded = spawned.clone();
+            let terminals = terminals.clone();
+            cx.set_global(TerminalSpawner(Rc::new(move |task, _, cx| {
+                recorded.borrow_mut().push(task.clone());
+                let terminal = cx.new(|cx| {
+                    terminal::TerminalBuilder::new_display_only(
+                        terminal::terminal_settings::CursorShape::default(),
+                        terminal::terminal_settings::AlternateScroll::On,
+                        None,
+                        0,
+                        cx.background_executor(),
+                        util::paths::PathStyle::local(),
+                    )
+                    .subscribe(cx)
+                });
+                let weak = terminal.downgrade();
+                terminals.borrow_mut().push(terminal);
+                Task::ready(Ok(weak))
+            })));
+            cx.set_global(RecordedUrls(opened_urls.clone()));
+        });
         let debugger = RecordingDebuggerProvider::default();
         let scenarios = debugger.scenarios.clone();
         let scenario_worktrees = debugger.worktree_ids.clone();
         workspace.update(cx, |workspace, _| {
-            workspace.set_terminal_provider(RecordingTerminalProvider(spawned.clone()));
             workspace.set_debugger_provider(debugger);
         });
         let launch = cx.new(|_| LaunchProfiles::new(workspace.downgrade()));
@@ -860,6 +1284,8 @@ mod tests {
                 launch,
                 worktree_id,
                 spawned,
+                terminals,
+                opened_urls,
                 scenarios,
                 scenario_worktrees,
             },
@@ -1956,5 +2382,422 @@ mod tests {
                 format!("{}/{directory}/Tool.csproj", path!("/root"))
             ]
         );
+    }
+
+    // R3: watch, the browser and the record of a run.
+
+    // synthetic: a web-like profile with `launchBrowser`, one without, and the plain default
+    const WEB_SETTINGS: &str = r#"{ "profiles": {
+        "browser": { "commandName": "Project", "launchBrowser": true, "launchUrl": "hello", "applicationUrl": "http://localhost:5100" },
+        "quiet": { "commandName": "Project", "applicationUrl": "http://localhost:5100" }
+    } }"#;
+    // Real: the lines `dotnet run` prints (zed-dotnet-plan/design/fixtures/R3/webdemo-run.browser.stdout.txt)
+    const LISTENING_LINES: &str = "info: Microsoft.Hosting.Lifetime[14]\n      Now listening on: http://localhost:5100\ninfo: Microsoft.Hosting.Lifetime[0]\n      Application started. Press Ctrl+C to shut down.\n";
+
+    fn run_with_watch(harness: &Harness, cx: &mut VisualTestContext) {
+        harness.launch.update_in(cx, |launch, window, cx| {
+            launch.run_with_watch(harness.worktree_id, window, cx)
+        });
+        cx.run_until_parked();
+    }
+
+    fn feed(harness: &Harness, terminal: usize, text: &str, cx: &mut VisualTestContext) {
+        let terminal = harness.terminals.borrow()[terminal].clone();
+        terminal.update(cx, |terminal, cx| {
+            terminal.write_output(text.as_bytes(), cx)
+        });
+    }
+
+    fn wait_polls(polls: u32, cx: &mut VisualTestContext) {
+        for _ in 0..polls {
+            cx.executor().advance_clock(POLL_INTERVAL);
+            cx.run_until_parked();
+        }
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    async fn run_with_watch_schedules_dotnet_watch_run_with_the_profile(cx: &mut TestAppContext) {
+        let (harness, cx) = setup(cx, tool_tree("App", Some(WEB_SETTINGS), TOOL_CSPROJ)).await;
+        refresh(&harness, "Tool.slnx", cx);
+
+        run_with_watch(&harness, cx);
+
+        let spawned = harness.spawned.borrow();
+        assert_eq!(spawned.len(), 1);
+        assert_eq!(
+            argv_through_shell(&spawned[0], &get_system_shell()),
+            [
+                "watch".to_string(),
+                "run".to_string(),
+                "--project".to_string(),
+                path!("/root/App/Tool.csproj").to_string(),
+                "--launch-profile".to_string(),
+                "browser".to_string(),
+            ]
+        );
+        assert_eq!(spawned[0].full_label, "Run Tool › browser (watch)");
+        assert_eq!(
+            spawned[0]
+                .env
+                .get("DOTNET_WATCH_SUPPRESS_LAUNCH_BROWSER")
+                .map(String::as_str),
+            Some("1")
+        );
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    async fn run_with_watch_of_the_default_entry_passes_no_launch_profile(cx: &mut TestAppContext) {
+        let (harness, cx) = setup(cx, tool_tree("Tool", None, TOOL_CSPROJ)).await;
+        refresh(&harness, "Tool.slnx", cx);
+
+        run_with_watch(&harness, cx);
+
+        let spawned = harness.spawned.borrow();
+        assert_eq!(
+            argv_through_shell(&spawned[0], &get_system_shell()),
+            [
+                "watch".to_string(),
+                "run".to_string(),
+                "--project".to_string(),
+                path!("/root/Tool/Tool.csproj").to_string(),
+                "--no-launch-profile".to_string(),
+            ]
+        );
+    }
+
+    #[gpui::test]
+    async fn the_menu_starts_with_run_with_watch(cx: &mut TestAppContext) {
+        let (harness, cx) = setup(cx, tool_tree("App", Some(WEB_SETTINGS), TOOL_CSPROJ)).await;
+        refresh(&harness, "Tool.slnx", cx);
+        let projects = harness.launch.read_with(cx, |launch, _| {
+            launch
+                .worktrees
+                .get(&harness.worktree_id)
+                .and_then(WorktreeLaunch::projects)
+                .map(|projects| projects.to_vec())
+                .unwrap_or_default()
+        });
+
+        let menu = cx.update(|window, cx| {
+            launch_menu(
+                window,
+                cx,
+                projects.into(),
+                ("App/Tool.csproj".to_string(), Some("browser".to_string())),
+                harness.launch.downgrade(),
+                harness.worktree_id,
+            )
+        });
+
+        // The menu has no text accessor: the first entry is found by pressing it.
+        menu.update_in(cx, |menu, window, cx| {
+            menu.select_first(&menu::SelectFirst, window, cx);
+            menu.confirm(&menu::Confirm, window, cx);
+        });
+        cx.run_until_parked();
+        let spawned = harness.spawned.borrow();
+        assert_eq!(spawned.len(), 1, "the first entry started a run");
+        assert_eq!(spawned[0].full_label, "Run Tool › browser (watch)");
+    }
+
+    // The scripted reader of `wait_for_listening`: a line list per poll and whether it still runs.
+    async fn wait_scripted(
+        cx: &mut TestAppContext,
+        script: Vec<(Vec<&'static str>, bool)>,
+    ) -> (Option<String>, usize) {
+        let polls = Rc::new(RefCell::new(0usize));
+        let seen = polls.clone();
+        let mut script = script.into_iter();
+        let result = cx.spawn(async move |cx| {
+            let mut cx = cx.clone();
+            wait_for_listening(
+                move |_| {
+                    *seen.borrow_mut() += 1;
+                    script.next().map(|(lines, running)| OutputSnapshot {
+                        recent_lines: lines.into_iter().map(str::to_string).collect(),
+                        running,
+                    })
+                },
+                &mut cx,
+            )
+            .await
+        });
+        for _ in 0..10 {
+            cx.executor().advance_clock(POLL_INTERVAL);
+            cx.run_until_parked();
+        }
+        let result = result.await;
+        let polls = *polls.borrow();
+        (result, polls)
+    }
+
+    #[gpui::test]
+    async fn wait_for_listening_returns_the_url_when_the_line_appears_after_three_polls(
+        cx: &mut TestAppContext,
+    ) {
+        let (url, polls) = wait_scripted(
+            cx,
+            vec![
+                (vec![], true),
+                (vec!["info: starting"], true),
+                (vec!["info: starting"], true),
+                (vec!["Now listening on: http://localhost:5100"], true),
+            ],
+        )
+        .await;
+
+        assert_eq!(url.as_deref(), Some("http://localhost:5100"));
+        assert_eq!(polls, 4);
+    }
+
+    #[gpui::test]
+    async fn wait_for_listening_never_opens_when_the_process_ends_first(cx: &mut TestAppContext) {
+        let (url, _) = wait_scripted(
+            cx,
+            vec![
+                (vec!["info: starting"], true),
+                (vec!["info: crashed"], false),
+                (vec!["Now listening on: http://localhost:5100"], true),
+            ],
+        )
+        .await;
+        assert_eq!(url, None);
+
+        let (url, _) = wait_scripted(
+            cx,
+            vec![(vec!["Now listening on: http://localhost:5100"], false)],
+        )
+        .await;
+        assert_eq!(
+            url, None,
+            "a line seen after the process ended does not count"
+        );
+    }
+
+    #[gpui::test]
+    async fn wait_for_listening_ignores_a_second_listening_line(cx: &mut TestAppContext) {
+        let (url, polls) = wait_scripted(
+            cx,
+            vec![(
+                vec![
+                    "Now listening on: http://localhost:5100",
+                    "Now listening on: https://localhost:7100",
+                ],
+                true,
+            )],
+        )
+        .await;
+
+        assert_eq!(url.as_deref(), Some("http://localhost:5100"));
+        assert_eq!(polls, 1);
+    }
+
+    #[gpui::test]
+    async fn wait_for_listening_ignores_lines_before_the_marker(cx: &mut TestAppContext) {
+        let (url, _) = wait_scripted(
+            cx,
+            vec![
+                (
+                    vec!["Application started. Press Ctrl+C to shut down."],
+                    true,
+                ),
+                (vec!["Hosting environment: Development"], true),
+                (vec!["      Now listening on: http://localhost:5100"], true),
+            ],
+        )
+        .await;
+
+        assert_eq!(url.as_deref(), Some("http://localhost:5100"));
+    }
+
+    #[gpui::test]
+    async fn run_opens_the_browser_once_for_a_profile_with_launch_browser(cx: &mut TestAppContext) {
+        let (harness, cx) = setup(cx, tool_tree("App", Some(WEB_SETTINGS), TOOL_CSPROJ)).await;
+        refresh(&harness, "Tool.slnx", cx);
+        select(&harness, "App/Tool.csproj", Some("browser"), cx);
+
+        run(&harness, cx);
+        wait_polls(3, cx);
+        assert_eq!(
+            *harness.opened_urls.borrow(),
+            Vec::<String>::new(),
+            "never before the line"
+        );
+
+        // The app restarts: the watcher of the first run is replaced.
+        run(&harness, cx);
+        feed(&harness, 0, LISTENING_LINES, cx);
+        wait_polls(2, cx);
+        assert_eq!(
+            *harness.opened_urls.borrow(),
+            Vec::<String>::new(),
+            "the old terminal's line belongs to a cancelled watcher"
+        );
+
+        feed(&harness, 1, LISTENING_LINES, cx);
+        wait_polls(2, cx);
+        assert_eq!(
+            *harness.opened_urls.borrow(),
+            vec!["http://localhost:5100/hello".to_string()]
+        );
+        feed(
+            &harness,
+            1,
+            "      Now listening on: http://localhost:5100\n",
+            cx,
+        );
+        wait_polls(3, cx);
+        assert_eq!(harness.opened_urls.borrow().len(), 1, "once per run");
+    }
+
+    #[gpui::test]
+    async fn run_never_opens_the_browser_without_launch_browser(cx: &mut TestAppContext) {
+        let (harness, cx) = setup(cx, tool_tree("App", Some(WEB_SETTINGS), TOOL_CSPROJ)).await;
+        refresh(&harness, "Tool.slnx", cx);
+        select(&harness, "App/Tool.csproj", Some("quiet"), cx);
+
+        run(&harness, cx);
+        feed(&harness, 0, LISTENING_LINES, cx);
+        wait_polls(4, cx);
+
+        assert_eq!(*harness.opened_urls.borrow(), Vec::<String>::new());
+    }
+
+    // The profile has `launchBrowser: true` and no `applicationUrl`; the URL then comes from the
+    // first `Now listening on:` line (D13), so the watcher starts from the profile switch.
+    #[gpui::test]
+    async fn run_opens_the_browser_for_a_launch_browser_profile_without_application_url(
+        cx: &mut TestAppContext,
+    ) {
+        // synthetic
+        const NO_URL_SETTINGS: &str = r#"{ "profiles": {
+            "browser": { "commandName": "Project", "launchBrowser": true, "launchUrl": "hello" }
+        } }"#;
+        let (harness, cx) = setup(cx, tool_tree("App", Some(NO_URL_SETTINGS), TOOL_CSPROJ)).await;
+        refresh(&harness, "Tool.slnx", cx);
+        select(&harness, "App/Tool.csproj", Some("browser"), cx);
+
+        run(&harness, cx);
+        feed(&harness, 0, LISTENING_LINES, cx);
+        wait_polls(3, cx);
+
+        assert_eq!(
+            *harness.opened_urls.borrow(),
+            vec!["http://localhost:5100/hello".to_string()],
+            "the listening URL stands in for the missing applicationUrl"
+        );
+    }
+
+    #[gpui::test]
+    async fn a_launcher_run_is_recorded_as_the_last_task(cx: &mut TestAppContext) {
+        let (harness, cx) = setup(cx, tool_tree("App", Some(WEB_SETTINGS), TOOL_CSPROJ)).await;
+        refresh(&harness, "Tool.slnx", cx);
+        select(&harness, "App/Tool.csproj", Some("quiet"), cx);
+
+        run(&harness, cx);
+
+        let last = harness.project.read_with(cx, |project, cx| {
+            project
+                .task_store()
+                .read(cx)
+                .task_inventory()
+                .and_then(|inventory| inventory.read(cx).last_scheduled_task(None))
+        });
+        let (kind, resolved) = last.expect("the run was recorded");
+        assert_eq!(resolved.resolved.full_label, "Run Tool › quiet");
+        assert!(matches!(kind, TaskSourceKind::AbsPath { .. }));
+        assert_eq!(
+            harness.spawned.borrow()[0].full_label,
+            resolved.resolved.full_label,
+            "the recorded task is the one that ran"
+        );
+    }
+
+    #[test]
+    fn the_debug_watcher_follows_the_new_live_session_whatever_the_order() {
+        let before: HashSet<u32> = [1, 2].into_iter().collect();
+
+        // Synthetic: session 1 ended but its tab is open, 2 is live, 3 is the new one.
+        for sessions in [
+            vec![(1, true), (2, false), (3, false)],
+            vec![(3, false), (2, false), (1, true)],
+        ] {
+            assert_eq!(session_to_follow(None, sessions, &before), Some(3));
+        }
+    }
+
+    #[test]
+    fn the_debug_watcher_skips_an_ended_session_even_when_it_is_not_in_the_snapshot() {
+        let before = HashSet::new();
+
+        assert_eq!(
+            session_to_follow(None, vec![(1, true), (2, false)], &before),
+            Some(2)
+        );
+        assert_eq!(session_to_follow(None, vec![(1, true)], &before), None);
+        assert_eq!(session_to_follow(None, Vec::new(), &before), None);
+    }
+
+    #[test]
+    fn the_debug_watcher_keeps_its_session_once_it_has_one() {
+        let before: HashSet<u32> = [1].into_iter().collect();
+
+        assert_eq!(
+            session_to_follow(Some(3), vec![(3, true), (4, false)], &before),
+            Some(3),
+            "an ended session is still the one followed, so that the watcher stops"
+        );
+        assert_eq!(
+            session_to_follow(Some(3), vec![(4, false)], &before),
+            None,
+            "a vanished session is not replaced by another one"
+        );
+    }
+
+    #[gpui::test]
+    async fn the_snapshot_lists_every_real_session_and_the_watcher_follows_the_new_one(
+        cx: &mut TestAppContext,
+    ) {
+        let (harness, cx) = setup(cx, tool_tree("App", Some(WEB_SETTINGS), TOOL_CSPROJ)).await;
+        let dap_store = harness
+            .project
+            .read_with(cx, |project, _| project.dap_store());
+        let new_session = |label: &'static str, cx: &mut VisualTestContext| {
+            dap_store.update(cx, |dap_store, cx| {
+                dap_store.new_session(
+                    Some(label.into()),
+                    dap::adapters::DebugAdapterName("netcoredbg".into()),
+                    task::SharedTaskContext::default(),
+                    None,
+                    project::debugger::session::SessionQuirks {
+                        compact: false,
+                        prefer_thread_name: false,
+                    },
+                    cx,
+                )
+            })
+        };
+        let old = new_session("old", cx);
+        let old_id = old.read_with(cx, |session, _| session.session_id().0);
+        let weak_workspace = harness.workspace.downgrade();
+        let before = cx.update(|_, cx| session_ids(&weak_workspace, cx));
+        assert_eq!(before, [old_id].into_iter().collect::<HashSet<u32>>());
+
+        let new = new_session("new", cx);
+        let new_id = new.read_with(cx, |session, _| session.session_id().0);
+
+        let followed = dap_store.read_with(cx, |dap_store, cx| {
+            session_to_follow(
+                None,
+                dap_store.sessions().map(|session| {
+                    let session = session.read(cx);
+                    (session.session_id().0, session.is_terminated())
+                }),
+                &before,
+            )
+        });
+        assert_eq!(followed, Some(new_id));
     }
 }

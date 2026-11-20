@@ -84,18 +84,77 @@ impl Solution {
 
     /// Depth first, document order.
     pub fn projects(&self) -> Vec<&SolutionProject> {
-        fn collect<'a>(items: &'a [SolutionItem], projects: &mut Vec<&'a SolutionProject>) {
-            for item in items {
-                match item {
-                    SolutionItem::Folder(folder) => collect(&folder.items, projects),
-                    SolutionItem::Project(project) => projects.push(project),
-                    SolutionItem::File(_) => {}
-                }
-            }
-        }
         let mut projects = Vec::new();
-        collect(&self.items, &mut projects);
+        collect_projects(&self.items, &mut projects);
         projects
+    }
+
+    /// Every project below the solution folder `folder` (names joined with `/`, the
+    /// `RowKey::Folder` path), nested folders included, in document order. Empty for an unknown
+    /// folder.
+    pub fn projects_in_folder(&self, folder: &str) -> Vec<&SolutionProject> {
+        fn find<'a>(items: &'a [SolutionItem], path: &[&str]) -> Option<&'a SolutionFolder> {
+            let (first, rest) = path.split_first()?;
+            items.iter().find_map(|item| match item {
+                SolutionItem::Folder(candidate) if candidate.name == *first => {
+                    if rest.is_empty() {
+                        Some(candidate)
+                    } else {
+                        find(&candidate.items, rest)
+                    }
+                }
+                _ => None,
+            })
+        }
+        let path: Vec<&str> = folder
+            .split('/')
+            .filter(|segment| !segment.is_empty())
+            .collect();
+        let mut projects = Vec::new();
+        if let Some(found) = find(&self.items, &path) {
+            collect_projects(&found.items, &mut projects);
+        }
+        projects
+    }
+
+    /// A one-project solution for a root that holds only a project file: the name is the file
+    /// stem, the project path the file name.
+    pub fn single_project(path: &str) -> Solution {
+        let file_name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+        let name = file_stem(path);
+        Solution {
+            name: name.clone(),
+            path: path.to_string(),
+            items: vec![SolutionItem::Project(SolutionProject {
+                name,
+                path: file_name.to_string(),
+            })],
+        }
+    }
+}
+
+/// The 0-based line of the first line of `text` that holds `entry_path` as a whole quoted value,
+/// once `\` is read as `/`, so that a `.slnx` attribute and a `.sln` row both match and
+/// `Ghost/Ghost.csproj` does not match a line for `MyGhost/Ghost.csproj`. `None` when no line does.
+pub fn entry_line(text: &str, entry_path: &str) -> Option<u32> {
+    if entry_path.is_empty() {
+        return None;
+    }
+    let quoted = [format!("\"{entry_path}\""), format!("'{entry_path}'")];
+    let position = text.lines().position(|line| {
+        let line = line.replace('\\', "/");
+        quoted.iter().any(|quoted| line.contains(quoted.as_str()))
+    })?;
+    u32::try_from(position).ok()
+}
+
+fn collect_projects<'a>(items: &'a [SolutionItem], projects: &mut Vec<&'a SolutionProject>) {
+    for item in items {
+        match item {
+            SolutionItem::Folder(folder) => collect_projects(&folder.items, projects),
+            SolutionItem::Project(project) => projects.push(project),
+            SolutionItem::File(_) => {}
+        }
     }
 }
 
@@ -935,5 +994,92 @@ mod tests {
             projects.last().map(|project| project.name.as_str()),
             Some("VendorSmart.Core.Api.UnitTest")
         );
+    }
+
+    // synthetic: zed-dotnet-plan/fixtures/SolutionDemo/Alpha.slnx (a missing project `Ghost` and a
+    // missing file `Docs/missing-file.md`)
+    const ALPHA_SLNX: &str = include_str!("../fixtures/Alpha.synthetic.slnx");
+
+    fn names<'a>(projects: &[&'a SolutionProject]) -> Vec<&'a str> {
+        projects
+            .iter()
+            .map(|project| project.name.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn projects_in_folder_collects_nested_folders() {
+        let solution = parse_slnx("VendorSmart.Core.Api.slnx", VENDORSMART_SLNX).unwrap();
+
+        assert_eq!(solution.projects_in_folder("Modules").len(), 8);
+        assert_eq!(
+            names(&solution.projects_in_folder("Legacy")),
+            vec![
+                "GridSystems.Delorean.VendorBR",
+                "GridSystems.Ecosystem.ExportToExcel",
+                "VendorSmart.Core.Legacy"
+            ]
+        );
+        assert!(solution.projects_in_folder("Nope").is_empty());
+        assert!(solution.projects_in_folder("Solution Items").is_empty());
+
+        // synthetic: a folder inside a folder
+        let nested = parse_slnx(
+            "N.slnx",
+            "<Solution><Folder Name=\"/A/\"><Project Path=\"a/a.csproj\" /></Folder>\
+             <Folder Name=\"/A/B/\"><Project Path=\"b/b.csproj\" /></Folder>\
+             <Folder Name=\"/C/\"><Project Path=\"c/c.csproj\" /></Folder></Solution>",
+        )
+        .unwrap();
+        assert_eq!(names(&nested.projects_in_folder("A")), vec!["a", "b"]);
+        assert_eq!(names(&nested.projects_in_folder("A/B")), vec!["b"]);
+        assert_eq!(names(&nested.projects_in_folder("C")), vec!["c"]);
+    }
+
+    #[test]
+    fn single_project_names_the_file_stem() {
+        let solution = Solution::single_project("/r/App/My.App.csproj");
+
+        assert_eq!(solution.name, "My.App");
+        assert_eq!(solution.path, "/r/App/My.App.csproj");
+        assert_eq!(
+            solution.items,
+            vec![SolutionItem::Project(SolutionProject {
+                name: "My.App".to_string(),
+                path: "My.App.csproj".to_string(),
+            })]
+        );
+        assert_eq!(Solution::single_project("App.csproj").projects().len(), 1);
+    }
+
+    #[test]
+    fn entry_line_finds_the_entry_in_slnx_and_sln() {
+        assert_eq!(entry_line(ALPHA_SLNX, "Ghost/Ghost.csproj"), Some(9));
+        assert_eq!(entry_line(ALPHA_SLNX, "Docs/missing-file.md"), Some(3));
+        // The classic solution spells the path with backslashes.
+        assert_eq!(
+            entry_line(GENERATED_SLN, "src/Lib.Core/Lib.Core.csproj"),
+            Some(7)
+        );
+        assert_eq!(
+            entry_line(GENERATED_SLN, "src/Lib With Space/Lib With Space.csproj"),
+            Some(11)
+        );
+    }
+
+    #[test]
+    fn entry_line_matches_the_whole_path_not_the_end_of_another() {
+        // synthetic
+        let text = "<Solution>\n  <Project Path=\"MyGhost/Ghost.csproj\" />\n  <Project Path=\"Other/Ghost/Ghost.csproj\" />\n  <Project Path=\"Ghost/Ghost.csproj\" />\n  <Project Path='Ghost/Ghost.csproj.bak' />\n</Solution>";
+        assert_eq!(entry_line(text, "Ghost/Ghost.csproj"), Some(3));
+        assert_eq!(entry_line(text, "Ghost/Ghost.csproj.bak"), Some(4));
+        assert_eq!(entry_line(text, "Ghost/Ghost"), None);
+    }
+
+    #[test]
+    fn entry_line_is_none_when_absent() {
+        assert_eq!(entry_line(ALPHA_SLNX, "Nope/Nope.csproj"), None);
+        assert_eq!(entry_line(ALPHA_SLNX, ""), None);
+        assert_eq!(entry_line("", "a"), None);
     }
 }

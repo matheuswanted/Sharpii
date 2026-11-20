@@ -804,14 +804,24 @@ async fn virtual_rows_survive_every_action(cx: &mut TestAppContext) {
         act!(|p, w, c| p.unfold_directory(&UnfoldDirectory, w, c));
         act!(|p, w, c| p.compare_marked_files(&CompareMarkedFiles, w, c));
         act!(|p, w, c| p.open_context_menu(&OpenContextMenu, w, c));
+        // The earlier actions of this loop may have collapsed the root, which leaves no row to
+        // right-click.
+        let has_row = setup.panel.read_with(cx, |panel, _| {
+            panel.state.solution.row(virtual_id).is_some()
+        });
         act!(|p, w, c| p.deploy_context_menu(
             ContextMenuPlacement::AtMouse(point(px(10.), px(10.))),
             virtual_id,
             w,
             c
         ));
-        setup.panel.read_with(cx, |panel, _| {
-            assert!(panel.context_menu.is_none(), "a virtual row has no menu")
+        setup.panel.update(cx, |panel, _| {
+            assert_eq!(
+                panel.context_menu.is_some(),
+                has_row,
+                "a virtual row on screen has a menu"
+            );
+            panel.context_menu.take();
         });
         act!(|p, w, c| {
             let dragged = DraggedSelection {
@@ -1897,4 +1907,645 @@ async fn file_system_mode_keeps_the_stock_indentation(cx: &mut TestAppContext) {
             cx,
         );
     }
+}
+
+// R3: row menus, tooltips, palette actions and the root label.
+
+const TESTS_SLN: &str = r#"<Solution>
+  <Folder Name="/Tests/">
+    <Project Path="tests/Unit/Unit.csproj" />
+  </Folder>
+  <Folder Name="/Plain/">
+    <Project Path="src/Lib/Lib.csproj" />
+  </Folder>
+  <Project Path="src/App/App.csproj" />
+</Solution>"#;
+const TEST_CSPROJ: &str = r#"<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup><PackageReference Include="xunit" Version="2.9.3" /><PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.0.0" /></ItemGroup>
+</Project>"#;
+
+fn tests_tree() -> serde_json::Value {
+    json!({
+        "Sln.slnx": TESTS_SLN,
+        "src": {
+            "App": { "App.csproj": APP_CSPROJ, "Program.cs": "class Program {}" },
+            "Lib": { "Lib.csproj": LIB_CSPROJ, "B.cs": "class B {}" },
+        },
+        "tests": { "Unit": { "Unit.csproj": TEST_CSPROJ, "T.cs": "class T {}" } },
+    })
+}
+
+type Recorded = std::rc::Rc<std::cell::RefCell<Vec<dotnet_ui::RunBuildAction>>>;
+
+/// Records every `RunBuildAction` that reaches the workspace, which is what a menu entry sends.
+fn record_build_actions(setup: &Setup, cx: &mut VisualTestContext) -> Recorded {
+    let recorded = Recorded::default();
+    setup.workspace.update(cx, |workspace, cx| {
+        workspace.register_action({
+            let recorded = recorded.clone();
+            move |_, action: &dotnet_ui::RunBuildAction, _, _| {
+                recorded.borrow_mut().push(action.clone())
+            }
+        });
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    recorded
+}
+
+fn deploy(setup: &Setup, id: ProjectEntryId, cx: &mut VisualTestContext) {
+    setup.panel.update_in(cx, |panel, window, cx| {
+        panel.deploy_context_menu(
+            ContextMenuPlacement::AtMouse(point(px(10.), px(10.))),
+            id,
+            window,
+            cx,
+        )
+    });
+    cx.run_until_parked();
+}
+
+/// The menu has no text accessor, so an entry is found by its place among the selectable ones.
+fn press(setup: &Setup, nth: usize, cx: &mut VisualTestContext) {
+    let menu = setup.panel.read_with(cx, |panel, _| {
+        panel
+            .context_menu
+            .as_ref()
+            .expect("a menu is open")
+            .menu
+            .clone()
+    });
+    menu.update_in(cx, |menu, window, cx| {
+        menu.select_first(&menu::SelectFirst, window, cx);
+        for _ in 0..nth {
+            menu.select_next(&menu::SelectNext, window, cx);
+        }
+        menu.confirm(&menu::Confirm, window, cx);
+    });
+    cx.run_until_parked();
+}
+
+fn selectable_entries(setup: &Setup, cx: &mut VisualTestContext) -> usize {
+    let menu = setup.panel.read_with(cx, |panel, _| {
+        panel
+            .context_menu
+            .as_ref()
+            .expect("a menu is open")
+            .menu
+            .clone()
+    });
+    menu.update_in(cx, |menu, window, cx| {
+        menu.select_first(&menu::SelectFirst, window, cx);
+        let first = menu.selected_index();
+        let mut count = 1;
+        loop {
+            menu.select_next(&menu::SelectNext, window, cx);
+            if menu.selected_index() == first || count > 200 {
+                break;
+            }
+            count += 1;
+        }
+        count
+    })
+}
+
+fn tooltip_of(setup: &Setup, label: &str, cx: &mut VisualTestContext) -> Option<String> {
+    let (id, details) = all_details(&setup.panel, cx)
+        .into_iter()
+        .find(|(_, details)| details.filename == label)
+        .unwrap_or_else(|| panic!("no row {label}"));
+    setup.panel.read_with(cx, |panel, cx| {
+        panel.row_tooltip(id, details.worktree_id, &details.path, &details, cx)
+    })
+}
+
+fn build_action(
+    action: dotnet_ui::BuildAction,
+    target: dotnet_ui::BuildTarget,
+) -> dotnet_ui::RunBuildAction {
+    dotnet_ui::RunBuildAction { action, target }
+}
+
+#[gpui::test]
+async fn a_solution_folder_row_has_a_menu_with_the_build_actions(cx: &mut TestAppContext) {
+    use dotnet_ui::{BuildAction, BuildTarget};
+    let (setup, window) = open_panel(cx, &[(path!("/root"), solution_tree())]).await;
+    let cx = &mut VisualTestContext::from_window(window, cx);
+    choose(&setup, project_files("Sln.slnx"), cx);
+    let recorded = record_build_actions(&setup, cx);
+    let folder = row_id(&setup.panel, "Apps", cx);
+    let target = BuildTarget::Folder {
+        solution: PathBuf::from(path!("/root/Sln.slnx")),
+        projects: vec!["src/App/App.csproj".to_string()],
+        name: "Apps".to_string(),
+    };
+
+    deploy(&setup, folder, cx);
+    assert!(
+        setup
+            .panel
+            .read_with(cx, |panel, _| panel.context_menu.is_some()),
+        "D6: a solution folder has a menu"
+    );
+    assert_eq!(
+        selectable_entries(&setup, cx),
+        4,
+        "Build, Rebuild, Clean, Restore: no Run Tests without a test project, never Debug Tests"
+    );
+    for (nth, action) in [
+        BuildAction::Build,
+        BuildAction::Rebuild,
+        BuildAction::Clean,
+        BuildAction::Restore,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        deploy(&setup, folder, cx);
+        press(&setup, nth, cx);
+        assert_eq!(
+            recorded.borrow().last(),
+            Some(&build_action(action, target.clone())),
+            "entry {nth}"
+        );
+    }
+}
+
+#[gpui::test]
+async fn a_solution_folder_without_projects_opens_no_menu(cx: &mut TestAppContext) {
+    // Synthetic: a folder that holds only a `<File>`, like `/Solution Items/` of the target.
+    const ITEMS_ONLY_SLN: &str = r#"<Solution>
+  <Folder Name="/Solution Items/">
+    <File Path="README.md" />
+  </Folder>
+  <Project Path="src/App/App.csproj" />
+</Solution>"#;
+    let tree = json!({
+        "Sln.slnx": ITEMS_ONLY_SLN,
+        "README.md": "readme",
+        "src": { "App": { "App.csproj": APP_CSPROJ, "Program.cs": "class Program {}" } },
+    });
+    let (setup, window) = open_panel(cx, &[(path!("/root"), tree)]).await;
+    let cx = &mut VisualTestContext::from_window(window, cx);
+    choose(&setup, project_files("Sln.slnx"), cx);
+
+    let folder = row_id(&setup.panel, "Solution Items", cx);
+    deploy(&setup, folder, cx);
+
+    assert!(
+        setup
+            .panel
+            .read_with(cx, |panel, _| panel.context_menu.is_none()),
+        "a folder with no project has no entry to offer"
+    );
+    let project = row_id(&setup.panel, "App", cx);
+    deploy(&setup, project, cx);
+    assert!(
+        setup
+            .panel
+            .read_with(cx, |panel, _| panel.context_menu.is_some()),
+        "a project row still has its menu"
+    );
+}
+
+#[gpui::test]
+async fn a_folder_with_a_test_project_offers_run_tests_and_never_debug_tests(
+    cx: &mut TestAppContext,
+) {
+    let (setup, window) = open_panel(cx, &[(path!("/root"), tests_tree())]).await;
+    let cx = &mut VisualTestContext::from_window(window, cx);
+    choose(&setup, project_files("Sln.slnx"), cx);
+
+    let tests_folder = row_id(&setup.panel, "Tests", cx);
+    deploy(&setup, tests_folder, cx);
+    assert_eq!(selectable_entries(&setup, cx), 5, "the group and Run Tests");
+    let plain_folder = row_id(&setup.panel, "Plain", cx);
+    deploy(&setup, plain_folder, cx);
+    assert_eq!(selectable_entries(&setup, cx), 4, "the group only");
+
+    let rows = all_details(&setup.panel, cx);
+    let row = |label: &str| {
+        rows.iter()
+            .find(|(_, details)| details.filename == label)
+            .and_then(|(_, details)| details.solution.clone())
+            .unwrap_or_else(|| panic!("no row {label}"))
+    };
+    assert_eq!(row("Tests").test_projects, vec!["tests/Unit/Unit.csproj"]);
+    assert_eq!(row("Unit").test_projects, vec!["tests/Unit/Unit.csproj"]);
+    assert!(row("Lib").test_projects.is_empty());
+    assert!(row("Plain").test_projects.is_empty());
+}
+
+#[gpui::test]
+async fn a_project_row_menu_has_the_build_group_and_test_entries_only_for_test_projects(
+    cx: &mut TestAppContext,
+) {
+    use dotnet_ui::{BuildAction, BuildTarget};
+    let (setup, window) = open_panel(cx, &[(path!("/root"), tests_tree())]).await;
+    let cx = &mut VisualTestContext::from_window(window, cx);
+    choose(&setup, project_files("Sln.slnx"), cx);
+    let recorded = record_build_actions(&setup, cx);
+    let library = row_id(&setup.panel, "Lib", cx);
+    let unit = row_id(&setup.panel, "Unit", cx);
+
+    deploy(&setup, library, cx);
+    let library_entries = selectable_entries(&setup, cx);
+    deploy(&setup, unit, cx);
+    let unit_entries = selectable_entries(&setup, cx);
+    assert_eq!(
+        unit_entries,
+        library_entries + 2,
+        "a test project adds Run Tests and Debug Tests"
+    );
+
+    // The two stock entries (Project Files, Show All Files) come first.
+    deploy(&setup, library, cx);
+    press(&setup, 3, cx);
+    assert_eq!(
+        recorded.borrow().last(),
+        Some(&build_action(
+            BuildAction::Rebuild,
+            BuildTarget::Project(PathBuf::from(path!("/root/src/Lib/Lib.csproj")))
+        ))
+    );
+}
+
+// TEST stage R3 round 1: every entry of the project, root and folder menus is pressed, so that a
+// swapped label or action (Clean sending Rebuild, Debug Tests sending Run) shows.
+#[gpui::test]
+async fn every_entry_of_the_test_project_menu_does_what_its_place_says(cx: &mut TestAppContext) {
+    use dotnet_ui::{BuildAction, BuildTarget};
+    let (setup, window) = open_panel(cx, &[(path!("/root"), tests_tree())]).await;
+    let cx = &mut VisualTestContext::from_window(window, cx);
+    choose(&setup, project_files("Sln.slnx"), cx);
+    let recorded = record_build_actions(&setup, cx);
+    let unit = row_id(&setup.panel, "Unit", cx);
+    let target = BuildTarget::Project(PathBuf::from(path!("/root/tests/Unit/Unit.csproj")));
+
+    // Entries 0 and 1 are the stock Project Files / Show All Files.
+    for (nth, action) in [
+        BuildAction::Build,
+        BuildAction::Rebuild,
+        BuildAction::Clean,
+        BuildAction::Restore,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        deploy(&setup, unit, cx);
+        press(&setup, 2 + nth, cx);
+        assert_eq!(
+            recorded.borrow().last(),
+            Some(&build_action(action, target.clone())),
+            "entry {}",
+            2 + nth
+        );
+    }
+    assert_eq!(recorded.borrow().len(), 4);
+
+    // Run Tests and Debug Tests go to the Tests panel; this workspace has none, so each says so.
+    let workspace_toasts = |cx: &mut VisualTestContext| {
+        setup
+            .workspace
+            .read_with(cx, |workspace, _| workspace.notification_ids().len())
+    };
+    let before = workspace_toasts(cx);
+    deploy(&setup, unit, cx);
+    press(&setup, 6, cx);
+    let after_run = workspace_toasts(cx);
+    assert!(after_run > before, "Run Tests reached the Tests panel code");
+    assert_eq!(
+        recorded.borrow().len(),
+        4,
+        "Run Tests is not a build action"
+    );
+
+    deploy(&setup, unit, cx);
+    press(&setup, 8, cx);
+    assert_eq!(
+        active_path(&setup, cx).as_deref(),
+        Some("tests/Unit/Unit.csproj"),
+        "Open Project File"
+    );
+}
+
+#[gpui::test]
+async fn every_entry_of_the_root_menu_sends_its_solution_action(cx: &mut TestAppContext) {
+    use dotnet_ui::{BuildAction, BuildTarget};
+    let (setup, window) = open_panel(cx, &[(path!("/root"), solution_tree())]).await;
+    let cx = &mut VisualTestContext::from_window(window, cx);
+    choose(&setup, project_files("Sln.slnx"), cx);
+    let recorded = record_build_actions(&setup, cx);
+    let root = entry_id(&setup, "", cx);
+
+    for nth in 2..6 {
+        deploy(&setup, root, cx);
+        press(&setup, nth, cx);
+    }
+
+    let solution = BuildTarget::Solution(PathBuf::from(path!("/root/Sln.slnx")));
+    assert_eq!(
+        *recorded.borrow(),
+        vec![
+            build_action(BuildAction::Build, solution.clone()),
+            build_action(BuildAction::Rebuild, solution.clone()),
+            build_action(BuildAction::Clean, solution.clone()),
+            build_action(BuildAction::Restore, solution),
+        ]
+    );
+}
+
+#[gpui::test]
+async fn the_root_row_menu_offers_the_solution_actions(cx: &mut TestAppContext) {
+    use dotnet_ui::{BuildAction, BuildTarget};
+    let (setup, window) = open_panel(cx, &[(path!("/root"), solution_tree())]).await;
+    let cx = &mut VisualTestContext::from_window(window, cx);
+    choose(&setup, project_files("Sln.slnx"), cx);
+    let recorded = record_build_actions(&setup, cx);
+    let root = entry_id(&setup, "", cx);
+
+    deploy(&setup, root, cx);
+    press(&setup, 2, cx);
+    deploy(&setup, root, cx);
+    press(&setup, 5, cx);
+
+    let solution = BuildTarget::Solution(PathBuf::from(path!("/root/Sln.slnx")));
+    assert_eq!(
+        *recorded.borrow(),
+        vec![
+            build_action(BuildAction::Build, solution.clone()),
+            build_action(BuildAction::Restore, solution),
+        ]
+    );
+}
+
+#[gpui::test]
+async fn a_missing_project_row_has_copy_path_and_open_solution_entry(cx: &mut TestAppContext) {
+    let (setup, window) = open_panel(cx, &[(path!("/root"), solution_tree())]).await;
+    let cx = &mut VisualTestContext::from_window(window, cx);
+    choose(&setup, project_files("Sln.slnx"), cx);
+    let gone = row_id(&setup.panel, "Gone", cx);
+
+    deploy(&setup, gone, cx);
+    assert_eq!(selectable_entries(&setup, cx), 2);
+    press(&setup, 0, cx);
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some(path!("/root/src/Gone/Gone.csproj")));
+
+    deploy(&setup, gone, cx);
+    press(&setup, 1, cx);
+    cx.run_until_parked();
+    assert_eq!(active_path(&setup, cx).as_deref(), Some("Sln.slnx"));
+    let cursor = setup.workspace.update(cx, |workspace, cx| {
+        let editor = workspace
+            .active_item_as::<Editor>(cx)
+            .expect("the solution file is open in an editor");
+        editor.update(cx, |editor, cx| {
+            let snapshot = editor.display_snapshot(cx);
+            editor
+                .selections
+                .newest::<language::Point>(&snapshot)
+                .head()
+        })
+    });
+    assert_eq!(cursor.row, 8, "the line of the Gone project in Sln.slnx");
+}
+
+#[gpui::test]
+async fn row_tooltip_says_file_not_found_for_a_missing_row_and_none_for_a_folder(
+    cx: &mut TestAppContext,
+) {
+    let (setup, window) = open_panel(cx, &[(path!("/root"), solution_tree())]).await;
+    let cx = &mut VisualTestContext::from_window(window, cx);
+    choose(&setup, project_files("Sln.slnx"), cx);
+
+    assert_eq!(
+        tooltip_of(&setup, "Gone", cx).as_deref(),
+        Some(concat!(
+            "File not found: ",
+            path!("/root/src/Gone/Gone.csproj")
+        ))
+    );
+    assert_eq!(
+        tooltip_of(&setup, "Apps", cx),
+        None,
+        "a solution folder has no tooltip"
+    );
+    assert_eq!(
+        tooltip_of(&setup, "Lib", cx).as_deref(),
+        Some(path!("/root/src/Lib")),
+        "a present project row keeps its path"
+    );
+}
+
+#[gpui::test]
+async fn row_tooltip_is_none_while_a_context_menu_is_open_on_a_dotnet_root(
+    cx: &mut TestAppContext,
+) {
+    let (setup, window) = open_panel(cx, &[(path!("/root"), solution_tree())]).await;
+    let cx = &mut VisualTestContext::from_window(window, cx);
+    choose(&setup, project_files("Sln.slnx"), cx);
+    let library = row_id(&setup.panel, "Lib", cx);
+    assert!(tooltip_of(&setup, "Lib", cx).is_some());
+
+    deploy(&setup, library, cx);
+    assert_eq!(
+        tooltip_of(&setup, "Lib", cx),
+        None,
+        "D4: no tooltip over the menu"
+    );
+
+    setup.panel.update(cx, |panel, _| {
+        panel.context_menu.take();
+    });
+    assert!(tooltip_of(&setup, "Lib", cx).is_some());
+}
+
+#[gpui::test]
+async fn a_plain_folder_keeps_its_tooltip_while_a_context_menu_is_open(cx: &mut TestAppContext) {
+    // Stock behaviour: the folder has no solution file.
+    let (setup, window) = open_panel(
+        cx,
+        &[(
+            path!("/plain"),
+            json!({ "notes": { "a.txt": "a" }, "b.txt": "b" }),
+        )],
+    )
+    .await;
+    let cx = &mut VisualTestContext::from_window(window, cx);
+    let file = entry_id(&setup, "b.txt", cx);
+
+    deploy(&setup, file, cx);
+
+    assert!(
+        setup
+            .panel
+            .read_with(cx, |panel, _| panel.context_menu.is_some())
+    );
+    assert_eq!(
+        tooltip_of(&setup, "b.txt", cx).as_deref(),
+        Some(path!("/plain/b.txt"))
+    );
+}
+
+#[gpui::test]
+async fn the_toggle_shows_the_new_mode_before_the_layout_ends(cx: &mut TestAppContext) {
+    let (setup, window) = open_panel(cx, &[(path!("/root"), solution_tree())]).await;
+    let cx = &mut VisualTestContext::from_window(window, cx);
+    let worktree_id = setup.worktree_id;
+    let live_choice = |cx: &mut VisualTestContext| {
+        setup.panel.read_with(cx, |panel, _| {
+            panel
+                .solution_root_toggle(worktree_id)
+                .map(|toggle| toggle.choice.is_some())
+        })
+    };
+    assert_eq!(live_choice(cx), Some(false));
+
+    // No `run_until_parked`: the background layout has not finished.
+    setup.panel.update_in(cx, |panel, window, cx| {
+        panel.set_solution_choice(worktree_id, project_files("Sln.slnx"), window, cx)
+    });
+    let stale = setup.panel.read_with(cx, |panel, _| {
+        panel
+            .state
+            .solution
+            .root_toggle(worktree_id)
+            .map(|toggle| toggle.choice.is_some())
+    });
+    assert_eq!(
+        live_choice(cx),
+        Some(true),
+        "the toggle already shows solution mode"
+    );
+    assert_eq!(
+        stale,
+        Some(false),
+        "while the layout's own copy is still the old one"
+    );
+
+    cx.run_until_parked();
+    assert_eq!(live_choice(cx), Some(true));
+}
+
+#[gpui::test]
+async fn entering_solution_mode_with_a_collapsed_root_expands_it(cx: &mut TestAppContext) {
+    let (setup, window) = open_panel(cx, &[(path!("/root"), solution_tree())]).await;
+    let cx = &mut VisualTestContext::from_window(window, cx);
+    let root = entry_id(&setup, "", cx);
+    toggle(&setup, root, cx);
+    assert!(
+        !is_expanded(&setup, root, cx),
+        "the root is collapsed in file system mode"
+    );
+
+    choose(&setup, project_files("Sln.slnx"), cx);
+
+    assert!(is_expanded(&setup, root, cx));
+    let unselected: Vec<String> = rows(&setup.panel, cx)
+        .into_iter()
+        .map(|row| row.replace(" <== selected", ""))
+        .collect();
+    assert_eq!(unselected, default_solution_rows());
+}
+
+#[gpui::test]
+async fn root_clicks_toggle_the_tree_in_both_modes(cx: &mut TestAppContext) {
+    let (setup, window) = open_panel(cx, &[(path!("/root"), solution_tree())]).await;
+    let cx = &mut VisualTestContext::from_window(window, cx);
+    let root = entry_id(&setup, "", cx);
+    choose(&setup, project_files("Sln.slnx"), cx);
+    let mut seen = Vec::new();
+    for _ in 0..4 {
+        click_label(&setup, root, 1, cx);
+        seen.push((is_expanded(&setup, root, cx), rows(&setup.panel, cx).len()));
+    }
+    assert_eq!(
+        seen.iter()
+            .map(|(expanded, _)| *expanded)
+            .collect::<Vec<_>>(),
+        [false, true, false, true]
+    );
+    assert_eq!(seen[0].1, 1, "a collapsed root shows only its own row");
+    assert_eq!(seen[1].1, default_solution_rows().len());
+
+    choose(&setup, None, cx);
+    click_label(&setup, root, 1, cx);
+    assert!(!is_expanded(&setup, root, cx));
+    click_label(&setup, root, 1, cx);
+    assert!(is_expanded(&setup, root, cx));
+}
+
+#[gpui::test]
+async fn a_missing_row_is_not_clickable(cx: &mut TestAppContext) {
+    let (setup, window) = open_panel(cx, &[(path!("/root"), solution_tree())]).await;
+    let cx = &mut VisualTestContext::from_window(window, cx);
+    choose(&setup, project_files("Sln.slnx"), cx);
+    let gone = row_id(&setup.panel, "Gone", cx);
+    let library = row_id(&setup.panel, "Lib", cx);
+    click_label(&setup, library, 1, cx);
+    let rows_before = rows(&setup.panel, cx);
+    let active_before = active_path(&setup, cx);
+
+    click_label(&setup, gone, 2, cx);
+
+    assert_eq!(
+        selection(&setup, cx),
+        Some(gone),
+        "the click selects the row"
+    );
+    assert_eq!(
+        rows(&setup.panel, cx).len(),
+        rows_before.len(),
+        "it does not expand or collapse"
+    );
+    assert_eq!(active_path(&setup, cx), active_before, "it opens nothing");
+}
+
+#[gpui::test]
+async fn the_palette_actions_that_need_the_panel_toggle_the_solution_view(cx: &mut TestAppContext) {
+    let (setup, window) = open_panel(cx, &[(path!("/root"), solution_tree())]).await;
+    let cx = &mut VisualTestContext::from_window(window, cx);
+    let worktree_id = setup.worktree_id;
+    let toggle_view = |cx: &mut VisualTestContext| {
+        setup.panel.update_in(cx, |panel, window, cx| {
+            panel.toggle_solution_view(Some(worktree_id), window, cx)
+        })
+    };
+
+    assert!(toggle_view(cx));
+    cx.run_until_parked();
+    assert_eq!(rows(&setup.panel, cx), default_solution_rows());
+    assert!(toggle_view(cx));
+    cx.run_until_parked();
+    assert!(
+        setup.panel.read_with(cx, |panel, _| panel
+            .solution_view
+            .choice(worktree_id)
+            .is_none()),
+        "the second call returns to the file system"
+    );
+}
+
+#[gpui::test]
+async fn toggle_solution_view_picks_the_first_solution_when_there_are_several(
+    cx: &mut TestAppContext,
+) {
+    let (setup, window) = open_panel(cx, &[(path!("/two"), dropdown_tree())]).await;
+    let cx = &mut VisualTestContext::from_window(window, cx);
+    let worktree_id = setup.worktree_id;
+
+    setup.panel.update_in(cx, |panel, window, cx| {
+        panel.toggle_solution_view(Some(worktree_id), window, cx)
+    });
+    cx.run_until_parked();
+
+    let chosen = setup.panel.read_with(cx, |panel, _| {
+        panel.solution_view.choice(worktree_id).cloned()
+    });
+    assert_eq!(
+        chosen.map(|choice| choice.solution_file).as_deref(),
+        Some("A.sln")
+    );
 }

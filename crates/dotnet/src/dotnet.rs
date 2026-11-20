@@ -24,8 +24,9 @@ mod xml;
 
 // dotnet-fork:
 pub use build_output::{
-    BuildDiagnostic, BuildOutcome, BuildPosition, BuildReport, BuildSeverity, FileProblems,
-    build_problems_arguments, build_report, build_summary, parse_build_output,
+    BuildCommand, BuildDiagnostic, BuildOutcome, BuildPosition, BuildReport, BuildSeverity,
+    BuiltOutput, FileProblems, OutputState, build_command_arguments, build_report, build_summary,
+    classify_output, clean_summary, merge_incremental, parse_build_output, parse_built_outputs,
 };
 pub use debug_variables::{Pins, is_bare_type_name, is_pinnable_member, type_suffix};
 pub use endpoint_search::{
@@ -34,9 +35,10 @@ pub use endpoint_search::{
 };
 pub use endpoints::{Endpoint, extract_endpoints};
 pub use launch::{
-    DebugLaunch, LaunchEntry, LaunchSelection, RunnableProject, build_arguments, debug_blocker,
-    debug_launch, effective_solution, run_arguments, runnable_project, select, split_command_line,
-    working_directory,
+    DebugLaunch, LaunchEntry, LaunchSelection, RunnableProject, browser_url, build_arguments,
+    debug_blocker, debug_launch, effective_solution, is_root_project_file_name, launch_sources,
+    listening_url, run_arguments, runnable_project, select, split_command_line, wants_browser,
+    watch_arguments, working_directory,
 };
 pub use launch_settings::{LaunchProfile, parse_launch_settings};
 pub use leave_try::leaves_try_with_finally;
@@ -45,7 +47,8 @@ pub use project::{
 };
 pub use route_template::RouteTemplate;
 pub use solution::{
-    Solution, SolutionFile, SolutionFolder, SolutionItem, SolutionProject, find_solution_files,
+    Solution, SolutionFile, SolutionFolder, SolutionItem, SolutionProject, entry_line,
+    find_solution_files,
 };
 pub use solution_tree::{
     ProjectFilesMode, RowKey, RowState, SolutionRow, TreeEntry, TreeEntryKind,

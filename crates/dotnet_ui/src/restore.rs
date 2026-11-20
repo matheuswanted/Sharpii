@@ -1,14 +1,19 @@
-use std::{sync::Arc, time::Duration};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 use anyhow::{Result, anyhow};
-use gpui::{App, Context, Entity, Subscription, WeakEntity};
+use gpui::{App, Context, Entity, Global, Subscription, WeakEntity};
 use lsp::LanguageServer;
 use project::{LanguageServerLogType, Project};
 use serde::{Deserialize, Serialize};
 use util::ResultExt as _;
 use workspace::{Workspace, notifications::NotificationId};
 
-use crate::build_problems::{ToastAction, dismiss_toast, show_toast};
+use crate::build_problems::{BuildTarget, ToastAction, dismiss_toast, show_toast};
 
 const ROSLYN_SERVER_NAME: &str = "roslyn";
 
@@ -40,10 +45,38 @@ pub(crate) struct RestoreResult {
 }
 
 /// `window/logMessage` text of Roslyn's project system: `... Project <path> has unresolved
-/// dependencies`.
-fn is_unresolved_dependencies_message(message: &str) -> bool {
-    message.contains(" has unresolved dependencies")
+/// dependencies`. The result is the path.
+fn unresolved_project(message: &str) -> Option<&str> {
+    let (_, after) = message.split_once("Project ")?;
+    let (path, _) = after.split_once(" has unresolved dependencies")?;
+    Some(path)
 }
+
+/// The project files a restore from a row covers: `None` is every project of the solution.
+pub(crate) fn restore_paths(target: &BuildTarget) -> Option<Vec<String>> {
+    match target {
+        BuildTarget::Solution(_) => None,
+        BuildTarget::Project(project) => Some(vec![project.to_string_lossy().into_owned()]),
+        BuildTarget::Folder {
+            solution, projects, ..
+        } => {
+            let directory = solution.parent().unwrap_or(solution);
+            Some(
+                projects
+                    .iter()
+                    .map(|project| directory.join(project).to_string_lossy().into_owned())
+                    .collect(),
+            )
+        }
+    }
+}
+
+/// The worktrees that were already offered a restore in this process. Never reset: the offer
+/// comes once per session per worktree, not at every start.
+#[derive(Default)]
+struct OfferedRestores(HashSet<PathBuf>);
+
+impl Global for OfferedRestores {}
 
 enum RestoreOutcome {
     Restored,
@@ -62,7 +95,6 @@ pub(crate) struct Restorer {
     project: Entity<Project>,
     workspace: WeakEntity<Workspace>,
     running: bool,
-    offered: bool,
     _subscription: Subscription,
 }
 
@@ -77,7 +109,6 @@ impl Restorer {
             project,
             workspace,
             running: false,
-            offered: false,
             _subscription: subscription,
         }
     }
@@ -93,9 +124,9 @@ impl Restorer {
         else {
             return;
         };
-        if self.offered || !is_unresolved_dependencies_message(message) {
+        let Some(unresolved) = unresolved_project(message) else {
             return;
-        }
+        };
         let is_roslyn = self
             .project
             .read(cx)
@@ -106,11 +137,22 @@ impl Restorer {
         if !is_roslyn {
             return;
         }
-        self.offered = true;
+        let unresolved = Path::new(unresolved);
+        let key = self
+            .project
+            .read(cx)
+            .find_worktree(unresolved, cx)
+            .map_or_else(
+                || unresolved.to_path_buf(),
+                |(worktree, _)| worktree.read(cx).abs_path().to_path_buf(),
+            );
+        if !cx.default_global::<OfferedRestores>().0.insert(key) {
+            return;
+        }
         let weak_restorer = cx.weak_entity();
         let action: ToastAction = Arc::new(move |_, cx| {
             weak_restorer
-                .update(cx, |restorer, cx| restorer.run(cx))
+                .update(cx, |restorer, cx| restorer.run(None, cx))
                 .log_err();
         });
         show_toast(
@@ -123,7 +165,9 @@ impl Restorer {
         );
     }
 
-    pub(crate) fn run(&mut self, cx: &mut Context<Self>) {
+    /// `only` limits the restore to these project files; `None` restores every project the
+    /// language server lists.
+    pub(crate) fn run(&mut self, only: Option<Vec<String>>, cx: &mut Context<Self>) {
         if self.running {
             return self.say("A restore is already running.", cx);
         }
@@ -150,7 +194,7 @@ impl Restorer {
             let mut restored = false;
             let mut error = None;
             for server in servers {
-                match restore(server).await {
+                match restore(server, only.as_deref()).await {
                     Ok(RestoreOutcome::Restored) => restored = true,
                     Ok(RestoreOutcome::NothingToRestore) => {}
                     Ok(RestoreOutcome::Failed) => failed = true,
@@ -162,7 +206,6 @@ impl Restorer {
             }
             this.update(cx, |this, cx| {
                 this.running = false;
-                this.offered = false;
                 dismiss_toast(&this.workspace, NotificationId::unique::<Restoring>(), cx);
                 let message = match (error, failed, restored) {
                     (Some(error), _, _) => format!("Restore failed: {error:#}"),
@@ -206,11 +249,14 @@ fn roslyn_servers(project: &Project, cx: &App) -> Vec<Arc<LanguageServer>> {
 
 /// The project files are poked only after the restore succeeded: reloading after a failed restore
 /// would load the same stale state.
-async fn restore(server: Arc<LanguageServer>) -> Result<RestoreOutcome> {
-    let projects = server
+async fn restore(server: Arc<LanguageServer>, only: Option<&[String]>) -> Result<RestoreOutcome> {
+    let mut projects = server
         .request::<RestorableProjects>((), Duration::from_secs(60))
         .await
         .into_response()?;
+    if let Some(only) = only {
+        projects.retain(|project| only.contains(project));
+    }
     if projects.is_empty() {
         return Ok(RestoreOutcome::NothingToRestore);
     }
@@ -312,27 +358,53 @@ mod tests {
     }
 
     #[test]
-    fn unresolved_dependencies_message_is_detected() {
+    fn unresolved_dependencies_message_names_the_project() {
         let messages: Vec<&str> = LOG_MESSAGES.lines().collect();
 
         assert!(
-            is_unresolved_dependencies_message(messages[0]),
+            unresolved_project(messages[0]).is_some_and(|path| path.ends_with("/App/App.csproj")),
             "{}",
             messages[0]
         );
         assert!(
-            is_unresolved_dependencies_message(messages[1]),
+            unresolved_project(messages[1]).is_some_and(|path| path.ends_with("/Lib/Lib.csproj")),
             "{}",
             messages[1]
         );
         for message in &messages[2..] {
-            assert!(
-                !is_unresolved_dependencies_message(message),
+            assert_eq!(
+                unresolved_project(message),
+                None,
                 "should not offer a restore for: {message}"
             );
         }
-        assert!(!is_unresolved_dependencies_message(
-            "Successfully completed load of /p/App.csproj"
-        ));
+        assert_eq!(
+            unresolved_project("Successfully completed load of /p/App.csproj"),
+            None
+        );
+    }
+
+    #[test]
+    fn restore_paths_follow_the_target() {
+        // synthetic
+        assert_eq!(
+            restore_paths(&BuildTarget::Solution(PathBuf::from("/r/S.slnx"))),
+            None
+        );
+        assert_eq!(
+            restore_paths(&BuildTarget::Project(PathBuf::from("/r/A/A.csproj"))),
+            Some(vec!["/r/A/A.csproj".to_string()])
+        );
+        assert_eq!(
+            restore_paths(&BuildTarget::Folder {
+                solution: PathBuf::from("/r/S.slnx"),
+                projects: vec!["A/A.csproj".to_string(), "B/B.csproj".to_string()],
+                name: "Src".to_string(),
+            }),
+            Some(vec![
+                "/r/A/A.csproj".to_string(),
+                "/r/B/B.csproj".to_string()
+            ])
+        );
     }
 }

@@ -29,11 +29,18 @@ pub fn init(cx: &mut App) {
     build_problems::init(cx);
 }
 
-pub use dotnet::{LaunchSelection, ProjectFilesMode, RowState};
-pub use launch_profiles::{LaunchProfiles, render_launch_control};
-pub use solution_view::{
-    LayoutRequest, RootToggle, RowInfo, RowRole, SelectChoice, SolutionChoice, SolutionLayouts,
-    SolutionView, extend_context_menu, open_project_file, project_icon, render_root_toggle,
-    root_label, solution_icon,
+#[cfg(any(test, feature = "test-support"))]
+pub use build_problems::{BuildAction, RunBuildAction};
+pub use build_problems::{BuildTarget, has_dotnet_root};
+pub use dotnet::{LaunchSelection, ProjectFilesMode, RowState, effective_solution};
+pub use launch_profiles::{
+    DebugProfile, LaunchProfiles, RunProfile, SelectLaunchProfile, ToggleSolutionView,
+    render_launch_control,
 };
-pub use test_panel::TestPanel;
+pub use solution_view::{
+    LayoutRequest, RootToggle, RowInfo, RowRole, SelectChoice, SolutionChoice, SolutionEntry,
+    SolutionLayouts, SolutionView, extend_context_menu, extend_row_menu, has_virtual_row_menu,
+    launch_sources, missing_path, open_project_file, project_icon, render_root_toggle, root_label,
+    solution_icon, virtual_row_menu,
+};
+pub use test_panel::{TestPanel, run_project_tests};

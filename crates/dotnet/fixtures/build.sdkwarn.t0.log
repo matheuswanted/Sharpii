@@ -1,0 +1,13 @@
+  Determining projects to restore...
+  All projects are up-to-date for restore.
+  App -> /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R3/sample-sdkwarn/App/bin/Debug/net11.0/App.dll
+/usr/local/share/dotnet/sdk/11.0.100/Microsoft.Common.CurrentVersion.targets : warning MSB3277: Synthetic SDK warning [/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R3/sample-sdkwarn/App/App.csproj]
+
+Build succeeded.
+
+/usr/local/share/dotnet/sdk/11.0.100/Microsoft.Common.CurrentVersion.targets : warning MSB3277: Synthetic SDK warning [/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R3/sample-sdkwarn/App/App.csproj]
+    1 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:00.08
+exit 0

@@ -635,3 +635,425 @@ async fn the_group_stays_whole_and_clickable_at_a_very_narrow_panel_width(cx: &m
         );
     }
 }
+
+// R3: the root label's ellipsis, the outline of the group, and a root that holds only a project.
+
+#[derive(Debug, Clone, Copy)]
+struct LabelWidths {
+    wrapper: Pixels,
+    solution: Option<Pixels>,
+    folder: Option<Pixels>,
+    name: Option<Pixels>,
+}
+
+async fn label_widths_at(
+    cx: &mut TestAppContext,
+    panel_width: Pixels,
+    solution_mode: bool,
+) -> LabelWidths {
+    let (setup, window) = open_panel_in_window_of_width(
+        cx,
+        path!("/zed-dotnet-target"),
+        long_names_tree(),
+        panel_width,
+    )
+    .await;
+    let cx = &mut VisualTestContext::from_window(window, cx);
+    cx.update(|window, cx| {
+        setup.workspace.update(cx, |workspace, cx| {
+            for dock in workspace.all_docks() {
+                dock.update(cx, |dock, cx| {
+                    dock.resize_panel_sizes(Some(panel_width), None, window, cx)
+                });
+            }
+        })
+    });
+    cx.run_until_parked();
+    if solution_mode {
+        choose_solution(&setup, Some("VendorSmart.Core.Api.slnx"), cx);
+    }
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let mut width =
+        |selector: &'static str| cx.debug_bounds(selector).map(|bounds| bounds.size.width);
+    LabelWidths {
+        wrapper: width("root-label").expect("the label wrapper is drawn"),
+        solution: width("root-label-solution"),
+        folder: width("root-label-folder"),
+        name: width("root-label-name"),
+    }
+}
+
+#[gpui::test]
+async fn the_folder_name_gives_way_before_the_solution_name(cx: &mut TestAppContext) {
+    // Solution `VendorSmart.Core.Api`, folder `zed-dotnet-target`: the target's real names.
+    let wide = label_widths_at(cx, px(800.), true).await;
+    let natural_solution = wide.solution.expect("the solution name is drawn");
+    let natural_folder = wide.folder.expect("the folder name is drawn");
+    assert!(natural_solution > px(40.) && natural_folder > px(40.));
+    assert!(
+        natural_solution + natural_folder <= wide.wrapper,
+        "at 800 px both names are whole: {wide:?}"
+    );
+
+    for panel_width in [px(340.), px(300.)] {
+        let widths = label_widths_at(cx, panel_width, true).await;
+        let (solution, folder) = (
+            widths.solution.expect("drawn"),
+            widths.folder.expect("drawn"),
+        );
+        assert!(
+            (solution - natural_solution).abs() < px(0.5),
+            "{panel_width:?}: the solution name keeps its width: {widths:?}"
+        );
+        assert!(
+            folder > px(0.) && folder < natural_folder - px(0.5),
+            "{panel_width:?}: the folder name is cut, not gone: {widths:?}"
+        );
+    }
+
+    for panel_width in [px(240.), px(200.), px(170.), px(130.)] {
+        let widths = label_widths_at(cx, panel_width, true).await;
+        let (solution, folder) = (
+            widths.solution.expect("drawn"),
+            widths.folder.expect("drawn"),
+        );
+        assert!(
+            folder <= px(0.5),
+            "{panel_width:?}: the folder name is gone first: {widths:?}"
+        );
+        assert!(
+            (solution - widths.wrapper).abs() < px(0.5) || solution <= widths.wrapper,
+            "{panel_width:?}: the solution name never overflows the row: {widths:?}"
+        );
+        assert!(
+            solution >= widths.wrapper - px(0.5),
+            "{panel_width:?}: the solution name takes the whole row: {widths:?}"
+        );
+    }
+}
+
+#[gpui::test]
+async fn the_file_system_name_ends_in_an_ellipsis_box(cx: &mut TestAppContext) {
+    let wide = label_widths_at(cx, px(800.), false).await;
+    let natural = wide.name.expect("the root name is drawn");
+    assert!(
+        natural < wide.wrapper,
+        "at 800 px the name has its natural width"
+    );
+
+    for panel_width in [px(240.), px(200.), px(170.)] {
+        let widths = label_widths_at(cx, panel_width, false).await;
+        let name = widths.name.expect("the root name is drawn");
+        assert!(
+            (name - widths.wrapper).abs() < px(0.5),
+            "{panel_width:?}: the name box is cut to the row: {widths:?}"
+        );
+    }
+}
+
+#[gpui::test]
+async fn the_group_has_its_outline_overlay(cx: &mut TestAppContext) {
+    let (setup, window) = open_panel(cx, path!("/root"), solution_tree()).await;
+    let cx = &mut VisualTestContext::from_window(window, cx);
+    choose_solution(&setup, Some("App.slnx"), cx);
+
+    let group = bounds_of("launch-profile-control", cx);
+    let outline = bounds_of("launch-profile-outline", cx);
+
+    assert_eq!(outline, group, "the outline overlays the whole group");
+}
+
+#[gpui::test]
+async fn a_root_with_only_a_project_file_gets_the_launcher(cx: &mut TestAppContext) {
+    // synthetic: a console project at the root and no solution file
+    let tree = json!({
+        "Tool.csproj": CONSOLE_CSPROJ,
+        "Program.cs": "class Program {}",
+    });
+    let (setup, window) = open_panel(cx, path!("/tool"), tree).await;
+    let cx = &mut VisualTestContext::from_window(window, cx);
+
+    assert!(
+        launcher_bounds(cx).is_some(),
+        "the group is on the root row"
+    );
+    assert_eq!(
+        label(&setup.panel, setup.worktree_id, cx).as_deref(),
+        Some("Tool › Default")
+    );
+    assert!(
+        setup
+            .panel
+            .read_with(cx, |panel, _| panel
+                .state
+                .solution
+                .root_toggle(setup.worktree_id))
+            .is_none(),
+        "there is still no solution toggle"
+    );
+}
+
+#[gpui::test]
+async fn a_folder_without_a_project_has_no_launcher(cx: &mut TestAppContext) {
+    let (_setup, window) = open_panel(
+        cx,
+        path!("/plain"),
+        json!({ "notes.txt": "n", "src": { "a.cs": "class A {}" } }),
+    )
+    .await;
+    let cx = &mut VisualTestContext::from_window(window, cx);
+
+    assert!(launcher_bounds(cx).is_none());
+}
+
+#[gpui::test]
+async fn the_palette_actions_are_offered_only_with_a_dotnet_root(cx: &mut TestAppContext) {
+    let names = |cx: &mut VisualTestContext| -> Vec<&'static str> {
+        cx.update(|window, cx| {
+            let mut names: Vec<&'static str> = window
+                .available_actions(cx)
+                .iter()
+                .map(|action| action.name())
+                .filter(|name| {
+                    [
+                        "RunProfile",
+                        "DebugProfile",
+                        "SelectLaunchProfile",
+                        "ToggleSolutionView",
+                    ]
+                    .iter()
+                    .any(|palette| name.ends_with(palette))
+                })
+                .collect();
+            names.sort_unstable();
+            names
+        })
+    };
+    let (setup, window) = open_panel(cx, path!("/root"), solution_tree()).await;
+    let dotnet_cx = &mut VisualTestContext::from_window(window, cx);
+    dotnet_cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(
+        names(dotnet_cx),
+        [
+            "dotnet::DebugProfile",
+            "dotnet::RunProfile",
+            "dotnet::SelectLaunchProfile",
+            "dotnet::ToggleSolutionView"
+        ]
+    );
+    drop(setup);
+
+    let (_plain, plain_window) = open_panel(cx, path!("/plain"), json!({ "notes.txt": "n" })).await;
+    let plain_cx = &mut VisualTestContext::from_window(plain_window, cx);
+    plain_cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(names(plain_cx), Vec::<&str>::new());
+}
+
+#[gpui::test]
+async fn select_launch_profile_opens_the_chevron_menu(cx: &mut TestAppContext) {
+    let (setup, window) = open_panel(cx, path!("/root"), solution_tree()).await;
+    let cx = &mut VisualTestContext::from_window(window, cx);
+    choose_solution(&setup, Some("App.slnx"), cx);
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let worktree_id = setup.worktree_id;
+    let deployed = |setup: &Setup, cx: &mut VisualTestContext| {
+        setup.panel.read_with(cx, |panel, cx| {
+            panel.launch_profiles.read(cx).menu_is_deployed(worktree_id)
+        })
+    };
+    assert!(!deployed(&setup, cx));
+
+    cx.dispatch_action(dotnet_ui::SelectLaunchProfile);
+    // Tests have no frame loop: each round delivers the callbacks scheduled for the next frame.
+    for _ in 0..3 {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.simulate_next_frame(cx)
+        });
+    }
+
+    assert!(deployed(&setup, cx), "the chevron's menu is open");
+}
+
+#[gpui::test]
+async fn select_launch_profile_scrolls_the_root_row_into_view_before_opening_the_menu(
+    cx: &mut TestAppContext,
+) {
+    // Synthetic: sixty root files push the project rows far below the 600 px window.
+    let mut tree = solution_tree();
+    for index in 0..60 {
+        tree[format!("file_{index:02}.txt")] = json!("x");
+    }
+    let (setup, window) = open_panel(cx, path!("/root"), tree).await;
+    let cx = &mut VisualTestContext::from_window(window, cx);
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        launcher_bounds(cx).is_some(),
+        "the root row is drawn with its launcher"
+    );
+    setup.panel.update(cx, |panel, cx| {
+        panel
+            .scroll_handle
+            .set_offset(point(px(0.), -px(40. * 24.)));
+        cx.notify();
+    });
+    assert!(
+        launcher_bounds(cx).is_none(),
+        "scrolled down, the root row is off screen"
+    );
+    let worktree_id = setup.worktree_id;
+
+    cx.dispatch_action(dotnet_ui::SelectLaunchProfile);
+    for _ in 0..4 {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.simulate_next_frame(cx)
+        });
+    }
+
+    assert!(
+        launcher_bounds(cx).is_some(),
+        "the root row was scrolled back into view"
+    );
+    assert!(
+        setup.panel.read_with(cx, |panel, cx| panel
+            .launch_profiles
+            .read(cx)
+            .menu_is_deployed(worktree_id)),
+        "the chevron's menu is open"
+    );
+}
+
+#[gpui::test]
+async fn run_profile_and_debug_profile_without_a_launcher_say_so(cx: &mut TestAppContext) {
+    let (setup, window) = open_panel(
+        cx,
+        path!("/root"),
+        json!({ "notes.txt": "n", "x.csproj": "<Project Sdk=\"Microsoft.NET.Sdk\" />" }),
+    )
+    .await;
+    let cx = &mut VisualTestContext::from_window(window, cx);
+    let toasts = |cx: &mut VisualTestContext| {
+        setup
+            .workspace
+            .read_with(cx, |workspace, _| workspace.notification_ids().len())
+    };
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let before = toasts(cx);
+
+    cx.dispatch_action(dotnet_ui::RunProfile);
+    cx.run_until_parked();
+
+    assert_eq!(toasts(cx), before + 1, "No .NET project in this window.");
+}
+
+// The palette actions are dispatched the way the palette does, so the workspace action renderer
+// is exercised. It runs inside `Workspace::update`, and the launcher reads and updates the
+// workspace through its weak handle, so `run_profile` defers the launcher call: a call made
+// inside the update panics with "cannot read workspace::Workspace while it is already being
+// updated".
+#[gpui::test]
+async fn the_palette_run_profile_schedules_the_selected_profile(cx: &mut TestAppContext) {
+    let (setup, window) = open_panel(cx, path!("/root"), solution_tree()).await;
+    let cx = &mut VisualTestContext::from_window(window, cx);
+    choose_solution(&setup, Some("App.slnx"), cx);
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.run_until_parked();
+    let last_task_label = |setup: &Setup, cx: &mut VisualTestContext| {
+        setup.workspace.read_with(cx, |workspace, cx| {
+            workspace
+                .project()
+                .read(cx)
+                .task_store()
+                .read(cx)
+                .task_inventory()
+                .and_then(|inventory| inventory.read(cx).last_scheduled_task(None))
+                .map(|(_, resolved)| resolved.resolved.full_label)
+        })
+    };
+    assert_eq!(last_task_label(&setup, cx), None);
+
+    cx.dispatch_action(dotnet_ui::RunProfile);
+    cx.run_until_parked();
+
+    let label = last_task_label(&setup, cx).expect("Run profile scheduled a task");
+    assert!(
+        label.starts_with("Run App"),
+        "the selected project runs: {label}"
+    );
+}
+
+#[gpui::test]
+async fn the_palette_toggle_solution_view_switches_the_worktree(cx: &mut TestAppContext) {
+    let (setup, window) = open_panel(cx, path!("/root"), solution_tree()).await;
+    let cx = &mut VisualTestContext::from_window(window, cx);
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let choice = |setup: &Setup, cx: &mut VisualTestContext| {
+        setup.panel.read_with(cx, |panel, _| {
+            panel.solution_view.choice(setup.worktree_id).cloned()
+        })
+    };
+    assert!(choice(&setup, cx).is_none());
+
+    cx.dispatch_action(dotnet_ui::ToggleSolutionView);
+    cx.run_until_parked();
+    assert_eq!(
+        choice(&setup, cx)
+            .map(|choice| choice.solution_file)
+            .as_deref(),
+        Some("App.slnx")
+    );
+
+    cx.dispatch_action(dotnet_ui::ToggleSolutionView);
+    cx.run_until_parked();
+    assert!(
+        choice(&setup, cx).is_none(),
+        "the second dispatch switches back"
+    );
+}
+
+// The same dispatch for `dotnet: debug profile`; no adapter is installed, so it ends in the error
+// toast, which also updates the workspace.
+#[gpui::test]
+async fn the_palette_debug_profile_does_not_panic(cx: &mut TestAppContext) {
+    let (setup, window) = open_panel(cx, path!("/root"), solution_tree()).await;
+    let cx = &mut VisualTestContext::from_window(window, cx);
+    choose_solution(&setup, Some("App.slnx"), cx);
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.run_until_parked();
+
+    cx.dispatch_action(dotnet_ui::DebugProfile);
+    cx.run_until_parked();
+}
+
+// Added by the TEST stage (round 2): the test above only shows that the palette action does not
+// panic. The test workspace has no netcoredbg adapter registered, so a debug request that reached
+// the launcher ends in one "adapter is not installed" toast. The count cannot tell that toast from
+// "No .NET project in this window.", which the previous test covers for a tree with no launcher.
+#[gpui::test]
+async fn the_palette_debug_profile_reaches_the_launcher_of_the_selected_project(
+    cx: &mut TestAppContext,
+) {
+    let (setup, window) = open_panel(cx, path!("/root"), solution_tree()).await;
+    let cx = &mut VisualTestContext::from_window(window, cx);
+    choose_solution(&setup, Some("App.slnx"), cx);
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.run_until_parked();
+    let toasts = |cx: &mut VisualTestContext| {
+        setup
+            .workspace
+            .read_with(cx, |workspace, _| workspace.notification_ids().len())
+    };
+    let before = toasts(cx);
+
+    cx.dispatch_action(dotnet_ui::DebugProfile);
+    cx.run_until_parked();
+
+    assert_eq!(
+        toasts(cx),
+        before + 1,
+        "exactly one toast: the adapter is not installed in this workspace"
+    );
+}

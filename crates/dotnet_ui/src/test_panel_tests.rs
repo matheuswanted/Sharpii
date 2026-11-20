@@ -4603,3 +4603,163 @@ async fn a_long_line_of_output_stays_on_one_row(cx: &mut TestAppContext) {
         panel_bounds.size.width
     );
 }
+
+// R3: Run Tests and Debug Tests of the project panel's menu.
+
+fn run_project_tests_through_the_menu(
+    harness: &Harness,
+    projects: &[&str],
+    debug: bool,
+    cx: &mut VisualTestContext,
+) {
+    let projects: Vec<String> = projects.iter().map(|project| project.to_string()).collect();
+    harness.workspace.update_in(cx, |workspace, window, cx| {
+        run_project_tests(workspace, &projects, debug, window, cx)
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+async fn run_project_tests_runs_through_the_panel_and_focuses_it(cx: &mut TestAppContext) {
+    let scripts = vec![
+        Script::printing(UNIT_LIST),
+        Script::printing(PHONE_CONSOLE).with_trx(PHONE_TRX),
+        Script::printing(UNIT_LIST),
+    ];
+    let (harness, cx) = setup(cx, scripts).await;
+    assert_eq!(harness.launch_count(), 0, "the panel was never opened");
+
+    run_project_tests_through_the_menu(&harness, &[TEST_PROJECT_PATH], false, cx);
+
+    let launched = harness.launched();
+    assert_eq!(
+        launched.iter().map(is_run).collect::<Vec<_>>(),
+        [false, true, false],
+        "the panel listed the project, then ran it, then listed it again"
+    );
+    assert_eq!(harness.summary_of(TEST_PROJECT_PATH, cx).passed, 13);
+    let focused = cx.update(|window, cx| {
+        harness
+            .panel
+            .read(cx)
+            .focus_handle(cx)
+            .contains_focused(window, cx)
+    });
+    assert!(focused, "the Tests panel is the active panel afterwards");
+}
+
+#[gpui::test]
+async fn run_project_tests_without_the_panel_says_so(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        AppState::test(cx);
+        editor::init(cx);
+        cx.set_global(db::AppDatabase::test_new());
+    });
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(path!("/root"), json!({ "a.txt": "a" }))
+        .await;
+    let project = Project::test(fs, [std::path::Path::new(path!("/root"))], cx).await;
+    let (multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+    let workspace =
+        multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
+
+    workspace.update_in(cx, |workspace, window, cx| {
+        run_project_tests(
+            workspace,
+            &[TEST_PROJECT_PATH.to_string()],
+            false,
+            window,
+            cx,
+        )
+    });
+    cx.run_until_parked();
+
+    assert!(crate::test_support::toast_shown(
+        &workspace,
+        &workspace::notifications::NotificationId::unique::<TestExplorerMissing>(),
+        cx
+    ));
+}
+
+#[gpui::test]
+async fn run_project_tests_of_two_projects_runs_them_one_after_the_other(cx: &mut TestAppContext) {
+    // Focusing the panel starts the listing of the first project; the first run goes before the
+    // listing of the second, whose run waits for that listing.
+    let scripts = vec![
+        Script::printing(UNIT_LIST),
+        Script::printing(PHONE_CONSOLE).with_trx(PHONE_TRX),
+        Script::printing(EXPLORER_LIST),
+        Script::printing(OUTCOMES_CONSOLE)
+            .with_trx(OUTCOMES_TRX)
+            .exiting_with(1),
+        Script::printing(UNIT_LIST),
+        Script::printing(EXPLORER_LIST),
+    ];
+    let (harness, cx) = setup_with(cx, two_project_setup(scripts)).await;
+
+    run_project_tests_through_the_menu(
+        &harness,
+        &[TEST_PROJECT_PATH, SECOND_PROJECT_PATH],
+        false,
+        cx,
+    );
+
+    let order: Vec<(bool, String)> = harness
+        .launched()
+        .iter()
+        .map(|invocation| (is_run(invocation), project_of(invocation)))
+        .collect();
+    let tests = path!("/root/tests/Tests/Tests.csproj").to_string();
+    let second = path!("/root/tests/Second/Second.csproj").to_string();
+    let runs: Vec<&(bool, String)> = order.iter().filter(|(run, _)| *run).collect();
+    assert_eq!(
+        runs.iter()
+            .map(|(_, project)| project.clone())
+            .collect::<Vec<_>>(),
+        [tests, second],
+        "the first project runs first, the second queues behind it"
+    );
+    assert!(!harness.is_running(cx));
+    assert_eq!(harness.queued(cx), 0);
+    assert_eq!(harness.summary_of(TEST_PROJECT_PATH, cx).passed, 13);
+    assert_eq!(
+        harness.summary_of(SECOND_PROJECT_PATH, cx).failed,
+        3,
+        "each project keeps its own result"
+    );
+}
+
+#[gpui::test]
+async fn debug_tests_of_a_project_starts_the_debugger(cx: &mut TestAppContext) {
+    let run = Script {
+        lines: vec!["Process Id: 4242, Name: dotnet".to_string()],
+        ..Script::default()
+    };
+    let (harness, cx) = setup(
+        cx,
+        vec![
+            Script::printing(UNIT_LIST),
+            run,
+            Script::printing(UNIT_LIST),
+        ],
+    )
+    .await;
+    cx.update(|_, cx| {
+        dap::DapRegistry::global(cx).add_adapter(Arc::new(AdapterStandIn("sharpdbg")));
+    });
+
+    run_project_tests_through_the_menu(&harness, &[TEST_PROJECT_PATH], true, cx);
+
+    let scenarios = harness.scenarios.borrow();
+    assert_eq!(scenarios.len(), 1, "one attach session for the test host");
+    assert_eq!(scenarios[0].adapter.to_string(), "sharpdbg");
+    assert!(
+        harness
+            .launched()
+            .iter()
+            .filter(|invocation| is_run(invocation))
+            .all(|invocation| invocation.environment.contains_key("VSTEST_HOST_DEBUG")),
+        "Debug sets VSTEST_HOST_DEBUG"
+    );
+}
