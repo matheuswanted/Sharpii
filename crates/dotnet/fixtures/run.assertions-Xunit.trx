@@ -1,0 +1,850 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TestRun id="bf9a7703-1b54-455d-9257-ef1fd377f825" name="@Matheuss-MacBook-Pro-2 2026-11-20 10:42:31" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Times creation="2026-11-20T10:42:31.2358770-03:00" queuing="2026-11-20T10:42:31.2358770-03:00" start="2026-11-20T10:42:30.9464930-03:00" finish="2026-11-20T10:42:31.2656510-03:00" />
+  <TestSettings name="default" id="2054be2a-29d9-4031-9083-6ccb5124955e">
+    <Deployment runDeploymentRoot="_Matheuss-MacBook-Pro-2_2026-11-20_10_42_31" />
+  </TestSettings>
+  <Results>
+    <UnitTestResult executionId="95e6562d-0f19-4385-9a8f-77d40e250222" testId="97fe9f38-8101-205a-605e-73d8bda67ad8" testName="Probe.Xunit.FluentAssertionsFailures.Be_Strings" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0004914" startTime="2026-11-20T10:42:31.2314170-03:00" endTime="2026-11-20T10:42:31.2314540-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="95e6562d-0f19-4385-9a8f-77d40e250222">
+      <Output>
+        <ErrorInfo>
+          <Message>Expected actual to be the same string, but they differ at index 6:
+         ↓ (actual)
+  "hello world"
+  "hello there"
+         ↑ (expected).</Message>
+          <StackTrace>   at FluentAssertions.Execution.LateBoundTestFramework.Throw(String message)
+   at FluentAssertions.Execution.TestFrameworkProvider.Throw(String message)
+   at FluentAssertions.Execution.DefaultAssertionStrategy.HandleFailure(String message)
+   at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+   at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+   at FluentAssertions.Execution.AssertionScope.FailWith(String message)
+   at FluentAssertions.Primitives.StringEqualityStrategy.ValidateAgainstMismatch(IAssertionScope assertion, String subject, String expected)
+   at FluentAssertions.Primitives.StringValidator.Validate(String subject, String expected)
+   at FluentAssertions.Primitives.StringAssertions`1.Be(String expected, String because, Object[] becauseArgs)
+   at Probe.Xunit.FluentAssertionsFailures.Be_Strings() in /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/Assertions.cs:line 25
+   at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="f5c4c276-e91e-4ab4-baf4-962d0ebf87ae" testId="784ca171-6529-594f-5a93-ec025442778a" testName="Probe.Xunit.XunitAssertions.True_Fails" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0001460" startTime="2026-11-20T10:42:31.2079730-03:00" endTime="2026-11-20T10:42:31.2080040-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="f5c4c276-e91e-4ab4-baf4-962d0ebf87ae">
+      <Output>
+        <ErrorInfo>
+          <Message>the flag should be on</Message>
+          <StackTrace>   at Probe.Xunit.XunitAssertions.True_Fails() in /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/Assertions.cs:line 17
+   at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="f29ecd59-e037-4ad9-bcca-a5978e3c7a53" testId="c87e0c6e-8bc0-aaec-f8d6-92225b583bc6" testName="Probe.Xunit.XunitAssertions.Equal_EmptyVsText" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0007777" startTime="2026-11-20T10:42:31.2075430-03:00" endTime="2026-11-20T10:42:31.2075920-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="f29ecd59-e037-4ad9-bcca-a5978e3c7a53">
+      <Output>
+        <ErrorInfo>
+          <Message>Assert.Equal() Failure: Strings differ
+Expected: ""
+Actual:   "abc"
+           ↑ (pos 0)</Message>
+          <StackTrace>   at Probe.Xunit.XunitAssertions.Equal_EmptyVsText() in /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/Assertions.cs:line 16
+   at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="a1825872-5143-4e77-9756-70329d80bae5" testId="2a11dc7c-10d9-89d4-5ab9-fe99271a4ee4" testName="Probe.Xunit.XunitAssertions.Equal_Doubles" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0011779" startTime="2026-11-20T10:42:31.2195960-03:00" endTime="2026-11-20T10:42:31.2196270-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="a1825872-5143-4e77-9756-70329d80bae5">
+      <Output>
+        <ErrorInfo>
+          <Message>Assert.Equal() Failure: Values differ
+Expected: 2,5
+Actual:   1,5</Message>
+          <StackTrace>   at Probe.Xunit.XunitAssertions.Equal_Doubles() in /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/Assertions.cs:line 12
+   at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="ed2c2e03-7417-4ad1-9e65-6ab672015b7a" testId="0d964aac-6df5-fdf2-e8ae-567101b8479a" testName="Probe.Xunit.FluentAssertionsFailures.Be_Quoted_Strings" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0002268" startTime="2026-11-20T10:42:31.2259640-03:00" endTime="2026-11-20T10:42:31.2259960-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="ed2c2e03-7417-4ad1-9e65-6ab672015b7a">
+      <Output>
+        <ErrorInfo>
+          <Message>Expected string to be "say "ho"", but "say "hi"" differs near "i"" (index 6).</Message>
+          <StackTrace>   at FluentAssertions.Execution.LateBoundTestFramework.Throw(String message)
+   at FluentAssertions.Execution.TestFrameworkProvider.Throw(String message)
+   at FluentAssertions.Execution.DefaultAssertionStrategy.HandleFailure(String message)
+   at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+   at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+   at FluentAssertions.Execution.AssertionScope.FailWith(String message, Object[] args)
+   at FluentAssertions.Primitives.StringEqualityStrategy.ValidateAgainstMismatch(IAssertionScope assertion, String subject, String expected)
+   at FluentAssertions.Primitives.StringValidator.Validate(String subject, String expected)
+   at FluentAssertions.Primitives.StringAssertions`1.Be(String expected, String because, Object[] becauseArgs)
+   at Probe.Xunit.FluentAssertionsFailures.Be_Quoted_Strings() in /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/Assertions.cs:line 35
+   at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="1b12634b-053e-4206-b94e-f9153659c039" testId="36ab0772-1adc-ab42-f2ba-2164cf639fbb" testName="Probe.Xunit.XunitAssertions.Throws_Wrong" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0038927" startTime="2026-11-20T10:42:31.1922550-03:00" endTime="2026-11-20T10:42:31.2021170-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="1b12634b-053e-4206-b94e-f9153659c039">
+      <Output>
+        <ErrorInfo>
+          <Message>Assert.Throws() Failure: Exception type was not an exact match
+Expected: typeof(System.ArgumentException)
+Actual:   typeof(System.InvalidOperationException)
+---- System.InvalidOperationException : nope</Message>
+          <StackTrace>   at Probe.Xunit.XunitAssertions.Throws_Wrong() in /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/Assertions.cs:line 19
+   at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+----- Inner Stack Trace -----
+   at Probe.Xunit.XunitAssertions.&lt;&gt;c.&lt;Throws_Wrong&gt;b__9_0() in /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/Assertions.cs:line 19</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="ed3d9b5e-23a1-4b47-ae1b-14c141a8b1de" testId="39bf463e-fa4a-b755-99ef-2e6e29764870" testName="Probe.Xunit.XunitAssertions.Null_Fails" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0000810" startTime="2026-11-20T10:42:31.2086660-03:00" endTime="2026-11-20T10:42:31.2086980-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="ed3d9b5e-23a1-4b47-ae1b-14c141a8b1de">
+      <Output>
+        <ErrorInfo>
+          <Message>Assert.NotNull() Failure: Value is null</Message>
+          <StackTrace>   at Probe.Xunit.XunitAssertions.Null_Fails() in /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/Assertions.cs:line 18
+   at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="048843dc-e869-48d0-a136-7eaa550f0eac" testId="8c6590fa-f9f7-df1b-1792-5c842c52dda6" testName="Probe.Xunit.FluentAssertionsFailures.Scope_SeveralFailures" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0010384" startTime="2026-11-20T10:42:31.2294770-03:00" endTime="2026-11-20T10:42:31.2302500-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="048843dc-e869-48d0-a136-7eaa550f0eac">
+      <Output>
+        <ErrorInfo>
+          <Message>Expected value to be 2, but found 1.
+Expected string to be "y", but "x" differs near "x" (index 0).
+</Message>
+          <StackTrace>   at FluentAssertions.Execution.LateBoundTestFramework.Throw(String message)
+   at FluentAssertions.Execution.TestFrameworkProvider.Throw(String message)
+   at FluentAssertions.Execution.CollectingAssertionStrategy.ThrowIfAny(IDictionary`2 context)
+   at FluentAssertions.Execution.AssertionScope.Dispose()
+   at Probe.Xunit.FluentAssertionsFailures.Scope_SeveralFailures() in /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/Assertions.cs:line 33
+   at Probe.Xunit.FluentAssertionsFailures.Scope_SeveralFailures() in /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/Assertions.cs:line 33
+   at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="fc0d826b-abcf-45e0-aac6-b45364ff62e8" testId="f773e9d7-5e2a-15fb-c878-5685376b480b" testName="Probe.Xunit.FluentAssertionsFailures.BeEquivalentTo_Objects" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0046920" startTime="2026-11-20T10:42:31.2437200-03:00" endTime="2026-11-20T10:42:31.2480430-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="fc0d826b-abcf-45e0-aac6-b45364ff62e8">
+      <Output>
+        <ErrorInfo>
+          <Message>Expected property root.Age to be 37, but found 36.
+
+With configuration:
+- Use declared types and members
+- Compare enums by value
+- Compare tuples by their properties
+- Compare anonymous types by their properties
+- Compare records by their members
+- Include non-browsable members
+- Match member by name (or throw)
+- Be strict about the order of items in byte arrays
+- Without automatic conversion.
+</Message>
+          <StackTrace>   at FluentAssertions.Execution.LateBoundTestFramework.Throw(String message)
+   at FluentAssertions.Execution.TestFrameworkProvider.Throw(String message)
+   at FluentAssertions.Execution.CollectingAssertionStrategy.ThrowIfAny(IDictionary`2 context)
+   at FluentAssertions.Execution.AssertionScope.Dispose()
+   at FluentAssertions.Equivalency.EquivalencyValidator.AssertEquality(Comparands comparands, EquivalencyValidationContext context)
+   at FluentAssertions.Equivalency.EquivalencyValidator.AssertEquality(Comparands comparands, EquivalencyValidationContext context)
+   at FluentAssertions.Primitives.ObjectAssertions`2.BeEquivalentTo[TExpectation](TExpectation expectation, Func`2 config, String because, Object[] becauseArgs)
+   at FluentAssertions.Primitives.ObjectAssertions`2.BeEquivalentTo[TExpectation](TExpectation expectation, String because, Object[] becauseArgs)
+   at Probe.Xunit.FluentAssertionsFailures.BeEquivalentTo_Objects() in /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/Assertions.cs:line 31
+   at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="c654a169-518e-4e12-b4a3-65a354694996" testId="6c58954c-16a9-4401-8ac4-8df448887359" testName="Probe.Xunit.FluentAssertionsFailures.Be_Ints" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0001773" startTime="2026-11-20T10:42:31.2304520-03:00" endTime="2026-11-20T10:42:31.2304870-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="c654a169-518e-4e12-b4a3-65a354694996">
+      <Output>
+        <ErrorInfo>
+          <Message>Expected count to be 3, but found 2.</Message>
+          <StackTrace>   at FluentAssertions.Execution.LateBoundTestFramework.Throw(String message)
+   at FluentAssertions.Execution.TestFrameworkProvider.Throw(String message)
+   at FluentAssertions.Execution.DefaultAssertionStrategy.HandleFailure(String message)
+   at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+   at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+   at FluentAssertions.Execution.AssertionScope.FailWith(String message, Object[] args)
+   at FluentAssertions.Numeric.NumericAssertions`2.Be(T expected, String because, Object[] becauseArgs)
+   at Probe.Xunit.FluentAssertionsFailures.Be_Ints() in /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/Assertions.cs:line 26
+   at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="b8cdc49f-203b-4916-87b6-9fd875bc4299" testId="eaa34ef6-02e3-d6ea-e041-c15b157a2caf" testName="Probe.Xunit.XunitAssertions.Equal_LongStrings" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0000757" startTime="2026-11-20T10:42:31.2088250-03:00" endTime="2026-11-20T10:42:31.2088570-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="b8cdc49f-203b-4916-87b6-9fd875bc4299">
+      <Output>
+        <ErrorInfo>
+          <Message>Assert.Equal() Failure: Strings differ
+                                  ↓ (pos 120)
+Expected: ···"aaaaaaaaaaaaaaaaaaaaXbbbbbbbbbbbbbbbbbbbb"···
+Actual:   ···"aaaaaaaaaaaaaaaaaaaaYbbbbbbbbbbbbbbbbbbbb"···
+                                  ↑ (pos 120)</Message>
+          <StackTrace>   at Probe.Xunit.XunitAssertions.Equal_LongStrings() in /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/Assertions.cs:line 20
+   at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="efc3b31a-a3cd-4960-92fa-166a9407fa91" testId="b97bd829-8b9d-926d-9868-1d9fba588c2c" testName="Probe.Xunit.FluentAssertionsFailures.Equal_Collections" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0031528" startTime="2026-11-20T10:42:31.2262330-03:00" endTime="2026-11-20T10:42:31.2291830-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="efc3b31a-a3cd-4960-92fa-166a9407fa91">
+      <Output>
+        <ErrorInfo>
+          <Message>Expected collection to be equal to {1, 2, 4}, but {1, 2, 3} differs at index 2.</Message>
+          <StackTrace>   at FluentAssertions.Execution.LateBoundTestFramework.Throw(String message)
+   at FluentAssertions.Execution.TestFrameworkProvider.Throw(String message)
+   at FluentAssertions.Execution.DefaultAssertionStrategy.HandleFailure(String message)
+   at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+   at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+   at FluentAssertions.Execution.AssertionScope.FailWith(String message, Object[] args)
+   at FluentAssertions.Execution.GivenSelector`1.FailWith(String message, Object[] args)
+   at FluentAssertions.Execution.GivenSelector`1.FailWith(String message, Func`2[] args)
+   at FluentAssertions.Execution.GivenSelectorExtensions.AssertCollectionsHaveSameItems[TActual,TExpected](GivenSelector`1 givenSelector, ICollection`1 expected, Func`3 findIndex)
+   at FluentAssertions.Collections.GenericCollectionAssertions`3.AssertSubjectEquality[TExpectation](IEnumerable`1 expectation, Func`3 equalityComparison, String because, Object[] becauseArgs)
+   at FluentAssertions.Collections.GenericCollectionAssertions`3.Equal(T[] elements)
+   at Probe.Xunit.FluentAssertionsFailures.Equal_Collections() in /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/Assertions.cs:line 30
+   at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="ea477329-1a60-44a7-befd-0d71584e338a" testId="59154cfb-582b-e6d1-4ebc-940966b91215" testName="Probe.Xunit.XunitAssertions.Equal_Strings" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0000572" startTime="2026-11-20T10:42:31.2084940-03:00" endTime="2026-11-20T10:42:31.2085210-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="ea477329-1a60-44a7-befd-0d71584e338a">
+      <Output>
+        <ErrorInfo>
+          <Message>Assert.Equal() Failure: Strings differ
+                 ↓ (pos 6)
+Expected: "hello there"
+Actual:   "hello world"
+                 ↑ (pos 6)</Message>
+          <StackTrace>   at Probe.Xunit.XunitAssertions.Equal_Strings() in /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/Assertions.cs:line 10
+   at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="2d9e2bc4-39a3-426a-a574-8092175b4caf" testId="45c2b561-1233-a2a3-0ee9-590f100756f3" testName="Probe.Xunit.FluentAssertionsFailures.BeEquivalentTo_Collections" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0122319" startTime="2026-11-20T10:42:31.2317090-03:00" endTime="2026-11-20T10:42:31.2433080-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="2d9e2bc4-39a3-426a-a574-8092175b4caf">
+      <Output>
+        <ErrorInfo>
+          <Message>Expected root[2] to be 4, but found 3.
+
+With configuration:
+- Use declared types and members
+- Compare enums by value
+- Compare tuples by their properties
+- Compare anonymous types by their properties
+- Compare records by their members
+- Include non-browsable members
+- Include all non-private properties
+- Include all non-private fields
+- Match member by name (or throw)
+- Be strict about the order of items in byte arrays
+- Without automatic conversion.
+</Message>
+          <StackTrace>   at FluentAssertions.Execution.LateBoundTestFramework.Throw(String message)
+   at FluentAssertions.Execution.TestFrameworkProvider.Throw(String message)
+   at FluentAssertions.Execution.CollectingAssertionStrategy.ThrowIfAny(IDictionary`2 context)
+   at FluentAssertions.Execution.AssertionScope.Dispose()
+   at FluentAssertions.Equivalency.EquivalencyValidator.AssertEquality(Comparands comparands, EquivalencyValidationContext context)
+   at FluentAssertions.Equivalency.EquivalencyValidator.AssertEquality(Comparands comparands, EquivalencyValidationContext context)
+   at FluentAssertions.Collections.GenericCollectionAssertions`3.BeEquivalentTo[TExpectation](IEnumerable`1 expectation, Func`2 config, String because, Object[] becauseArgs)
+   at FluentAssertions.Collections.GenericCollectionAssertions`3.BeEquivalentTo[TExpectation](IEnumerable`1 expectation, String because, Object[] becauseArgs)
+   at Probe.Xunit.FluentAssertionsFailures.BeEquivalentTo_Collections() in /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/Assertions.cs:line 32
+   at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="a1b0cd21-ac0a-459b-a414-1cf9feda7e4b" testId="59ab2632-7e76-2818-2f9b-71ab74d9b6a3" testName="Probe.Xunit.XunitAssertions.Equal_Records" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0004511" startTime="2026-11-20T10:42:31.2090070-03:00" endTime="2026-11-20T10:42:31.2090330-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="a1b0cd21-ac0a-459b-a414-1cf9feda7e4b">
+      <Output>
+        <ErrorInfo>
+          <Message>Assert.Equal() Failure: Values differ
+Expected: Person { Name = Ada, Age = 36 }
+Actual:   Person { Name = Ada, Age = 37 }</Message>
+          <StackTrace>   at Probe.Xunit.XunitAssertions.Equal_Records() in /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/Assertions.cs:line 15
+   at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="7abc80cb-a302-46d8-8487-3be3f63df4c7" testId="164f7219-4168-9e28-87c8-1b73dacafb91" testName="Probe.Xunit.XunitAssertions.Equal_MultiLineStrings" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0000577" startTime="2026-11-20T10:42:31.2193770-03:00" endTime="2026-11-20T10:42:31.2194110-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="7abc80cb-a302-46d8-8487-3be3f63df4c7">
+      <Output>
+        <ErrorInfo>
+          <Message>Assert.Equal() Failure: Strings differ
+                          ↓ (pos 14)
+Expected: "line one\nline two\nline three"
+Actual:   "line one\nline 2\nline three"
+                          ↑ (pos 14)</Message>
+          <StackTrace>   at Probe.Xunit.XunitAssertions.Equal_MultiLineStrings() in /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/Assertions.cs:line 13
+   at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="75c87aeb-eda7-4dcf-8261-4ad375f0de55" testId="364c26d2-496e-94bb-f9f1-e97b011e4d49" testName="Probe.Xunit.XunitAssertions.Equal_Lists" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0044849" startTime="2026-11-20T10:42:31.2082280-03:00" endTime="2026-11-20T10:42:31.2082640-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="75c87aeb-eda7-4dcf-8261-4ad375f0de55">
+      <Output>
+        <ErrorInfo>
+          <Message>Assert.Equal() Failure: Collections differ
+                 ↓ (pos 2)
+Expected: [1, 2, 3]
+Actual:   [1, 2, 4]
+                 ↑ (pos 2)</Message>
+          <StackTrace>   at Probe.Xunit.XunitAssertions.Equal_Lists() in /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/Assertions.cs:line 14
+   at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="8af798f6-eaba-44ad-b741-263ba7afd104" testId="27c8d3db-b3b3-d8cd-5c00-f7d631f318aa" testName="Probe.Xunit.XunitAssertions.Equal_Ints" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0010026" startTime="2026-11-20T10:42:31.2190780-03:00" endTime="2026-11-20T10:42:31.2191270-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="8af798f6-eaba-44ad-b741-263ba7afd104">
+      <Output>
+        <ErrorInfo>
+          <Message>Assert.Equal() Failure: Values differ
+Expected: 3
+Actual:   2</Message>
+          <StackTrace>   at Probe.Xunit.XunitAssertions.Equal_Ints() in /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/Assertions.cs:line 11
+   at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="c23d1250-daac-4737-9973-0dc46d27ad01" testId="16705f6f-09b9-556a-66f1-7f349bda9d38" testName="Probe.Xunit.FluentAssertionsFailures.Be_MultiLineStrings" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0002220" startTime="2026-11-20T10:42:31.2483970-03:00" endTime="2026-11-20T10:42:31.2484330-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="c23d1250-daac-4737-9973-0dc46d27ad01">
+      <Output>
+        <ErrorInfo>
+          <Message>Expected string to be the same string, but they differ on line 2 and column 6 (index 14):
+              ↓ (actual)
+  "…one\nline two"
+  "…one\nline 2"
+              ↑ (expected).</Message>
+          <StackTrace>   at FluentAssertions.Execution.LateBoundTestFramework.Throw(String message)
+   at FluentAssertions.Execution.TestFrameworkProvider.Throw(String message)
+   at FluentAssertions.Execution.DefaultAssertionStrategy.HandleFailure(String message)
+   at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+   at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+   at FluentAssertions.Execution.AssertionScope.FailWith(String message)
+   at FluentAssertions.Primitives.StringEqualityStrategy.ValidateAgainstMismatch(IAssertionScope assertion, String subject, String expected)
+   at FluentAssertions.Primitives.StringValidator.Validate(String subject, String expected)
+   at FluentAssertions.Primitives.StringAssertions`1.Be(String expected, String because, Object[] becauseArgs)
+   at Probe.Xunit.FluentAssertionsFailures.Be_MultiLineStrings() in /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/Assertions.cs:line 28
+   at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="12cdebbb-bcfb-4f0b-8325-786e84c0b721" testId="9a5dce2c-4de2-94e2-bca3-4e2fd12dd48d" testName="Probe.Xunit.FluentAssertionsFailures.BeTrue_Fails" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0300916" startTime="2026-11-20T10:42:31.1928040-03:00" endTime="2026-11-20T10:42:31.2241860-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="12cdebbb-bcfb-4f0b-8325-786e84c0b721">
+      <Output>
+        <ErrorInfo>
+          <Message>Expected boolean to be True, but found False.</Message>
+          <StackTrace>   at FluentAssertions.Execution.LateBoundTestFramework.Throw(String message)
+   at FluentAssertions.Execution.TestFrameworkProvider.Throw(String message)
+   at FluentAssertions.Execution.DefaultAssertionStrategy.HandleFailure(String message)
+   at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+   at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+   at FluentAssertions.Execution.AssertionScope.FailWith(String message, Object[] args)
+   at FluentAssertions.Primitives.BooleanAssertions`1.BeTrue(String because, Object[] becauseArgs)
+   at Probe.Xunit.FluentAssertionsFailures.BeTrue_Fails() in /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/Assertions.cs:line 34
+   at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="6a3ba9a0-e58f-4557-9e00-35769ec0f89a" testId="6309400b-893c-9b68-2cbf-8329d446fa9d" testName="Probe.Xunit.FluentAssertionsFailures.Be_StringsDifferInLength" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0002694" startTime="2026-11-20T10:42:31.2486860-03:00" endTime="2026-11-20T10:42:31.2487180-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="6a3ba9a0-e58f-4557-9e00-35769ec0f89a">
+      <Output>
+        <ErrorInfo>
+          <Message>Expected string to be "abcd" with a length of 4, but "abc" has a length of 3, differs near "c" (index 2).</Message>
+          <StackTrace>   at FluentAssertions.Execution.LateBoundTestFramework.Throw(String message)
+   at FluentAssertions.Execution.TestFrameworkProvider.Throw(String message)
+   at FluentAssertions.Execution.DefaultAssertionStrategy.HandleFailure(String message)
+   at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+   at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+   at FluentAssertions.Primitives.StringEqualityStrategy.ValidateAgainstLengthDifferences(IAssertionScope assertion, String subject, String expected)
+   at FluentAssertions.Primitives.StringEqualityStrategy.ValidateAgainstMismatch(IAssertionScope assertion, String subject, String expected)
+   at FluentAssertions.Primitives.StringValidator.Validate(String subject, String expected)
+   at FluentAssertions.Primitives.StringAssertions`1.Be(String expected, String because, Object[] becauseArgs)
+   at Probe.Xunit.FluentAssertionsFailures.Be_StringsDifferInLength() in /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/Assertions.cs:line 29
+   at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="2dd32e38-7719-4fb2-bb5c-5d00ad5a8569" testId="d2e24119-15ab-f231-d865-aedafb0170c2" testName="Probe.Xunit.FluentAssertionsFailures.Be_Strings_WithBecause" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0014732" startTime="2026-11-20T10:42:31.2245000-03:00" endTime="2026-11-20T10:42:31.2257050-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="2dd32e38-7719-4fb2-bb5c-5d00ad5a8569">
+      <Output>
+        <ErrorInfo>
+          <Message>Expected string to be "b" because the names must match, but "a" differs near "a" (index 0).</Message>
+          <StackTrace>   at FluentAssertions.Execution.LateBoundTestFramework.Throw(String message)
+   at FluentAssertions.Execution.TestFrameworkProvider.Throw(String message)
+   at FluentAssertions.Execution.DefaultAssertionStrategy.HandleFailure(String message)
+   at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+   at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+   at FluentAssertions.Execution.AssertionScope.FailWith(String message, Object[] args)
+   at FluentAssertions.Primitives.StringEqualityStrategy.ValidateAgainstMismatch(IAssertionScope assertion, String subject, String expected)
+   at FluentAssertions.Primitives.StringValidator.Validate(String subject, String expected)
+   at FluentAssertions.Primitives.StringAssertions`1.Be(String expected, String because, Object[] becauseArgs)
+   at Probe.Xunit.FluentAssertionsFailures.Be_Strings_WithBecause() in /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/Assertions.cs:line 27
+   at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+  </Results>
+  <TestDefinitions>
+    <UnitTest name="Probe.Xunit.FluentAssertionsFailures.Be_Strings" storage="/users/matheussantos/projects/zed-dotnet-plan/design/proof/r1/work/assertions-probe/xunit/bin/debug/net11.0/xunit.probe.dll" id="97fe9f38-8101-205a-605e-73d8bda67ad8">
+      <Execution id="95e6562d-0f19-4385-9a8f-77d40e250222" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/bin/Debug/net11.0/Xunit.Probe.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="Probe.Xunit.FluentAssertionsFailures" name="Be_Strings" />
+    </UnitTest>
+    <UnitTest name="Probe.Xunit.FluentAssertionsFailures.Be_StringsDifferInLength" storage="/users/matheussantos/projects/zed-dotnet-plan/design/proof/r1/work/assertions-probe/xunit/bin/debug/net11.0/xunit.probe.dll" id="6309400b-893c-9b68-2cbf-8329d446fa9d">
+      <Execution id="6a3ba9a0-e58f-4557-9e00-35769ec0f89a" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/bin/Debug/net11.0/Xunit.Probe.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="Probe.Xunit.FluentAssertionsFailures" name="Be_StringsDifferInLength" />
+    </UnitTest>
+    <UnitTest name="Probe.Xunit.XunitAssertions.Throws_Wrong" storage="/users/matheussantos/projects/zed-dotnet-plan/design/proof/r1/work/assertions-probe/xunit/bin/debug/net11.0/xunit.probe.dll" id="36ab0772-1adc-ab42-f2ba-2164cf639fbb">
+      <Execution id="1b12634b-053e-4206-b94e-f9153659c039" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/bin/Debug/net11.0/Xunit.Probe.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="Probe.Xunit.XunitAssertions" name="Throws_Wrong" />
+    </UnitTest>
+    <UnitTest name="Probe.Xunit.FluentAssertionsFailures.BeEquivalentTo_Collections" storage="/users/matheussantos/projects/zed-dotnet-plan/design/proof/r1/work/assertions-probe/xunit/bin/debug/net11.0/xunit.probe.dll" id="45c2b561-1233-a2a3-0ee9-590f100756f3">
+      <Execution id="2d9e2bc4-39a3-426a-a574-8092175b4caf" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/bin/Debug/net11.0/Xunit.Probe.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="Probe.Xunit.FluentAssertionsFailures" name="BeEquivalentTo_Collections" />
+    </UnitTest>
+    <UnitTest name="Probe.Xunit.XunitAssertions.Equal_EmptyVsText" storage="/users/matheussantos/projects/zed-dotnet-plan/design/proof/r1/work/assertions-probe/xunit/bin/debug/net11.0/xunit.probe.dll" id="c87e0c6e-8bc0-aaec-f8d6-92225b583bc6">
+      <Execution id="f29ecd59-e037-4ad9-bcca-a5978e3c7a53" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/bin/Debug/net11.0/Xunit.Probe.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="Probe.Xunit.XunitAssertions" name="Equal_EmptyVsText" />
+    </UnitTest>
+    <UnitTest name="Probe.Xunit.XunitAssertions.Null_Fails" storage="/users/matheussantos/projects/zed-dotnet-plan/design/proof/r1/work/assertions-probe/xunit/bin/debug/net11.0/xunit.probe.dll" id="39bf463e-fa4a-b755-99ef-2e6e29764870">
+      <Execution id="ed3d9b5e-23a1-4b47-ae1b-14c141a8b1de" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/bin/Debug/net11.0/Xunit.Probe.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="Probe.Xunit.XunitAssertions" name="Null_Fails" />
+    </UnitTest>
+    <UnitTest name="Probe.Xunit.XunitAssertions.True_Fails" storage="/users/matheussantos/projects/zed-dotnet-plan/design/proof/r1/work/assertions-probe/xunit/bin/debug/net11.0/xunit.probe.dll" id="784ca171-6529-594f-5a93-ec025442778a">
+      <Execution id="f5c4c276-e91e-4ab4-baf4-962d0ebf87ae" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/bin/Debug/net11.0/Xunit.Probe.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="Probe.Xunit.XunitAssertions" name="True_Fails" />
+    </UnitTest>
+    <UnitTest name="Probe.Xunit.XunitAssertions.Equal_Doubles" storage="/users/matheussantos/projects/zed-dotnet-plan/design/proof/r1/work/assertions-probe/xunit/bin/debug/net11.0/xunit.probe.dll" id="2a11dc7c-10d9-89d4-5ab9-fe99271a4ee4">
+      <Execution id="a1825872-5143-4e77-9756-70329d80bae5" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/bin/Debug/net11.0/Xunit.Probe.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="Probe.Xunit.XunitAssertions" name="Equal_Doubles" />
+    </UnitTest>
+    <UnitTest name="Probe.Xunit.FluentAssertionsFailures.Scope_SeveralFailures" storage="/users/matheussantos/projects/zed-dotnet-plan/design/proof/r1/work/assertions-probe/xunit/bin/debug/net11.0/xunit.probe.dll" id="8c6590fa-f9f7-df1b-1792-5c842c52dda6">
+      <Execution id="048843dc-e869-48d0-a136-7eaa550f0eac" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/bin/Debug/net11.0/Xunit.Probe.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="Probe.Xunit.FluentAssertionsFailures" name="Scope_SeveralFailures" />
+    </UnitTest>
+    <UnitTest name="Probe.Xunit.FluentAssertionsFailures.Be_Strings_WithBecause" storage="/users/matheussantos/projects/zed-dotnet-plan/design/proof/r1/work/assertions-probe/xunit/bin/debug/net11.0/xunit.probe.dll" id="d2e24119-15ab-f231-d865-aedafb0170c2">
+      <Execution id="2dd32e38-7719-4fb2-bb5c-5d00ad5a8569" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/bin/Debug/net11.0/Xunit.Probe.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="Probe.Xunit.FluentAssertionsFailures" name="Be_Strings_WithBecause" />
+    </UnitTest>
+    <UnitTest name="Probe.Xunit.XunitAssertions.Equal_LongStrings" storage="/users/matheussantos/projects/zed-dotnet-plan/design/proof/r1/work/assertions-probe/xunit/bin/debug/net11.0/xunit.probe.dll" id="eaa34ef6-02e3-d6ea-e041-c15b157a2caf">
+      <Execution id="b8cdc49f-203b-4916-87b6-9fd875bc4299" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/bin/Debug/net11.0/Xunit.Probe.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="Probe.Xunit.XunitAssertions" name="Equal_LongStrings" />
+    </UnitTest>
+    <UnitTest name="Probe.Xunit.FluentAssertionsFailures.BeEquivalentTo_Objects" storage="/users/matheussantos/projects/zed-dotnet-plan/design/proof/r1/work/assertions-probe/xunit/bin/debug/net11.0/xunit.probe.dll" id="f773e9d7-5e2a-15fb-c878-5685376b480b">
+      <Execution id="fc0d826b-abcf-45e0-aac6-b45364ff62e8" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/bin/Debug/net11.0/Xunit.Probe.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="Probe.Xunit.FluentAssertionsFailures" name="BeEquivalentTo_Objects" />
+    </UnitTest>
+    <UnitTest name="Probe.Xunit.XunitAssertions.Equal_Strings" storage="/users/matheussantos/projects/zed-dotnet-plan/design/proof/r1/work/assertions-probe/xunit/bin/debug/net11.0/xunit.probe.dll" id="59154cfb-582b-e6d1-4ebc-940966b91215">
+      <Execution id="ea477329-1a60-44a7-befd-0d71584e338a" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/bin/Debug/net11.0/Xunit.Probe.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="Probe.Xunit.XunitAssertions" name="Equal_Strings" />
+    </UnitTest>
+    <UnitTest name="Probe.Xunit.FluentAssertionsFailures.Be_Quoted_Strings" storage="/users/matheussantos/projects/zed-dotnet-plan/design/proof/r1/work/assertions-probe/xunit/bin/debug/net11.0/xunit.probe.dll" id="0d964aac-6df5-fdf2-e8ae-567101b8479a">
+      <Execution id="ed2c2e03-7417-4ad1-9e65-6ab672015b7a" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/bin/Debug/net11.0/Xunit.Probe.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="Probe.Xunit.FluentAssertionsFailures" name="Be_Quoted_Strings" />
+    </UnitTest>
+    <UnitTest name="Probe.Xunit.XunitAssertions.Equal_Ints" storage="/users/matheussantos/projects/zed-dotnet-plan/design/proof/r1/work/assertions-probe/xunit/bin/debug/net11.0/xunit.probe.dll" id="27c8d3db-b3b3-d8cd-5c00-f7d631f318aa">
+      <Execution id="8af798f6-eaba-44ad-b741-263ba7afd104" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/bin/Debug/net11.0/Xunit.Probe.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="Probe.Xunit.XunitAssertions" name="Equal_Ints" />
+    </UnitTest>
+    <UnitTest name="Probe.Xunit.XunitAssertions.Equal_Lists" storage="/users/matheussantos/projects/zed-dotnet-plan/design/proof/r1/work/assertions-probe/xunit/bin/debug/net11.0/xunit.probe.dll" id="364c26d2-496e-94bb-f9f1-e97b011e4d49">
+      <Execution id="75c87aeb-eda7-4dcf-8261-4ad375f0de55" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/bin/Debug/net11.0/Xunit.Probe.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="Probe.Xunit.XunitAssertions" name="Equal_Lists" />
+    </UnitTest>
+    <UnitTest name="Probe.Xunit.XunitAssertions.Equal_Records" storage="/users/matheussantos/projects/zed-dotnet-plan/design/proof/r1/work/assertions-probe/xunit/bin/debug/net11.0/xunit.probe.dll" id="59ab2632-7e76-2818-2f9b-71ab74d9b6a3">
+      <Execution id="a1b0cd21-ac0a-459b-a414-1cf9feda7e4b" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/bin/Debug/net11.0/Xunit.Probe.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="Probe.Xunit.XunitAssertions" name="Equal_Records" />
+    </UnitTest>
+    <UnitTest name="Probe.Xunit.FluentAssertionsFailures.Be_MultiLineStrings" storage="/users/matheussantos/projects/zed-dotnet-plan/design/proof/r1/work/assertions-probe/xunit/bin/debug/net11.0/xunit.probe.dll" id="16705f6f-09b9-556a-66f1-7f349bda9d38">
+      <Execution id="c23d1250-daac-4737-9973-0dc46d27ad01" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/bin/Debug/net11.0/Xunit.Probe.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="Probe.Xunit.FluentAssertionsFailures" name="Be_MultiLineStrings" />
+    </UnitTest>
+    <UnitTest name="Probe.Xunit.XunitAssertions.Equal_MultiLineStrings" storage="/users/matheussantos/projects/zed-dotnet-plan/design/proof/r1/work/assertions-probe/xunit/bin/debug/net11.0/xunit.probe.dll" id="164f7219-4168-9e28-87c8-1b73dacafb91">
+      <Execution id="7abc80cb-a302-46d8-8487-3be3f63df4c7" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/bin/Debug/net11.0/Xunit.Probe.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="Probe.Xunit.XunitAssertions" name="Equal_MultiLineStrings" />
+    </UnitTest>
+    <UnitTest name="Probe.Xunit.FluentAssertionsFailures.Be_Ints" storage="/users/matheussantos/projects/zed-dotnet-plan/design/proof/r1/work/assertions-probe/xunit/bin/debug/net11.0/xunit.probe.dll" id="6c58954c-16a9-4401-8ac4-8df448887359">
+      <Execution id="c654a169-518e-4e12-b4a3-65a354694996" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/bin/Debug/net11.0/Xunit.Probe.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="Probe.Xunit.FluentAssertionsFailures" name="Be_Ints" />
+    </UnitTest>
+    <UnitTest name="Probe.Xunit.FluentAssertionsFailures.BeTrue_Fails" storage="/users/matheussantos/projects/zed-dotnet-plan/design/proof/r1/work/assertions-probe/xunit/bin/debug/net11.0/xunit.probe.dll" id="9a5dce2c-4de2-94e2-bca3-4e2fd12dd48d">
+      <Execution id="12cdebbb-bcfb-4f0b-8325-786e84c0b721" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/bin/Debug/net11.0/Xunit.Probe.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="Probe.Xunit.FluentAssertionsFailures" name="BeTrue_Fails" />
+    </UnitTest>
+    <UnitTest name="Probe.Xunit.FluentAssertionsFailures.Equal_Collections" storage="/users/matheussantos/projects/zed-dotnet-plan/design/proof/r1/work/assertions-probe/xunit/bin/debug/net11.0/xunit.probe.dll" id="b97bd829-8b9d-926d-9868-1d9fba588c2c">
+      <Execution id="efc3b31a-a3cd-4960-92fa-166a9407fa91" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/bin/Debug/net11.0/Xunit.Probe.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="Probe.Xunit.FluentAssertionsFailures" name="Equal_Collections" />
+    </UnitTest>
+  </TestDefinitions>
+  <TestEntries>
+    <TestEntry testId="97fe9f38-8101-205a-605e-73d8bda67ad8" executionId="95e6562d-0f19-4385-9a8f-77d40e250222" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="784ca171-6529-594f-5a93-ec025442778a" executionId="f5c4c276-e91e-4ab4-baf4-962d0ebf87ae" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="c87e0c6e-8bc0-aaec-f8d6-92225b583bc6" executionId="f29ecd59-e037-4ad9-bcca-a5978e3c7a53" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="2a11dc7c-10d9-89d4-5ab9-fe99271a4ee4" executionId="a1825872-5143-4e77-9756-70329d80bae5" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="0d964aac-6df5-fdf2-e8ae-567101b8479a" executionId="ed2c2e03-7417-4ad1-9e65-6ab672015b7a" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="36ab0772-1adc-ab42-f2ba-2164cf639fbb" executionId="1b12634b-053e-4206-b94e-f9153659c039" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="39bf463e-fa4a-b755-99ef-2e6e29764870" executionId="ed3d9b5e-23a1-4b47-ae1b-14c141a8b1de" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="8c6590fa-f9f7-df1b-1792-5c842c52dda6" executionId="048843dc-e869-48d0-a136-7eaa550f0eac" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="f773e9d7-5e2a-15fb-c878-5685376b480b" executionId="fc0d826b-abcf-45e0-aac6-b45364ff62e8" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="6c58954c-16a9-4401-8ac4-8df448887359" executionId="c654a169-518e-4e12-b4a3-65a354694996" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="eaa34ef6-02e3-d6ea-e041-c15b157a2caf" executionId="b8cdc49f-203b-4916-87b6-9fd875bc4299" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="b97bd829-8b9d-926d-9868-1d9fba588c2c" executionId="efc3b31a-a3cd-4960-92fa-166a9407fa91" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="59154cfb-582b-e6d1-4ebc-940966b91215" executionId="ea477329-1a60-44a7-befd-0d71584e338a" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="45c2b561-1233-a2a3-0ee9-590f100756f3" executionId="2d9e2bc4-39a3-426a-a574-8092175b4caf" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="59ab2632-7e76-2818-2f9b-71ab74d9b6a3" executionId="a1b0cd21-ac0a-459b-a414-1cf9feda7e4b" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="164f7219-4168-9e28-87c8-1b73dacafb91" executionId="7abc80cb-a302-46d8-8487-3be3f63df4c7" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="364c26d2-496e-94bb-f9f1-e97b011e4d49" executionId="75c87aeb-eda7-4dcf-8261-4ad375f0de55" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="27c8d3db-b3b3-d8cd-5c00-f7d631f318aa" executionId="8af798f6-eaba-44ad-b741-263ba7afd104" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="16705f6f-09b9-556a-66f1-7f349bda9d38" executionId="c23d1250-daac-4737-9973-0dc46d27ad01" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="9a5dce2c-4de2-94e2-bca3-4e2fd12dd48d" executionId="12cdebbb-bcfb-4f0b-8325-786e84c0b721" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="6309400b-893c-9b68-2cbf-8329d446fa9d" executionId="6a3ba9a0-e58f-4557-9e00-35769ec0f89a" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="d2e24119-15ab-f231-d865-aedafb0170c2" executionId="2dd32e38-7719-4fb2-bb5c-5d00ad5a8569" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+  </TestEntries>
+  <TestLists>
+    <TestList name="Results Not in a List" id="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestList name="All Loaded Results" id="19431567-8539-422a-85d7-44ee4e166bda" />
+  </TestLists>
+  <ResultSummary outcome="Failed">
+    <Counters total="22" executed="22" passed="0" failed="22" error="0" timeout="0" aborted="0" inconclusive="0" passedButRunAborted="0" notRunnable="0" notExecuted="0" disconnected="0" warning="0" completed="0" inProgress="0" pending="0" />
+    <Output>
+      <StdOut>[xUnit.net 00:00:00.00] xUnit.net VSTest Adapter v3.1.5+1b188a7b0a (64-bit .NET 11.0.0)
+[xUnit.net 00:00:00.03]   Discovering: Xunit.Probe
+[xUnit.net 00:00:00.04]   Discovered:  Xunit.Probe
+[xUnit.net 00:00:00.05]   Starting:    Xunit.Probe
+[xUnit.net 00:00:00.07]       Assert.Throws() Failure: Exception type was not an exact match
+[xUnit.net 00:00:00.07]       Expected: typeof(System.ArgumentException)
+[xUnit.net 00:00:00.07]       Actual:   typeof(System.InvalidOperationException)
+[xUnit.net 00:00:00.07]       ---- System.InvalidOperationException : nope
+[xUnit.net 00:00:00.07]       Stack Trace:
+[xUnit.net 00:00:00.07]         /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/Assertions.cs(19,0): at Probe.Xunit.XunitAssertions.Throws_Wrong()
+[xUnit.net 00:00:00.07]            at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+[xUnit.net 00:00:00.07]            at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+[xUnit.net 00:00:00.07]         ----- Inner Stack Trace -----
+[xUnit.net 00:00:00.07]         /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/Assertions.cs(19,0): at Probe.Xunit.XunitAssertions.&lt;&gt;c.&lt;Throws_Wrong&gt;b__9_0()
+[xUnit.net 00:00:00.08]       Assert.Equal() Failure: Strings differ
+[xUnit.net 00:00:00.08]       Expected: ""
+[xUnit.net 00:00:00.08]       Actual:   "abc"
+[xUnit.net 00:00:00.08]                  ↑ (pos 0)
+[xUnit.net 00:00:00.08]       Stack Trace:
+[xUnit.net 00:00:00.08]         /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/Assertions.cs(16,0): at Probe.Xunit.XunitAssertions.Equal_EmptyVsText()
+[xUnit.net 00:00:00.08]            at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+[xUnit.net 00:00:00.08]            at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+[xUnit.net 00:00:00.08]       the flag should be on
+[xUnit.net 00:00:00.08]       Stack Trace:
+[xUnit.net 00:00:00.08]         /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/Assertions.cs(17,0): at Probe.Xunit.XunitAssertions.True_Fails()
+[xUnit.net 00:00:00.08]            at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+[xUnit.net 00:00:00.08]            at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+[xUnit.net 00:00:00.08]       Assert.Equal() Failure: Collections differ
+[xUnit.net 00:00:00.08]                        ↓ (pos 2)
+[xUnit.net 00:00:00.08]       Expected: [1, 2, 3]
+[xUnit.net 00:00:00.08]       Actual:   [1, 2, 4]
+[xUnit.net 00:00:00.08]                        ↑ (pos 2)
+[xUnit.net 00:00:00.08]       Stack Trace:
+[xUnit.net 00:00:00.08]         /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/Assertions.cs(14,0): at Probe.Xunit.XunitAssertions.Equal_Lists()
+[xUnit.net 00:00:00.08]            at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+[xUnit.net 00:00:00.08]            at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+[xUnit.net 00:00:00.08]       Assert.Equal() Failure: Strings differ
+[xUnit.net 00:00:00.08]                        ↓ (pos 6)
+[xUnit.net 00:00:00.08]       Expected: "hello there"
+[xUnit.net 00:00:00.08]       Actual:   "hello world"
+[xUnit.net 00:00:00.08]                        ↑ (pos 6)
+[xUnit.net 00:00:00.08]       Stack Trace:
+[xUnit.net 00:00:00.08]         /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/Assertions.cs(10,0): at Probe.Xunit.XunitAssertions.Equal_Strings()
+[xUnit.net 00:00:00.08]            at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+[xUnit.net 00:00:00.08]            at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+[xUnit.net 00:00:00.08]       Assert.NotNull() Failure: Value is null
+[xUnit.net 00:00:00.08]       Stack Trace:
+[xUnit.net 00:00:00.08]         /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/Assertions.cs(18,0): at Probe.Xunit.XunitAssertions.Null_Fails()
+[xUnit.net 00:00:00.08]            at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+[xUnit.net 00:00:00.08]            at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+[xUnit.net 00:00:00.08]       Assert.Equal() Failure: Strings differ
+[xUnit.net 00:00:00.08]                                         ↓ (pos 120)
+[xUnit.net 00:00:00.08]       Expected: ···"aaaaaaaaaaaaaaaaaaaaXbbbbbbbbbbbbbbbbbbbb"···
+[xUnit.net 00:00:00.08]       Actual:   ···"aaaaaaaaaaaaaaaaaaaaYbbbbbbbbbbbbbbbbbbbb"···
+[xUnit.net 00:00:00.08]                                         ↑ (pos 120)
+[xUnit.net 00:00:00.08]       Stack Trace:
+[xUnit.net 00:00:00.08]         /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/Assertions.cs(20,0): at Probe.Xunit.XunitAssertions.Equal_LongStrings()
+[xUnit.net 00:00:00.08]            at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+[xUnit.net 00:00:00.08]            at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+[xUnit.net 00:00:00.08]       Assert.Equal() Failure: Values differ
+[xUnit.net 00:00:00.08]       Expected: Person { Name = Ada, Age = 36 }
+[xUnit.net 00:00:00.08]       Actual:   Person { Name = Ada, Age = 37 }
+[xUnit.net 00:00:00.08]       Stack Trace:
+[xUnit.net 00:00:00.08]         /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/Assertions.cs(15,0): at Probe.Xunit.XunitAssertions.Equal_Records()
+[xUnit.net 00:00:00.08]            at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+[xUnit.net 00:00:00.08]            at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+[xUnit.net 00:00:00.09]       Assert.Equal() Failure: Values differ
+[xUnit.net 00:00:00.09]       Expected: 3
+[xUnit.net 00:00:00.09]       Actual:   2
+[xUnit.net 00:00:00.09]       Stack Trace:
+[xUnit.net 00:00:00.09]         /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/Assertions.cs(11,0): at Probe.Xunit.XunitAssertions.Equal_Ints()
+[xUnit.net 00:00:00.09]            at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+[xUnit.net 00:00:00.09]            at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+[xUnit.net 00:00:00.09]       Assert.Equal() Failure: Strings differ
+[xUnit.net 00:00:00.09]                                 ↓ (pos 14)
+[xUnit.net 00:00:00.09]       Expected: "line one\nline two\nline three"
+[xUnit.net 00:00:00.09]       Actual:   "line one\nline 2\nline three"
+[xUnit.net 00:00:00.09]                                 ↑ (pos 14)
+[xUnit.net 00:00:00.09]       Stack Trace:
+[xUnit.net 00:00:00.09]         /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/Assertions.cs(13,0): at Probe.Xunit.XunitAssertions.Equal_MultiLineStrings()
+[xUnit.net 00:00:00.09]            at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+[xUnit.net 00:00:00.09]            at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+[xUnit.net 00:00:00.09]       Assert.Equal() Failure: Values differ
+[xUnit.net 00:00:00.09]       Expected: 2,5
+[xUnit.net 00:00:00.09]       Actual:   1,5
+[xUnit.net 00:00:00.09]       Stack Trace:
+[xUnit.net 00:00:00.09]         /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/Assertions.cs(12,0): at Probe.Xunit.XunitAssertions.Equal_Doubles()
+[xUnit.net 00:00:00.09]            at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+[xUnit.net 00:00:00.09]            at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+[xUnit.net 00:00:00.09]       Expected boolean to be True, but found False.
+[xUnit.net 00:00:00.09]       Stack Trace:
+[xUnit.net 00:00:00.09]            at FluentAssertions.Execution.LateBoundTestFramework.Throw(String message)
+[xUnit.net 00:00:00.09]            at FluentAssertions.Execution.TestFrameworkProvider.Throw(String message)
+[xUnit.net 00:00:00.09]            at FluentAssertions.Execution.DefaultAssertionStrategy.HandleFailure(String message)
+[xUnit.net 00:00:00.09]            at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+[xUnit.net 00:00:00.09]            at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+[xUnit.net 00:00:00.09]            at FluentAssertions.Execution.AssertionScope.FailWith(String message, Object[] args)
+[xUnit.net 00:00:00.09]            at FluentAssertions.Primitives.BooleanAssertions`1.BeTrue(String because, Object[] becauseArgs)
+[xUnit.net 00:00:00.09]         /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/Assertions.cs(34,0): at Probe.Xunit.FluentAssertionsFailures.BeTrue_Fails()
+[xUnit.net 00:00:00.09]            at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+[xUnit.net 00:00:00.09]            at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+[xUnit.net 00:00:00.09]       Expected string to be "b" because the names must match, but "a" differs near "a" (index 0).
+[xUnit.net 00:00:00.09]       Stack Trace:
+[xUnit.net 00:00:00.09]            at FluentAssertions.Execution.LateBoundTestFramework.Throw(String message)
+[xUnit.net 00:00:00.09]            at FluentAssertions.Execution.TestFrameworkProvider.Throw(String message)
+[xUnit.net 00:00:00.09]            at FluentAssertions.Execution.DefaultAssertionStrategy.HandleFailure(String message)
+[xUnit.net 00:00:00.09]            at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+[xUnit.net 00:00:00.09]            at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+[xUnit.net 00:00:00.09]            at FluentAssertions.Execution.AssertionScope.FailWith(String message, Object[] args)
+[xUnit.net 00:00:00.09]            at FluentAssertions.Primitives.StringEqualityStrategy.ValidateAgainstMismatch(IAssertionScope assertion, String subject, String expected)
+[xUnit.net 00:00:00.09]            at FluentAssertions.Primitives.StringValidator.Validate(String subject, String expected)
+[xUnit.net 00:00:00.09]            at FluentAssertions.Primitives.StringAssertions`1.Be(String expected, String because, Object[] becauseArgs)
+[xUnit.net 00:00:00.09]         /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/Assertions.cs(27,0): at Probe.Xunit.FluentAssertionsFailures.Be_Strings_WithBecause()
+[xUnit.net 00:00:00.09]            at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+[xUnit.net 00:00:00.09]            at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+[xUnit.net 00:00:00.09]       Expected string to be "say "ho"", but "say "hi"" differs near "i"" (index 6).
+[xUnit.net 00:00:00.09]       Stack Trace:
+[xUnit.net 00:00:00.09]            at FluentAssertions.Execution.LateBoundTestFramework.Throw(String message)
+[xUnit.net 00:00:00.09]            at FluentAssertions.Execution.TestFrameworkProvider.Throw(String message)
+[xUnit.net 00:00:00.09]            at FluentAssertions.Execution.DefaultAssertionStrategy.HandleFailure(String message)
+[xUnit.net 00:00:00.09]            at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+[xUnit.net 00:00:00.09]            at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+[xUnit.net 00:00:00.09]            at FluentAssertions.Execution.AssertionScope.FailWith(String message, Object[] args)
+[xUnit.net 00:00:00.10]            at FluentAssertions.Primitives.StringEqualityStrategy.ValidateAgainstMismatch(IAssertionScope assertion, String subject, String expected)
+[xUnit.net 00:00:00.10]            at FluentAssertions.Primitives.StringValidator.Validate(String subject, String expected)
+[xUnit.net 00:00:00.10]            at FluentAssertions.Primitives.StringAssertions`1.Be(String expected, String because, Object[] becauseArgs)
+[xUnit.net 00:00:00.10]         /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/Assertions.cs(35,0): at Probe.Xunit.FluentAssertionsFailures.Be_Quoted_Strings()
+[xUnit.net 00:00:00.10]            at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+[xUnit.net 00:00:00.10]            at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+[xUnit.net 00:00:00.10]       Expected collection to be equal to {1, 2, 4}, but {1, 2, 3} differs at index 2.
+[xUnit.net 00:00:00.10]       Stack Trace:
+[xUnit.net 00:00:00.10]            at FluentAssertions.Execution.LateBoundTestFramework.Throw(String message)
+[xUnit.net 00:00:00.10]            at FluentAssertions.Execution.TestFrameworkProvider.Throw(String message)
+[xUnit.net 00:00:00.10]            at FluentAssertions.Execution.DefaultAssertionStrategy.HandleFailure(String message)
+[xUnit.net 00:00:00.10]            at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+[xUnit.net 00:00:00.10]            at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+[xUnit.net 00:00:00.10]            at FluentAssertions.Execution.AssertionScope.FailWith(String message, Object[] args)
+[xUnit.net 00:00:00.10]            at FluentAssertions.Execution.GivenSelector`1.FailWith(String message, Object[] args)
+[xUnit.net 00:00:00.10]            at FluentAssertions.Execution.GivenSelector`1.FailWith(String message, Func`2[] args)
+[xUnit.net 00:00:00.10]            at FluentAssertions.Execution.GivenSelectorExtensions.AssertCollectionsHaveSameItems[TActual,TExpected](GivenSelector`1 givenSelector, ICollection`1 expected, Func`3 findIndex)
+[xUnit.net 00:00:00.10]            at FluentAssertions.Collections.GenericCollectionAssertions`3.AssertSubjectEquality[TExpectation](IEnumerable`1 expectation, Func`3 equalityComparison, String because, Object[] becauseArgs)
+[xUnit.net 00:00:00.10]            at FluentAssertions.Collections.GenericCollectionAssertions`3.Equal(T[] elements)
+[xUnit.net 00:00:00.10]         /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/Assertions.cs(30,0): at Probe.Xunit.FluentAssertionsFailures.Equal_Collections()
+[xUnit.net 00:00:00.10]            at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+[xUnit.net 00:00:00.10]            at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+[xUnit.net 00:00:00.10]       Expected value to be 2, but found 1.
+[xUnit.net 00:00:00.10]       Expected string to be "y", but "x" differs near "x" (index 0).
+[xUnit.net 00:00:00.10]       
+[xUnit.net 00:00:00.10]       Stack Trace:
+[xUnit.net 00:00:00.10]            at FluentAssertions.Execution.LateBoundTestFramework.Throw(String message)
+[xUnit.net 00:00:00.10]            at FluentAssertions.Execution.TestFrameworkProvider.Throw(String message)
+[xUnit.net 00:00:00.10]            at FluentAssertions.Execution.CollectingAssertionStrategy.ThrowIfAny(IDictionary`2 context)
+[xUnit.net 00:00:00.10]            at FluentAssertions.Execution.AssertionScope.Dispose()
+[xUnit.net 00:00:00.10]         /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/Assertions.cs(33,0): at Probe.Xunit.FluentAssertionsFailures.Scope_SeveralFailures()
+[xUnit.net 00:00:00.10]         /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/Assertions.cs(33,0): at Probe.Xunit.FluentAssertionsFailures.Scope_SeveralFailures()
+[xUnit.net 00:00:00.10]            at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+[xUnit.net 00:00:00.10]            at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+[xUnit.net 00:00:00.10]       Expected count to be 3, but found 2.
+[xUnit.net 00:00:00.10]       Stack Trace:
+[xUnit.net 00:00:00.10]            at FluentAssertions.Execution.LateBoundTestFramework.Throw(String message)
+[xUnit.net 00:00:00.10]            at FluentAssertions.Execution.TestFrameworkProvider.Throw(String message)
+[xUnit.net 00:00:00.10]            at FluentAssertions.Execution.DefaultAssertionStrategy.HandleFailure(String message)
+[xUnit.net 00:00:00.10]            at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+[xUnit.net 00:00:00.10]            at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+[xUnit.net 00:00:00.10]            at FluentAssertions.Execution.AssertionScope.FailWith(String message, Object[] args)
+[xUnit.net 00:00:00.10]            at FluentAssertions.Numeric.NumericAssertions`2.Be(T expected, String because, Object[] becauseArgs)
+[xUnit.net 00:00:00.10]         /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/Assertions.cs(26,0): at Probe.Xunit.FluentAssertionsFailures.Be_Ints()
+[xUnit.net 00:00:00.10]            at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+[xUnit.net 00:00:00.10]            at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+[xUnit.net 00:00:00.10]       Expected actual to be the same string, but they differ at index 6:
+[xUnit.net 00:00:00.10]                ↓ (actual)
+[xUnit.net 00:00:00.10]         "hello world"
+[xUnit.net 00:00:00.10]         "hello there"
+[xUnit.net 00:00:00.10]                ↑ (expected).
+[xUnit.net 00:00:00.10]       Stack Trace:
+[xUnit.net 00:00:00.10]            at FluentAssertions.Execution.LateBoundTestFramework.Throw(String message)
+[xUnit.net 00:00:00.10]            at FluentAssertions.Execution.TestFrameworkProvider.Throw(String message)
+[xUnit.net 00:00:00.10]            at FluentAssertions.Execution.DefaultAssertionStrategy.HandleFailure(String message)
+[xUnit.net 00:00:00.10]            at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+[xUnit.net 00:00:00.10]            at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+[xUnit.net 00:00:00.10]            at FluentAssertions.Execution.AssertionScope.FailWith(String message)
+[xUnit.net 00:00:00.10]            at FluentAssertions.Primitives.StringEqualityStrategy.ValidateAgainstMismatch(IAssertionScope assertion, String subject, String expected)
+[xUnit.net 00:00:00.10]            at FluentAssertions.Primitives.StringValidator.Validate(String subject, String expected)
+[xUnit.net 00:00:00.10]            at FluentAssertions.Primitives.StringAssertions`1.Be(String expected, String because, Object[] becauseArgs)
+[xUnit.net 00:00:00.10]         /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/Assertions.cs(25,0): at Probe.Xunit.FluentAssertionsFailures.Be_Strings()
+[xUnit.net 00:00:00.10]            at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+[xUnit.net 00:00:00.10]            at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+[xUnit.net 00:00:00.11]       Expected root[2] to be 4, but found 3.
+[xUnit.net 00:00:00.11]       
+[xUnit.net 00:00:00.11]       With configuration:
+[xUnit.net 00:00:00.11]       - Use declared types and members
+[xUnit.net 00:00:00.11]       - Compare enums by value
+[xUnit.net 00:00:00.11]       - Compare tuples by their properties
+[xUnit.net 00:00:00.11]       - Compare anonymous types by their properties
+[xUnit.net 00:00:00.11]       - Compare records by their members
+[xUnit.net 00:00:00.11]       - Include non-browsable members
+[xUnit.net 00:00:00.11]       - Include all non-private properties
+[xUnit.net 00:00:00.11]       - Include all non-private fields
+[xUnit.net 00:00:00.11]       - Match member by name (or throw)
+[xUnit.net 00:00:00.11]       - Be strict about the order of items in byte arrays
+[xUnit.net 00:00:00.11]       - Without automatic conversion.
+[xUnit.net 00:00:00.11]       
+[xUnit.net 00:00:00.11]       Stack Trace:
+[xUnit.net 00:00:00.11]            at FluentAssertions.Execution.LateBoundTestFramework.Throw(String message)
+[xUnit.net 00:00:00.11]            at FluentAssertions.Execution.TestFrameworkProvider.Throw(String message)
+[xUnit.net 00:00:00.11]            at FluentAssertions.Execution.CollectingAssertionStrategy.ThrowIfAny(IDictionary`2 context)
+[xUnit.net 00:00:00.11]            at FluentAssertions.Execution.AssertionScope.Dispose()
+[xUnit.net 00:00:00.11]            at FluentAssertions.Equivalency.EquivalencyValidator.AssertEquality(Comparands comparands, EquivalencyValidationContext context)
+[xUnit.net 00:00:00.11]            at FluentAssertions.Equivalency.EquivalencyValidator.AssertEquality(Comparands comparands, EquivalencyValidationContext context)
+[xUnit.net 00:00:00.11]            at FluentAssertions.Collections.GenericCollectionAssertions`3.BeEquivalentTo[TExpectation](IEnumerable`1 expectation, Func`2 config, String because, Object[] becauseArgs)
+[xUnit.net 00:00:00.11]            at FluentAssertions.Collections.GenericCollectionAssertions`3.BeEquivalentTo[TExpectation](IEnumerable`1 expectation, String because, Object[] becauseArgs)
+[xUnit.net 00:00:00.11]         /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/Assertions.cs(32,0): at Probe.Xunit.FluentAssertionsFailures.BeEquivalentTo_Collections()
+[xUnit.net 00:00:00.11]            at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+[xUnit.net 00:00:00.11]            at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+[xUnit.net 00:00:00.12]       Expected property root.Age to be 37, but found 36.
+[xUnit.net 00:00:00.12]       
+[xUnit.net 00:00:00.12]       With configuration:
+[xUnit.net 00:00:00.12]       - Use declared types and members
+[xUnit.net 00:00:00.12]       - Compare enums by value
+[xUnit.net 00:00:00.12]       - Compare tuples by their properties
+[xUnit.net 00:00:00.12]       - Compare anonymous types by their properties
+[xUnit.net 00:00:00.12]       - Compare records by their members
+[xUnit.net 00:00:00.12]       - Include non-browsable members
+[xUnit.net 00:00:00.12]       - Match member by name (or throw)
+[xUnit.net 00:00:00.12]       - Be strict about the order of items in byte arrays
+[xUnit.net 00:00:00.12]       - Without automatic conversion.
+[xUnit.net 00:00:00.12]       
+[xUnit.net 00:00:00.12]       Stack Trace:
+[xUnit.net 00:00:00.12]            at FluentAssertions.Execution.LateBoundTestFramework.Throw(String message)
+[xUnit.net 00:00:00.12]            at FluentAssertions.Execution.TestFrameworkProvider.Throw(String message)
+[xUnit.net 00:00:00.12]            at FluentAssertions.Execution.CollectingAssertionStrategy.ThrowIfAny(IDictionary`2 context)
+[xUnit.net 00:00:00.12]            at FluentAssertions.Execution.AssertionScope.Dispose()
+[xUnit.net 00:00:00.12]            at FluentAssertions.Equivalency.EquivalencyValidator.AssertEquality(Comparands comparands, EquivalencyValidationContext context)
+[xUnit.net 00:00:00.12]            at FluentAssertions.Equivalency.EquivalencyValidator.AssertEquality(Comparands comparands, EquivalencyValidationContext context)
+[xUnit.net 00:00:00.12]            at FluentAssertions.Primitives.ObjectAssertions`2.BeEquivalentTo[TExpectation](TExpectation expectation, Func`2 config, String because, Object[] becauseArgs)
+[xUnit.net 00:00:00.12]            at FluentAssertions.Primitives.ObjectAssertions`2.BeEquivalentTo[TExpectation](TExpectation expectation, String because, Object[] becauseArgs)
+[xUnit.net 00:00:00.12]         /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/Assertions.cs(31,0): at Probe.Xunit.FluentAssertionsFailures.BeEquivalentTo_Objects()
+[xUnit.net 00:00:00.12]            at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+[xUnit.net 00:00:00.12]            at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+[xUnit.net 00:00:00.12]       Expected string to be the same string, but they differ on line 2 and column 6 (index 14):
+[xUnit.net 00:00:00.12]                     ↓ (actual)
+[xUnit.net 00:00:00.12]         "…one\nline two"
+[xUnit.net 00:00:00.12]         "…one\nline 2"
+[xUnit.net 00:00:00.12]                     ↑ (expected).
+[xUnit.net 00:00:00.12]       Stack Trace:
+[xUnit.net 00:00:00.12]            at FluentAssertions.Execution.LateBoundTestFramework.Throw(String message)
+[xUnit.net 00:00:00.12]            at FluentAssertions.Execution.TestFrameworkProvider.Throw(String message)
+[xUnit.net 00:00:00.12]            at FluentAssertions.Execution.DefaultAssertionStrategy.HandleFailure(String message)
+[xUnit.net 00:00:00.12]            at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+[xUnit.net 00:00:00.12]            at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+[xUnit.net 00:00:00.12]            at FluentAssertions.Execution.AssertionScope.FailWith(String message)
+[xUnit.net 00:00:00.12]            at FluentAssertions.Primitives.StringEqualityStrategy.ValidateAgainstMismatch(IAssertionScope assertion, String subject, String expected)
+[xUnit.net 00:00:00.12]            at FluentAssertions.Primitives.StringValidator.Validate(String subject, String expected)
+[xUnit.net 00:00:00.12]            at FluentAssertions.Primitives.StringAssertions`1.Be(String expected, String because, Object[] becauseArgs)
+[xUnit.net 00:00:00.12]         /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/Assertions.cs(28,0): at Probe.Xunit.FluentAssertionsFailures.Be_MultiLineStrings()
+[xUnit.net 00:00:00.12]            at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+[xUnit.net 00:00:00.12]            at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+[xUnit.net 00:00:00.12]       Expected string to be "abcd" with a length of 4, but "abc" has a length of 3, differs near "c" (index 2).
+[xUnit.net 00:00:00.12]       Stack Trace:
+[xUnit.net 00:00:00.12]            at FluentAssertions.Execution.LateBoundTestFramework.Throw(String message)
+[xUnit.net 00:00:00.12]            at FluentAssertions.Execution.TestFrameworkProvider.Throw(String message)
+[xUnit.net 00:00:00.12]            at FluentAssertions.Execution.DefaultAssertionStrategy.HandleFailure(String message)
+[xUnit.net 00:00:00.12]            at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+[xUnit.net 00:00:00.12]            at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+[xUnit.net 00:00:00.12]            at FluentAssertions.Primitives.StringEqualityStrategy.ValidateAgainstLengthDifferences(IAssertionScope assertion, String subject, String expected)
+[xUnit.net 00:00:00.12]            at FluentAssertions.Primitives.StringEqualityStrategy.ValidateAgainstMismatch(IAssertionScope assertion, String subject, String expected)
+[xUnit.net 00:00:00.12]            at FluentAssertions.Primitives.StringValidator.Validate(String subject, String expected)
+[xUnit.net 00:00:00.12]            at FluentAssertions.Primitives.StringAssertions`1.Be(String expected, String because, Object[] becauseArgs)
+[xUnit.net 00:00:00.12]         /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/Xunit/Assertions.cs(29,0): at Probe.Xunit.FluentAssertionsFailures.Be_StringsDifferInLength()
+[xUnit.net 00:00:00.12]            at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+[xUnit.net 00:00:00.12]            at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+[xUnit.net 00:00:00.12]   Finished:    Xunit.Probe
+</StdOut>
+    </Output>
+    <RunInfos>
+      <RunInfo computerName="Matheuss-MacBook-Pro-2" outcome="Error" timestamp="2026-11-20T10:42:31.2033450-03:00">
+        <Text>[xUnit.net 00:00:00.07]     Probe.Xunit.XunitAssertions.Throws_Wrong [FAIL]</Text>
+      </RunInfo>
+      <RunInfo computerName="Matheuss-MacBook-Pro-2" outcome="Error" timestamp="2026-11-20T10:42:31.2077610-03:00">
+        <Text>[xUnit.net 00:00:00.08]     Probe.Xunit.XunitAssertions.Equal_EmptyVsText [FAIL]</Text>
+      </RunInfo>
+      <RunInfo computerName="Matheuss-MacBook-Pro-2" outcome="Error" timestamp="2026-11-20T10:42:31.2080740-03:00">
+        <Text>[xUnit.net 00:00:00.08]     Probe.Xunit.XunitAssertions.True_Fails [FAIL]</Text>
+      </RunInfo>
+      <RunInfo computerName="Matheuss-MacBook-Pro-2" outcome="Error" timestamp="2026-11-20T10:42:31.2083810-03:00">
+        <Text>[xUnit.net 00:00:00.08]     Probe.Xunit.XunitAssertions.Equal_Lists [FAIL]</Text>
+      </RunInfo>
+      <RunInfo computerName="Matheuss-MacBook-Pro-2" outcome="Error" timestamp="2026-11-20T10:42:31.2085980-03:00">
+        <Text>[xUnit.net 00:00:00.08]     Probe.Xunit.XunitAssertions.Equal_Strings [FAIL]</Text>
+      </RunInfo>
+      <RunInfo computerName="Matheuss-MacBook-Pro-2" outcome="Error" timestamp="2026-11-20T10:42:31.2087780-03:00">
+        <Text>[xUnit.net 00:00:00.08]     Probe.Xunit.XunitAssertions.Null_Fails [FAIL]</Text>
+      </RunInfo>
+      <RunInfo computerName="Matheuss-MacBook-Pro-2" outcome="Error" timestamp="2026-11-20T10:42:31.2089130-03:00">
+        <Text>[xUnit.net 00:00:00.08]     Probe.Xunit.XunitAssertions.Equal_LongStrings [FAIL]</Text>
+      </RunInfo>
+      <RunInfo computerName="Matheuss-MacBook-Pro-2" outcome="Error" timestamp="2026-11-20T10:42:31.2090990-03:00">
+        <Text>[xUnit.net 00:00:00.08]     Probe.Xunit.XunitAssertions.Equal_Records [FAIL]</Text>
+      </RunInfo>
+      <RunInfo computerName="Matheuss-MacBook-Pro-2" outcome="Error" timestamp="2026-11-20T10:42:31.2379780-03:00">
+        <Text>[xUnit.net 00:00:00.09]     Probe.Xunit.XunitAssertions.Equal_Ints [FAIL]</Text>
+      </RunInfo>
+      <RunInfo computerName="Matheuss-MacBook-Pro-2" outcome="Error" timestamp="2026-11-20T10:42:31.2380010-03:00">
+        <Text>[xUnit.net 00:00:00.09]     Probe.Xunit.XunitAssertions.Equal_MultiLineStrings [FAIL]</Text>
+      </RunInfo>
+      <RunInfo computerName="Matheuss-MacBook-Pro-2" outcome="Error" timestamp="2026-11-20T10:42:31.2380180-03:00">
+        <Text>[xUnit.net 00:00:00.09]     Probe.Xunit.XunitAssertions.Equal_Doubles [FAIL]</Text>
+      </RunInfo>
+      <RunInfo computerName="Matheuss-MacBook-Pro-2" outcome="Error" timestamp="2026-11-20T10:42:31.2380320-03:00">
+        <Text>[xUnit.net 00:00:00.09]     Probe.Xunit.FluentAssertionsFailures.BeTrue_Fails [FAIL]</Text>
+      </RunInfo>
+      <RunInfo computerName="Matheuss-MacBook-Pro-2" outcome="Error" timestamp="2026-11-20T10:42:31.2380890-03:00">
+        <Text>[xUnit.net 00:00:00.09]     Probe.Xunit.FluentAssertionsFailures.Be_Strings_WithBecause [FAIL]</Text>
+      </RunInfo>
+      <RunInfo computerName="Matheuss-MacBook-Pro-2" outcome="Error" timestamp="2026-11-20T10:42:31.2381230-03:00">
+        <Text>[xUnit.net 00:00:00.09]     Probe.Xunit.FluentAssertionsFailures.Be_Quoted_Strings [FAIL]</Text>
+      </RunInfo>
+      <RunInfo computerName="Matheuss-MacBook-Pro-2" outcome="Error" timestamp="2026-11-20T10:42:31.2381710-03:00">
+        <Text>[xUnit.net 00:00:00.10]     Probe.Xunit.FluentAssertionsFailures.Equal_Collections [FAIL]</Text>
+      </RunInfo>
+      <RunInfo computerName="Matheuss-MacBook-Pro-2" outcome="Error" timestamp="2026-11-20T10:42:31.2382130-03:00">
+        <Text>[xUnit.net 00:00:00.10]     Probe.Xunit.FluentAssertionsFailures.Scope_SeveralFailures [FAIL]</Text>
+      </RunInfo>
+      <RunInfo computerName="Matheuss-MacBook-Pro-2" outcome="Error" timestamp="2026-11-20T10:42:31.2382430-03:00">
+        <Text>[xUnit.net 00:00:00.10]     Probe.Xunit.FluentAssertionsFailures.Be_Ints [FAIL]</Text>
+      </RunInfo>
+      <RunInfo computerName="Matheuss-MacBook-Pro-2" outcome="Error" timestamp="2026-11-20T10:42:31.2385630-03:00">
+        <Text>[xUnit.net 00:00:00.10]     Probe.Xunit.FluentAssertionsFailures.Be_Strings [FAIL]</Text>
+      </RunInfo>
+      <RunInfo computerName="Matheuss-MacBook-Pro-2" outcome="Error" timestamp="2026-11-20T10:42:31.2434840-03:00">
+        <Text>[xUnit.net 00:00:00.11]     Probe.Xunit.FluentAssertionsFailures.BeEquivalentTo_Collections [FAIL]</Text>
+      </RunInfo>
+      <RunInfo computerName="Matheuss-MacBook-Pro-2" outcome="Error" timestamp="2026-11-20T10:42:31.2481620-03:00">
+        <Text>[xUnit.net 00:00:00.12]     Probe.Xunit.FluentAssertionsFailures.BeEquivalentTo_Objects [FAIL]</Text>
+      </RunInfo>
+      <RunInfo computerName="Matheuss-MacBook-Pro-2" outcome="Error" timestamp="2026-11-20T10:42:31.2485150-03:00">
+        <Text>[xUnit.net 00:00:00.12]     Probe.Xunit.FluentAssertionsFailures.Be_MultiLineStrings [FAIL]</Text>
+      </RunInfo>
+      <RunInfo computerName="Matheuss-MacBook-Pro-2" outcome="Error" timestamp="2026-11-20T10:42:31.2488010-03:00">
+        <Text>[xUnit.net 00:00:00.12]     Probe.Xunit.FluentAssertionsFailures.Be_StringsDifferInLength [FAIL]</Text>
+      </RunInfo>
+    </RunInfos>
+  </ResultSummary>
+</TestRun>

@@ -1,6 +1,9 @@
 use std::collections::HashMap;
 
-use crate::{ListedTest, Outcome, TestResult, TestState, parse_list_tests};
+use crate::{
+    BuildDiagnostic, BuildSeverity, ListedTest, Outcome, TestResult, TestState, parse_build_output,
+    parse_list_tests,
+};
 
 /// `dotnet test <project> --list-tests`: with `build` false it reads the existing binaries
 /// (`--no-build`), with `build` true it builds first (restores too), which is what makes a project
@@ -143,39 +146,157 @@ pub fn build_errors(output: &[String]) -> Vec<String> {
     errors
 }
 
+/// Why a finished `dotnet test` is an error: what the banner of the panel is titled after.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunFailureKind {
+    /// The build before the tests failed.
+    BuildFailed,
+    /// The test host died after the tests started.
+    HostCrashed,
+    /// The tests started and no result was reported.
+    NoResults,
+    /// `dotnet test` stopped before the tests started and printed no compiler error.
+    NotStarted,
+    /// The run ended but the file with its results could not be read.
+    ResultsUnreadable,
+}
+
+impl RunFailureKind {
+    pub fn title(self) -> &'static str {
+        match self {
+            RunFailureKind::BuildFailed => "Build failed",
+            RunFailureKind::HostCrashed => "Test host crashed",
+            RunFailureKind::NoResults => "The run reported no results",
+            RunFailureKind::NotStarted => "The tests did not start",
+            RunFailureKind::ResultsUnreadable => "The results could not be read",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunFailure {
+    pub kind: RunFailureKind,
+    /// One line, the reason.
+    pub message: String,
+    /// The compiler errors of a failed build, each once, in order, with their file and position.
+    pub errors: Vec<BuildDiagnostic>,
+}
+
 /// Why a finished `dotnet test` run is an error, or `None` when it is not. Failing tests exit with
 /// 1 too, so a non-zero exit alone is not an error: before the first `Test run for` line it is a
-/// failed build; after it, only a run that reported no result at all is (a crashed test host writes
-/// a TRX with no result). A run with results is never an error: `tests_started` is false when the
-/// CLI prints its start line in another language. A `None` exit code (killed by a signal) counts as non-zero; the caller
-/// does not ask about a run it cancelled.
+/// failed build; after it, a run that reported no result at all is (a crashed test host that had
+/// reported nothing writes a TRX with no result). A run with results is an error only when the CLI
+/// says the host was aborted: a host that crashes after some tests reported still leaves those
+/// results in the TRX, and the tests after the crash never ran. `tests_started` is false when the
+/// CLI prints its start line in another language. A `None` exit code (killed by a signal) counts as
+/// non-zero; the caller does not ask about a run it cancelled.
 pub fn run_failure(
     output: &[String],
     tests_started: bool,
     exit_code: Option<i32>,
     result_count: usize,
-) -> Option<String> {
+) -> Option<RunFailure> {
     if exit_code == Some(0) {
         return None;
     }
     // A TRX with results proves the tests ran, whatever language the "Test run for" line is in.
     if result_count > 0 {
-        return None;
+        return host_aborted(output).map(host_crash);
     }
     let code = exit_code.map_or_else(|| "none".to_string(), |code| code.to_string());
     if !tests_started {
+        let errors = compiler_errors(output);
         return Some(match build_errors(output).first() {
-            Some(error) => format!("Build failed: {}", strip_project_suffix(error)),
-            None => format!("dotnet test stopped before the tests started (exit code {code})"),
+            Some(error) => RunFailure {
+                kind: RunFailureKind::BuildFailed,
+                message: format!("Build failed: {}", strip_project_suffix(error)),
+                errors,
+            },
+            None => RunFailure {
+                kind: RunFailureKind::NotStarted,
+                message: format!("dotnet test stopped before the tests started (exit code {code})"),
+                errors,
+            },
         });
     }
-    Some(
-        output
-            .iter()
-            .find(|line| line.contains("The active test run was aborted"))
-            .map(|line| line.trim().to_string())
-            .unwrap_or_else(|| format!("The test run ended without results (exit code {code})")),
-    )
+    Some(match host_aborted(output) {
+        Some(line) => host_crash(line),
+        None => RunFailure {
+            kind: RunFailureKind::NoResults,
+            message: format!("The test run ended without results (exit code {code})"),
+            errors: Vec::new(),
+        },
+    })
+}
+
+/// The line `dotnet test` prints at the end of a run whose test host died.
+pub fn is_host_abort(line: &str) -> bool {
+    line.contains("The active test run was aborted")
+}
+
+fn host_aborted(output: &[String]) -> Option<&str> {
+    output
+        .iter()
+        .map(String::as_str)
+        .find(|line| is_host_abort(line))
+}
+
+/// What a run that finished without error and reported no test result says: the CLI's own line when
+/// it printed one (`No test matches the given testcase filter ...`), else the exit code. The caller
+/// asks only about a run it did not cancel and whose results it read.
+pub fn no_tests_ran_message(output: &[String], exit_code: Option<i32>) -> String {
+    output
+        .iter()
+        .map(|line| line.trim())
+        .find(|line| line.starts_with("No test matches the given testcase filter"))
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            let code = exit_code.map_or_else(|| "none".to_string(), |code| code.to_string());
+            format!("dotnet test ended (exit code {code}) and reported no test result")
+        })
+}
+
+fn host_crash(line: &str) -> RunFailure {
+    RunFailure {
+        kind: RunFailureKind::HostCrashed,
+        message: line.trim().to_string(),
+        errors: Vec::new(),
+    }
+}
+
+/// The errors of `output` that have a file, each once (MSBuild prints them again in its summary).
+pub fn compiler_errors(output: &[String]) -> Vec<BuildDiagnostic> {
+    let mut errors: Vec<BuildDiagnostic> = Vec::new();
+    for diagnostic in parse_build_output(output) {
+        if diagnostic.severity == BuildSeverity::Error && !errors.contains(&diagnostic) {
+            errors.push(diagnostic);
+        }
+    }
+    errors
+}
+
+/// The command line of one `dotnet` process as a shell would take it, so that it can be pasted into
+/// a terminal: the environment variables the run adds first, then the program and its arguments;
+/// an argument with anything but letters, digits and `_@%+=:,./-` is single-quoted.
+pub fn command_line(program: &str, environment: &[(&str, &str)], arguments: &[String]) -> String {
+    fn quoted(argument: &str) -> String {
+        let is_plain = !argument.is_empty()
+            && argument.chars().all(|character| {
+                character.is_ascii_alphanumeric() || "_@%+=:,./-".contains(character)
+            });
+        if is_plain {
+            argument.to_string()
+        } else {
+            format!("'{}'", argument.replace('\'', "'\\''"))
+        }
+    }
+    environment
+        .iter()
+        .map(|(name, value)| format!("{name}={}", quoted(value)))
+        .chain(std::iter::once(program.to_string()))
+        .chain(arguments.iter().map(|argument| quoted(argument)))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// MSBuild ends an error line with ` [<project path>]`.
@@ -278,9 +399,19 @@ mod tests {
     const OUTCOMES_TRX: &str = include_str!("../fixtures/run.synthetic.outcomes.trx");
     // SYNTHETIC: a project that does not compile.
     const BROKEN_BUILD: &str = include_str!("../fixtures/run.synthetic-broken-build.lines.txt");
+    // Real run of zed-dotnet-plan/fixtures/TestsDemo with two source files broken in a copy: two
+    // errors with files and positions, one warning, no `Test run for` line and no TRX.
+    const DEMO_BROKEN_BUILD: &str =
+        include_str!("../fixtures/run.TestsDemo-broken-build.lines.txt");
     // SYNTHETIC: a test calls Environment.FailFast; the host dies and the TRX has no result.
     const HOST_CRASH: &str = include_str!("../fixtures/run.synthetic-host-crash.lines.txt");
     const HOST_CRASH_TRX: &str = include_str!("../fixtures/run.synthetic-host-crash.trx");
+    // Real `dotnet test` output of a SYNTHETIC project (one test passes, then the next crashes the
+    // host); its source is zed-dotnet-plan/reports/R1-scrutiny/crash-after-pass.
+    const CRASH_AFTER_PASS: &str =
+        include_str!("../fixtures/run.synthetic-crash-after-pass.lines.txt");
+    const CRASH_AFTER_PASS_TRX: &str =
+        include_str!("../fixtures/run.synthetic-crash-after-pass.trx");
     // SYNTHETIC: a project that targets net10.0 and net11.0, one TRX per framework.
     const MULTI_NET10: &str = include_str!("../fixtures/run.synthetic-multitarget.net10.trx");
     const MULTI_NET11: &str = include_str!("../fixtures/run.synthetic-multitarget.net11.trx");
@@ -540,6 +671,7 @@ mod tests {
             stack_trace: None,
             stdout: None,
             stderr: None,
+            started: None,
         };
         for (first, second, expected) in [
             (Outcome::Passed, Outcome::Failed, Outcome::Failed),
@@ -564,10 +696,100 @@ mod tests {
 
     #[test]
     fn run_failure_of_a_failed_build_names_the_first_error() {
-        let message = run_failure(&lines(BROKEN_BUILD), false, Some(1), 0).unwrap();
+        let failure = run_failure(&lines(BROKEN_BUILD), false, Some(1), 0).unwrap();
+        assert_eq!(failure.kind, RunFailureKind::BuildFailed);
+        let message = failure.message;
         assert!(message.starts_with("Build failed: "), "{message}");
         assert!(message.contains("error CS0029"), "{message}");
         assert!(!message.ends_with(']'), "{message}");
+    }
+
+    #[test]
+    fn run_failure_of_a_failed_build_lists_each_compiler_error_with_its_position() {
+        let failure = run_failure(&lines(DEMO_BROKEN_BUILD), false, Some(1), 0).unwrap();
+        assert_eq!(failure.kind, RunFailureKind::BuildFailed);
+        let found: Vec<(String, u32, u32, &str)> = failure
+            .errors
+            .iter()
+            .map(|error| {
+                let position = error.position.unwrap();
+                (
+                    error.file.rsplit('/').next().unwrap().to_string(),
+                    position.line,
+                    position.column,
+                    error.code.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("Broken.cs".to_string(), 5, 35, "CS0029"),
+                ("Broken.cs".to_string(), 6, 37, "CS0103"),
+                ("SampleTests.cs".to_string(), 20, 22, "CS0029"),
+                ("SampleTests.cs".to_string(), 21, 28, "CS1503"),
+            ],
+            "the warning CS0168 is not an error"
+        );
+        assert!(
+            failure.message.starts_with("Build failed: ")
+                && failure.message.contains("Broken.cs(5,35)"),
+            "{}",
+            failure.message
+        );
+    }
+
+    #[test]
+    fn run_failure_errors_are_listed_once_when_the_output_repeats_them() {
+        let mut output = lines(DEMO_BROKEN_BUILD);
+        output.extend(lines(DEMO_BROKEN_BUILD));
+        let failure = run_failure(&output, false, Some(1), 0).unwrap();
+        assert_eq!(failure.errors.len(), 4);
+    }
+
+    #[test]
+    fn the_titles_name_the_failure() {
+        assert_eq!(RunFailureKind::BuildFailed.title(), "Build failed");
+        assert_eq!(RunFailureKind::HostCrashed.title(), "Test host crashed");
+        assert_eq!(
+            RunFailureKind::ResultsUnreadable.title(),
+            "The results could not be read"
+        );
+    }
+
+    #[test]
+    fn command_line_quotes_what_a_shell_would_split() {
+        let arguments: Vec<String> = test_run_arguments(
+            "/w/My Project/T.csproj",
+            Some("FullyQualifiedName~A.B.|FullyQualifiedName=C(1)"),
+            false,
+            "/tmp/r",
+        );
+        let expected = [
+            "dotnet",
+            "test",
+            "'/w/My Project/T.csproj'",
+            "--tl:off",
+            "--no-build",
+            "--filter",
+            "'FullyQualifiedName~A.B.|FullyQualifiedName=C(1)'",
+            "--logger",
+            "'trx;LogFilePrefix=zed'",
+            "--logger",
+            "'console;verbosity=normal'",
+            "--results-directory",
+            "/tmp/r",
+        ]
+        .join(" ");
+        assert_eq!(command_line("dotnet", &[], &arguments), expected);
+        assert_eq!(
+            command_line(
+                "dotnet",
+                &[("VSTEST_HOST_DEBUG", "1")],
+                &["it's".to_string(), String::new()]
+            ),
+            "VSTEST_HOST_DEBUG=1 dotnet 'it'\\''s' ''"
+        );
     }
 
     #[test]
@@ -575,12 +797,66 @@ mod tests {
         assert_eq!(parse_trx(HOST_CRASH_TRX).unwrap().len(), 0);
         let output = lines(HOST_CRASH);
         assert!(output.iter().any(|line| is_test_run_start(line)));
-        let message = run_failure(&output, true, Some(1), 0).unwrap();
+        let failure = run_failure(&output, true, Some(1), 0).unwrap();
+        assert_eq!(failure.kind, RunFailureKind::HostCrashed);
+        let message = failure.message;
         assert!(
             message
                 .starts_with("The active test run was aborted. Reason: Test host process crashed"),
             "{message}"
         );
+    }
+
+    #[test]
+    fn run_failure_of_a_host_that_crashed_after_some_tests_reported_is_still_a_crash() {
+        let results = parse_trx(CRASH_AFTER_PASS_TRX).unwrap();
+        assert_eq!(results.len(), 1, "the TRX keeps the test that passed");
+        let failure = run_failure(&lines(CRASH_AFTER_PASS), true, Some(1), results.len()).unwrap();
+        assert_eq!(failure.kind, RunFailureKind::HostCrashed);
+        assert!(
+            failure
+                .message
+                .starts_with("The active test run was aborted. Reason: Test host process crashed"),
+            "{}",
+            failure.message
+        );
+        assert_eq!(
+            run_failure(&lines(CRASH_AFTER_PASS), true, Some(0), 1),
+            None,
+            "a clean exit is never an error"
+        );
+    }
+
+    // REAL: `dotnet test` of fixtures/TestsDemo with a filter that matches nothing (exit 0, TRX total="0").
+    const NO_MATCH: &str = include_str!("../fixtures/run.TestsDemo.no-match.lines.txt");
+    const NO_MATCH_TRX: &str = include_str!("../fixtures/run.TestsDemo.no-match.trx");
+
+    #[test]
+    fn a_run_whose_filter_matched_nothing_names_the_filter() {
+        assert_eq!(parse_trx(NO_MATCH_TRX).unwrap().len(), 0);
+        let message = no_tests_ran_message(&lines(NO_MATCH), Some(0));
+        assert!(
+            message.starts_with(
+                "No test matches the given testcase filter `FullyQualifiedName~Nope.Nothing` in "
+            ),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn a_run_that_reported_nothing_and_printed_no_reason_gives_the_exit_code() {
+        assert_eq!(
+            no_tests_ran_message(&lines("Test run for x"), Some(0)),
+            "dotnet test ended (exit code 0) and reported no test result"
+        );
+    }
+
+    #[test]
+    fn only_the_abort_line_is_a_host_abort() {
+        assert!(is_host_abort(
+            "The active test run was aborted. Reason: Test host process crashed"
+        ));
+        assert!(!is_host_abort("Test run for x.dll"));
     }
 
     #[test]
@@ -602,15 +878,21 @@ mod tests {
     #[test]
     fn run_failure_without_a_known_error_or_reason_gives_the_exit_code() {
         assert_eq!(
-            run_failure(&lines("restoring"), false, Some(2), 0).as_deref(),
+            run_failure(&lines("restoring"), false, Some(2), 0)
+                .map(|failure| failure.message)
+                .as_deref(),
             Some("dotnet test stopped before the tests started (exit code 2)")
         );
         assert_eq!(
-            run_failure(&lines("Test run for x"), true, Some(1), 0).as_deref(),
+            run_failure(&lines("Test run for x"), true, Some(1), 0)
+                .map(|failure| failure.message)
+                .as_deref(),
             Some("The test run ended without results (exit code 1)")
         );
         assert_eq!(
-            run_failure(&[], true, None, 0).as_deref(),
+            run_failure(&[], true, None, 0)
+                .map(|failure| failure.message)
+                .as_deref(),
             Some("The test run ended without results (exit code none)")
         );
     }
@@ -672,5 +954,35 @@ mod tests {
             "at A.B() in C:\\src\\My Project\\File.cs:line 41"
         );
         assert_eq!(stack_frames(""), Vec::new());
+    }
+
+    // SYNTHETIC: shell-special characters in a path or a filter.
+    #[test]
+    fn command_line_quotes_dollar_backtick_glob_tilde_newline_and_semicolon() {
+        for argument in [
+            "/w/$HOME/T.csproj",
+            "/w/`id`/T.csproj",
+            "/w/*/T.csproj",
+            "~/T.csproj",
+            "/w/a\nb/T.csproj",
+            "a;b",
+            "a&b",
+            "a>b",
+            "a#b",
+            "a!b",
+            "a\"b",
+            "a\\b",
+        ] {
+            let line = command_line("dotnet", &[], &[argument.to_string()]);
+            assert!(
+                line.starts_with("dotnet '") && line.ends_with('\''),
+                "{argument:?} -> {line}"
+            );
+        }
+        assert_eq!(
+            command_line("dotnet", &[("A", "b c")], &["x".to_string()]),
+            "A='b c' dotnet x"
+        );
+        assert_eq!(command_line("dotnet", &[], &[]), "dotnet");
     }
 }

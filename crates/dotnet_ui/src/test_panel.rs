@@ -8,43 +8,48 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context as _, Result, anyhow, bail};
+use anyhow::{Context as _, Result, anyhow};
 use collections::HashMap;
 use dap::DapRegistry;
 use dotnet::{
-    DiscoveryFailure, ExplorerRow, ListedTest, NodeKind, ProjectFile, ProjectTests, ProjectView,
-    Solution, SourceLocation, TestResult, TestRowKey, TestState, effective_solution,
-    find_declaration_in_text, find_solution_files, format_duration, is_test_run_start,
-    merge_results, parse_discovery, parse_progress_line, parse_trx, process_ids, run_failure,
-    stack_frames, test_list_arguments, test_run_arguments, visible_rows,
+    BuildDiagnostic, DiscoveryFailure, ExplorerRow, ListedTest, NodeKind, ProjectFile,
+    ProjectTests, ProjectView, RunFailure, RunFailureKind, Solution, SourceLocation, Summary,
+    TestNode, TestResult, TestRowKey, TestState, command_line, compiler_errors, effective_solution,
+    find_declaration_in_text, find_solution_files, fold_frames, format_duration, is_host_abort,
+    is_test_run_start, merge_results, no_tests_ran_message, parse_discovery, parse_expected_actual,
+    parse_progress_line, parse_trx, process_ids, run_failure, short_test_name, stack_frames,
+    test_list_arguments, test_run_arguments, visible_rows,
 };
 use editor::{Editor, EditorEvent};
 use fs::Fs;
 use futures::StreamExt as _;
 use gpui::{
-    Action, AnyElement, App, AsyncWindowContext, ClipboardItem, Context, DismissEvent, Entity,
-    EventEmitter, FocusHandle, Focusable, MouseDownEvent, Pixels, Point, Render, SharedString,
-    Subscription, Task, UniformListScrollHandle, WeakEntity, Window, actions, anchored, deferred,
-    px, uniform_list,
+    Action, AnyElement, AnyWindowHandle, App, AppContext as _, AsyncWindowContext, ClipboardItem,
+    Context, DismissEvent, DragMoveEvent, Entity, EventEmitter, FocusHandle, Focusable,
+    MouseDownEvent, Pixels, Point, Render, SharedString, Subscription, Task,
+    UniformListScrollHandle, WeakEntity, Window, actions, anchored, deferred, px, uniform_list,
 };
 use project::{Project, WorktreeId};
 use settings::{DockSide, IntoGpui, RegisterSetting, Settings, SettingsContent};
 use task::TaskContext;
 use ui::{
-    CommonAnimationExt as _, ContextMenu, IconButtonShape, IconName, IconSize, ListItem,
-    ListItemSpacing, Tooltip, prelude::*,
+    Callout, CommonAnimationExt as _, ContextMenu, ContextMenuEntry, IconButtonShape, IconName,
+    IconSize, ListItem, ListItemSpacing, Tooltip, prelude::*,
 };
 use util::ResultExt as _;
 use workspace::{
-    Toast, Workspace,
+    Workspace,
     dock::{DockPosition, Panel, PanelEvent},
-    notifications::NotificationId,
 };
 use worktree::Snapshot;
 
 use crate::{
     launch_profiles::{FileStamp, fingerprint},
     solution_view::{root_file_names, stored_solution_file},
+    test_details::{
+        CopyKind, DetailRow, DetailsData, DetailsTarget, DraggedDetailsHandle, MAX_DETAIL_ROWS,
+        TestDetailsView, drag_details_height, render_splitter,
+    },
     test_lens::{attach_scenario, debug_adapter},
     test_runner::{DotnetInvocation, ProcessEvent, TestLauncher, project_environment},
 };
@@ -64,6 +69,26 @@ actions!(
         CollapseAll,
         /// Stops the run that is going.
         Stop,
+        /// Shows only the tests that failed.
+        ToggleFailedOnly,
+        /// Shows the raw output of the last run of a project.
+        ShowOutput,
+        /// Dismisses every message the panel shows.
+        DismissBanner,
+        /// Opens the details of the selected row in a centre tab.
+        OpenDetailsInTab,
+        /// Runs the test the details show again.
+        RerunTest,
+        /// Debugs the test the details show.
+        DebugTest,
+        /// Opens the source of the test the details show.
+        GoToTestSource,
+        /// Copies the failure message of the test the details show.
+        CopyFailureMessage,
+        /// Copies the stack trace of the test the details show.
+        CopyStackTrace,
+        /// Copies the output of the test (or of the run) the details show.
+        CopyOutput,
     ]
 );
 
@@ -71,10 +96,14 @@ actions!(
 const MAX_FILTER_LENGTH: usize = 24_000;
 /// Lines of `dotnet` output kept per project.
 const OUTPUT_LINES: usize = 5_000;
+/// Lines of output a banner shows.
+const BANNER_TAIL_LINES: usize = 10;
+/// Compiler errors a banner lists.
+const BANNER_ERRORS: usize = 5;
+/// Height of the details area until the splitter is dragged.
+const DEFAULT_DETAILS_HEIGHT: f32 = 280.;
 const PANEL_KEY: &str = "TestExplorer";
 const NOT_SET_UP: &str = "the test explorer is not set up";
-
-struct TestExplorerError;
 
 #[derive(Debug, Clone, Copy, PartialEq, RegisterSetting)]
 pub struct TestExplorerSettings {
@@ -92,6 +121,76 @@ impl Settings for TestExplorerSettings {
     }
 }
 
+/// What a Run, Run All or Run Failed asked for. It is resolved against the lists when the run
+/// starts, so a queued request never holds indices of a list that was read again since.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RunRequest {
+    Row(TestRowKey),
+    All,
+    Failed,
+}
+
+struct PendingRun {
+    request: RunRequest,
+    debug: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BannerKind {
+    Error,
+    Warning,
+    Info,
+}
+
+/// What stays in the panel until it is dismissed or the next run starts: why nothing ran, why a
+/// run failed, or that it was stopped.
+struct Banner {
+    kind: BannerKind,
+    title: SharedString,
+    message: SharedString,
+    /// Whose output the banner's button opens.
+    project: Option<String>,
+    command: Option<String>,
+    exit_code: Option<i32>,
+    errors: Vec<BuildDiagnostic>,
+    tail: Vec<String>,
+    /// The csproj path of the project whose "Build to discover" button the banner offers.
+    build_to_discover: Option<String>,
+    /// A later run of `project` replaced the log this banner is about: Show Output would open the
+    /// newer run's.
+    output_replaced: bool,
+}
+
+impl Banner {
+    fn new(kind: BannerKind, title: &str, message: impl Into<SharedString>) -> Banner {
+        Banner {
+            kind,
+            title: title.to_string().into(),
+            message: message.into(),
+            project: None,
+            command: None,
+            exit_code: None,
+            errors: Vec::new(),
+            tail: Vec::new(),
+            build_to_discover: None,
+            output_replaced: false,
+        }
+    }
+
+    fn is_same_message(&self, other: &Banner) -> bool {
+        self.kind == other.kind && self.title == other.title && self.message == other.message
+    }
+}
+
+/// The raw output of the last `dotnet` a project ran, with the exact command at its top.
+pub(crate) struct ProcessLog {
+    pub(crate) command: String,
+    pub(crate) directory: String,
+    /// Exit of the last process: `None` while it runs, `Some(None)` when a signal ended it.
+    pub(crate) exit_code: Option<Option<i32>>,
+    pub(crate) lines: VecDeque<String>,
+}
+
 enum Discovery {
     Loading,
     Ready(Box<ProjectTests>),
@@ -104,7 +203,30 @@ struct ProjectEntry {
     path: String,
     name: String,
     discovery: Discovery,
-    output: VecDeque<String>,
+    log: Option<ProcessLog>,
+}
+
+/// The command a listing runs and where, as the log and the output view show them.
+struct ListingCommand {
+    command: String,
+    directory: String,
+}
+
+/// What a listing's `dotnet` printed and how it exited (`Some(None)`: a signal ended it).
+#[derive(Default)]
+struct ListingOutput {
+    lines: Vec<String>,
+    exit_code: Option<Option<i32>>,
+}
+
+/// What a row's menu offers for the project the row belongs to.
+#[derive(Clone, Copy)]
+enum MenuDiscovery {
+    Ready,
+    /// The project's tests are being listed: Run and Debug are shown but cannot be used yet.
+    Listing,
+    /// No list to run from: the menu offers to build the project and list it.
+    NeedsBuild,
 }
 
 struct SolutionChoice {
@@ -155,6 +277,10 @@ pub struct TestPanel {
     /// The solution files of the root and the choice stored for them, read from the key-value store
     /// when they change and on Refresh, not on every worktree event.
     solution_choice: Option<SolutionChoice>,
+    window_handle: AnyWindowHandle,
+    /// Runs asked for while a run or a listing was going, oldest first.
+    pending: VecDeque<PendingRun>,
+    banners: Vec<Banner>,
     discovery_started: bool,
     discovery_queue: VecDeque<(String, bool)>,
     discovery_task: Option<Task<()>>,
@@ -165,9 +291,13 @@ pub struct TestPanel {
     expanded: HashSet<TestRowKey>,
     selected: Option<TestRowKey>,
     run: Option<ActiveRun>,
-    /// The text of the last error toast: a toast's message cannot be read back in a test.
-    #[cfg(test)]
-    last_error: Option<String>,
+    failed_only: bool,
+    /// The first project of the last run that was launched: the Output button's fallback.
+    last_run_project: Option<String>,
+    /// The details shown below the list; its target follows `details_target`.
+    details: Entity<TestDetailsView>,
+    details_target: Option<DetailsTarget>,
+    details_height: Pixels,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -218,6 +348,15 @@ impl TestPanel {
                     _ => {}
                 }),
             ];
+            let panel_entity = cx.entity();
+            let details = cx.new(|cx| {
+                TestDetailsView::new(
+                    panel_entity,
+                    DetailsTarget::Row(TestRowKey::Project(String::new())),
+                    false,
+                    cx,
+                )
+            });
             let mut panel = Self {
                 workspace: weak_workspace,
                 fs: project.read(cx).fs().clone(),
@@ -229,6 +368,9 @@ impl TestPanel {
                 solution: None,
                 rows: Vec::new(),
                 solution_choice: None,
+                window_handle: window.window_handle(),
+                pending: VecDeque::new(),
+                banners: Vec::new(),
                 discovery_started: false,
                 discovery_queue: VecDeque::new(),
                 discovery_task: None,
@@ -237,8 +379,11 @@ impl TestPanel {
                 expanded: HashSet::default(),
                 selected: None,
                 run: None,
-                #[cfg(test)]
-                last_error: None,
+                failed_only: false,
+                last_run_project: None,
+                details,
+                details_target: None,
+                details_height: px(DEFAULT_DETAILS_HEIGHT),
                 _subscriptions: subscriptions,
             };
             panel.refresh_solution(true, cx);
@@ -268,12 +413,30 @@ impl TestPanel {
 
     /// There is something Stop can end: a run, or a listing that a process is reading.
     fn can_stop(&self) -> bool {
-        self.is_running() || self.discovery_task.is_some()
+        self.is_running() || self.discovery_task.is_some() || !self.pending.is_empty()
     }
 
-    /// Run and Debug are offered only when nothing runs and no listing is queued or running.
+    /// A run can start when nothing runs and no listing process is going. Listings that are queued
+    /// but have not started wait for it: a run that is asked for goes first.
     fn can_start_run(&self) -> bool {
-        !self.is_running() && !self.is_discovering()
+        !self.is_running() && self.discovery_task.is_none()
+    }
+
+    /// Run All and Run Failed name projects whose list is still being read: they wait for it, so
+    /// that every project they were asked for runs. A run of one row is not held back by listings
+    /// of other projects.
+    fn waits_for_listings(&self, request: &RunRequest) -> bool {
+        !matches!(request, RunRequest::Row(_))
+            && self.is_discovering()
+            && self
+                .solution
+                .iter()
+                .flat_map(|solution| solution.projects.iter())
+                .any(|entry| matches!(entry.discovery, Discovery::Loading))
+    }
+
+    fn can_start(&self, request: &RunRequest) -> bool {
+        self.can_start_run() && !self.waits_for_listings(request)
     }
 
     /// A listing is queued or running. It reads the DLL that a run's build rewrites, so a run waits.
@@ -348,10 +511,13 @@ impl TestPanel {
             });
             self.expanded.clear();
             self.selected = None;
+            self.details_target = None;
+            self.last_run_project = None;
             self.discovery_queue.clear();
             self.discovery_task = None;
             self.discovery_kill = None;
             self.discovery_cancelled = false;
+            self.drop_queued_runs(cx);
         }
         let Some(solution) = self.solution.as_mut() else {
             return;
@@ -377,8 +543,27 @@ impl TestPanel {
         self.solution_choice = None;
         if self.solution.take().is_some() {
             self.selected = None;
+            self.details_target = None;
+            self.last_run_project = None;
+            self.drop_queued_runs(cx);
             cx.notify();
         }
+    }
+
+    /// The solution the queued runs were asked for is gone: they would run against another one.
+    fn drop_queued_runs(&mut self, cx: &mut Context<Self>) {
+        if self.pending.is_empty() {
+            return;
+        }
+        self.pending.clear();
+        self.set_banner(
+            Banner::new(
+                BannerKind::Info,
+                "The solution changed",
+                "queued runs were dropped",
+            ),
+            cx,
+        );
     }
 
     fn apply_loaded_projects(
@@ -411,7 +596,7 @@ impl TestPanel {
                         path: project.path,
                         name: project.name,
                         discovery: Discovery::Loading,
-                        output: VecDeque::new(),
+                        log: None,
                     });
                 }
             }
@@ -451,10 +636,17 @@ impl TestPanel {
         cx.notify();
     }
 
-    /// Starts the next queued listing. A listing waits while a run is going: both read the DLL that
-    /// the run's build rewrites.
+    /// Starts the next queued listing. A listing waits while a run is going (both read the DLL that
+    /// the run's build rewrites) and while a queued run that can start is about to; a queued run
+    /// that waits for listings does not hold them back.
     fn next_discovery(&mut self, cx: &mut Context<Self>) {
-        if self.discovery_task.is_some() || self.is_running() {
+        if self.discovery_task.is_some()
+            || self.is_running()
+            || self
+                .pending
+                .iter()
+                .any(|queued| !self.waits_for_listings(&queued.request))
+        {
             return;
         }
         let Some((path, build)) = self.discovery_queue.pop_front() else {
@@ -464,8 +656,18 @@ impl TestPanel {
         let Some(absolute) = self.absolute_project_path(&path).filter(|_| is_listed) else {
             return self.next_discovery(cx);
         };
+        let arguments = test_list_arguments(&absolute.to_string_lossy(), build);
+        let command = command_line("dotnet", &[], &arguments);
+        let directory_text = absolute
+            .parent()
+            .map(|directory| directory.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let listing = ListingCommand {
+            command,
+            directory: directory_text,
+        };
         let Some(launcher) = cx.try_global::<TestLauncher>().cloned() else {
-            self.finish_discovery(&path, build, Err(anyhow!(NOT_SET_UP)), cx);
+            self.finish_discovery(&path, build, Err(anyhow!(NOT_SET_UP)), &listing, cx);
             return self.next_discovery(cx);
         };
         let environment = self.environment(&absolute, cx);
@@ -477,13 +679,18 @@ impl TestPanel {
                     .context("the project file has no directory")?;
                 let environment = environment.await;
                 if this.read_with(cx, |this, _| this.discovery_cancelled)? {
-                    return anyhow::Ok(Vec::new());
+                    return anyhow::Ok(ListingOutput::default());
                 }
                 let invocation = DotnetInvocation {
-                    arguments: test_list_arguments(&absolute.to_string_lossy(), build),
+                    arguments,
                     directory,
                     environment,
                 };
+                log::info!(
+                    "dotnet test: {} (in {})",
+                    listing.command,
+                    listing.directory
+                );
                 let mut process = cx.update(|cx| launcher.0.launch(invocation, cx))?;
                 let killer = process.killer();
                 this.update(cx, |this, _| {
@@ -492,14 +699,22 @@ impl TestPanel {
                     }
                     this.discovery_kill = Some(killer);
                 })?;
-                let mut lines = Vec::new();
+                let mut output = ListingOutput::default();
                 while let Some(event) = process.events.next().await {
                     match event {
-                        ProcessEvent::Line(line) => lines.push(line),
-                        ProcessEvent::Exited(_) => break,
+                        ProcessEvent::Line(line) => output.lines.push(line),
+                        ProcessEvent::Exited(code) => {
+                            output.exit_code = Some(code);
+                            break;
+                        }
                     }
                 }
-                Ok(lines)
+                log::info!(
+                    "dotnet test exited with {:?}: {}",
+                    output.exit_code.flatten(),
+                    listing.command
+                );
+                Ok(output)
             }
             .await;
             this.update(cx, |this, cx| {
@@ -508,13 +723,26 @@ impl TestPanel {
                 if std::mem::take(&mut this.discovery_cancelled) {
                     this.stop_loading(&path);
                 } else {
-                    this.finish_discovery(&path, build, result, cx);
+                    this.finish_discovery(&path, build, result, &listing, cx);
                 }
                 this.next_discovery(cx);
                 cx.notify();
             })
             .log_err();
+            Self::start_queued_in_window(&this, cx);
         }));
+    }
+
+    /// The end of a listing has no window of its own: start the queued runs in the panel's.
+    fn start_queued_in_window(this: &WeakEntity<Self>, cx: &mut gpui::AsyncApp) {
+        let Ok(window_handle) = this.read_with(cx, |this, _| this.window_handle) else {
+            return;
+        };
+        cx.update_window(window_handle, |_, window, cx| {
+            this.update(cx, |this, cx| this.start_queued(window, cx))
+                .log_err();
+        })
+        .log_err();
     }
 
     /// Ends the listing that is going and drops the queued ones. A project that has no list yet goes
@@ -544,28 +772,39 @@ impl TestPanel {
         &mut self,
         path: &str,
         built_first: bool,
-        result: Result<Vec<String>>,
+        result: Result<ListingOutput>,
+        listing: &ListingCommand,
         cx: &mut Context<Self>,
     ) {
-        let (failure, lines) = match result {
-            Err(error) => (DiscoveryFailure::Failed(format!("{error:#}")), Vec::new()),
-            Ok(lines) => match parse_discovery(&lines, built_first) {
-                Ok(tests) => return self.apply_listing(path, tests, lines, cx),
-                Err(failure) => (failure, lines),
-            },
+        let output = match result {
+            Ok(output) => output,
+            Err(error) => {
+                let message = format!("{error:#}");
+                let output = ListingOutput {
+                    lines: vec![message.clone()],
+                    exit_code: None,
+                };
+                return self.apply_listing_failure(
+                    path,
+                    DiscoveryFailure::Failed(message),
+                    output,
+                    built_first,
+                    listing,
+                    cx,
+                );
+            }
         };
-        self.apply_listing_failure(path, failure, lines, cx);
+        match parse_discovery(&output.lines, built_first) {
+            Ok(tests) => self.apply_listing(path, tests, cx),
+            Err(failure) => {
+                self.apply_listing_failure(path, failure, output, built_first, listing, cx)
+            }
+        }
     }
 
     /// A project that already has a list keeps its tree, states, results and output: a run's output
     /// is not replaced by the list that is read after it.
-    fn apply_listing(
-        &mut self,
-        path: &str,
-        tests: Vec<ListedTest>,
-        lines: Vec<String>,
-        cx: &mut Context<Self>,
-    ) {
+    fn apply_listing(&mut self, path: &str, tests: Vec<ListedTest>, cx: &mut Context<Self>) {
         let Some(entry) = self.project_mut(path) else {
             return;
         };
@@ -576,38 +815,69 @@ impl TestPanel {
             _ => ProjectTests::new(tests),
         }));
         if first_listing {
-            entry.output = output_tail(lines);
             self.expanded.insert(TestRowKey::Project(path.to_string()));
         }
         cx.notify();
     }
 
-    /// A project that has a list keeps it and the failure goes to a toast; one that has none shows
-    /// the failure on its row and its output in the details.
+    /// A project that has a list keeps it and its last run's output, and the failure is a warning;
+    /// one that has none shows the failure on its row, keeps the output of the listing, and, when
+    /// the listing built the project first, says so in an error banner with the compiler errors.
     fn apply_listing_failure(
         &mut self,
         path: &str,
         failure: DiscoveryFailure,
-        lines: Vec<String>,
+        output: ListingOutput,
+        built_first: bool,
+        listing: &ListingCommand,
         cx: &mut Context<Self>,
     ) {
         let Some(entry) = self.project_mut(path) else {
             return;
         };
+        let name = entry.name.clone();
         if matches!(entry.discovery, Discovery::Ready(_)) {
             let reason = match &failure {
                 DiscoveryFailure::NeedsBuild => "the project is not built",
                 DiscoveryFailure::Failed(message) => message.lines().next().unwrap_or_default(),
             };
-            let message = format!("Could not list the tests of {} again: {reason}", entry.name);
-            return self.show_error(message, cx);
+            let mut banner = Banner::new(
+                BannerKind::Warning,
+                &format!("Could not list the tests of {name} again"),
+                reason.to_string(),
+            );
+            // No project: Show Output would open the last run's log, not this listing's.
+            banner.command = Some(listing.command.clone());
+            banner.exit_code = output.exit_code.flatten();
+            banner.tail = tail_of(&output.lines);
+            return self.set_banner(banner, cx);
         }
+        entry.log = Some(ProcessLog {
+            command: listing.command.clone(),
+            directory: listing.directory.clone(),
+            exit_code: output.exit_code,
+            lines: output_tail(output.lines.clone()),
+        });
+        let message = match &failure {
+            DiscoveryFailure::NeedsBuild => None,
+            DiscoveryFailure::Failed(message) => Some(message.clone()),
+        };
         entry.discovery = match failure {
             DiscoveryFailure::NeedsBuild => Discovery::NeedsBuild,
             DiscoveryFailure::Failed(message) => Discovery::Failed(message.into()),
         };
-        if !lines.is_empty() {
-            entry.output = output_tail(lines);
+        if let (true, Some(message)) = (built_first, message) {
+            let mut banner = Banner::new(
+                BannerKind::Error,
+                &format!("Could not list the tests of {name}"),
+                message.lines().next().unwrap_or_default().to_string(),
+            );
+            banner.project = Some(path.to_string());
+            banner.command = Some(listing.command.clone());
+            banner.exit_code = output.exit_code.flatten();
+            banner.errors = compiler_errors(&output.lines);
+            banner.tail = tail_of(&output.lines);
+            self.set_banner(banner, cx);
         }
         cx.notify();
     }
@@ -635,6 +905,7 @@ impl TestPanel {
     }
 
     fn stop(&mut self, _: &Stop, _: &mut Window, cx: &mut Context<Self>) {
+        self.pending.clear();
         if let Some(run) = self.run.as_mut() {
             run.cancelled = true;
             if let Some(kill) = &run.kill {
@@ -647,13 +918,11 @@ impl TestPanel {
     }
 
     fn run_all(&mut self, _: &RunAll, window: &mut Window, cx: &mut Context<Self>) {
-        let selections = self.selections_where(|tests| tests.all_indices());
-        self.start_run(selections, false, window, cx);
+        self.start_run(RunRequest::All, false, window, cx);
     }
 
     fn run_failed(&mut self, _: &RunFailed, window: &mut Window, cx: &mut Context<Self>) {
-        let selections = self.selections_where(ProjectTests::failed_indices);
-        self.start_run(selections, false, window, cx);
+        self.start_run(RunRequest::Failed, false, window, cx);
     }
 
     /// `(csproj path, selected indices)` for every ready project with at least one selected test.
@@ -704,27 +973,205 @@ impl TestPanel {
         vec![(project_path.clone(), indices)]
     }
 
-    /// Runs the selections one project at a time. Refused while a run is going or a listing is queued
-    /// or running: the toolbar and the menus offer Stop or nothing instead.
-    fn start_run(
+    /// Runs what `request` names, one project at a time. While a run is going or a listing is
+    /// queued or running the request waits in `pending` and starts when they end.
+    pub(crate) fn start_run(
         &mut self,
-        selections: Vec<(String, Vec<usize>)>,
+        request: RunRequest,
         debug: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.can_start_run() {
+        if !self.can_start(&request) {
+            if !self
+                .pending
+                .iter()
+                .any(|queued| queued.request == request && queued.debug == debug)
+            {
+                self.pending.push_back(PendingRun { request, debug });
+            }
+            cx.notify();
             return;
         }
+        self.banners.clear();
+        self.begin_run(request, debug, false, window, cx);
+    }
+
+    /// Starts the queued runs, oldest first, while nothing blocks them. A request that has nothing
+    /// to run explains itself in the banner and the next one is tried.
+    fn start_queued(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        while let Some(position) = self
+            .pending
+            .iter()
+            .position(|queued| self.can_start(&queued.request))
+        {
+            let Some(PendingRun { request, debug }) = self.pending.remove(position) else {
+                break;
+            };
+            self.begin_run(request, debug, true, window, cx);
+        }
+        self.next_discovery(cx);
+    }
+
+    /// Resolves `request` against the lists: what to run per project, and why a project that was
+    /// asked for cannot run.
+    fn resolve(&self, request: &RunRequest) -> (Vec<(String, Vec<usize>)>, Vec<String>) {
+        let selections = match request {
+            RunRequest::Row(key) => self.selection_of(key),
+            RunRequest::All => self.selections_where(ProjectTests::all_indices),
+            RunRequest::Failed => self.selections_where(ProjectTests::failed_indices),
+        };
+        let wanted: Vec<&ProjectEntry> = match request {
+            RunRequest::Row(TestRowKey::Project(path))
+            | RunRequest::Row(TestRowKey::Node { project: path, .. }) => {
+                self.discovery_of(path).into_iter().collect()
+            }
+            RunRequest::All | RunRequest::Failed => self
+                .solution
+                .iter()
+                .flat_map(|solution| solution.projects.iter())
+                .collect(),
+        };
+        let reasons = wanted
+            .into_iter()
+            .filter_map(|entry| {
+                let problem = match &entry.discovery {
+                    Discovery::Ready(_) => return None,
+                    Discovery::Loading => "is still listing its tests".to_string(),
+                    Discovery::NeedsBuild => {
+                        "has no test list yet: use Build to discover".to_string()
+                    }
+                    Discovery::Failed(message) => format!(
+                        "could not list its tests: {}",
+                        message.lines().next().unwrap_or_default()
+                    ),
+                };
+                Some(format!("{} {problem}", entry.name))
+            })
+            .collect();
+        (selections, reasons)
+    }
+
+    /// `queued` is set when the request comes out of the queue: the `Nothing to run` message then
+    /// starts with the request, so that the user knows which of the requests it is about.
+    fn begin_run(
+        &mut self,
+        request: RunRequest,
+        debug: bool,
+        queued: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (selections, skipped) = self.resolve(&request);
+        let reason = match (&request, skipped.is_empty()) {
+            (RunRequest::Failed, true) => "No test failed in the last run.".to_string(),
+            (_, true) => "There is nothing to run here.".to_string(),
+            (_, false) => skipped.join("; "),
+        };
+        let nothing_to_run = if queued {
+            format!("{}: {reason}", self.request_name(&request, debug, true))
+        } else {
+            reason
+        };
+        let build_to_discover = self.project_needing_build(&request);
+        self.launch_run(
+            selections,
+            skipped,
+            nothing_to_run,
+            build_to_discover,
+            debug,
+            window,
+            cx,
+        );
+    }
+
+    /// The first project `request` names that has to be built before its tests can be listed.
+    fn project_needing_build(&self, request: &RunRequest) -> Option<String> {
+        let needs_build = |entry: &&ProjectEntry| matches!(entry.discovery, Discovery::NeedsBuild);
+        match request {
+            RunRequest::Row(TestRowKey::Project(path))
+            | RunRequest::Row(TestRowKey::Node { project: path, .. }) => self
+                .discovery_of(path)
+                .filter(needs_build)
+                .map(|entry| entry.path.clone()),
+            RunRequest::All => self
+                .solution
+                .iter()
+                .flat_map(|solution| solution.projects.iter())
+                .find(needs_build)
+                .map(|entry| entry.path.clone()),
+            RunRequest::Failed => None,
+        }
+    }
+
+    /// `Run PhoneNumberUtilsTest`, `Debug all tests`: what a request asked for, in the words of the
+    /// toolbar and of the messages about it. With `qualified` a test is named whole: a message about
+    /// a request that could not run must tell apart two classes that share a short name.
+    fn request_name(&self, request: &RunRequest, debug: bool, qualified: bool) -> String {
+        let what = match request {
+            RunRequest::Row(TestRowKey::Project(path)) => self
+                .discovery_of(path)
+                .map_or(path.clone(), |entry| entry.name.clone()),
+            RunRequest::Row(TestRowKey::Node { qualified_name, .. }) if qualified => {
+                qualified_name.clone()
+            }
+            RunRequest::Row(TestRowKey::Node { qualified_name, .. }) => {
+                short_test_name(qualified_name)
+            }
+            RunRequest::All => "all tests".to_string(),
+            RunRequest::Failed => "failed tests".to_string(),
+        };
+        let verb = if debug { "Debug" } else { "Run" };
+        format!("{verb} {what}")
+    }
+
+    /// Starts the run of `selections` (one project and its test indices each). `skipped` are the
+    /// projects the request named that cannot run; `nothing_to_run` is what the banner says when no
+    /// project can.
+    fn launch_run(
+        &mut self,
+        selections: Vec<(String, Vec<usize>)>,
+        skipped: Vec<String>,
+        nothing_to_run: String,
+        build_to_discover: Option<String>,
+        debug: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(worktree_id) = self.solution.as_ref().map(|solution| solution.worktree_id) else {
+            return self.set_banner(
+                Banner::new(
+                    BannerKind::Warning,
+                    "Nothing to run",
+                    "No solution with test projects was found in this folder.",
+                ),
+                cx,
+            );
+        };
         let Some(launcher) = cx.try_global::<TestLauncher>().cloned() else {
-            return self.show_error(NOT_SET_UP.to_string(), cx);
+            return self.set_banner(
+                Banner::new(
+                    BannerKind::Error,
+                    "Could not start dotnet",
+                    NOT_SET_UP.to_string(),
+                ),
+                cx,
+            );
         };
         let adapter = debug_adapter(cx);
         if debug && DapRegistry::global(cx).adapter(adapter).is_none() {
-            return self.show_error(format!("The {adapter} debug adapter is not installed"), cx);
+            return self.set_banner(
+                Banner::new(
+                    BannerKind::Error,
+                    "Cannot debug",
+                    format!("The {adapter} debug adapter is not installed"),
+                ),
+                cx,
+            );
         }
         let mut steps = Vec::new();
         let mut planned = Vec::new();
+        let mut replaced_logs = Vec::new();
         for (path, selected) in selections {
             let Some(entry) = self.project_mut(&path) else {
                 continue;
@@ -736,7 +1183,8 @@ impl TestPanel {
                 continue;
             };
             tests.start_run(&plan.running);
-            entry.output.clear();
+            entry.log = None;
+            replaced_logs.push(path.clone());
             let running = plan.running;
             let filters: Vec<Option<String>> = if plan.filters.is_empty() {
                 vec![None]
@@ -746,12 +1194,34 @@ impl TestPanel {
             planned.push((path.clone(), running));
             steps.push((path, filters));
         }
+        for banner in &mut self.banners {
+            if banner
+                .project
+                .as_ref()
+                .is_some_and(|project| replaced_logs.contains(project))
+            {
+                banner.output_replaced = true;
+            }
+        }
+        if steps.is_empty() {
+            let mut banner = Banner::new(BannerKind::Warning, "Nothing to run", nothing_to_run);
+            banner.build_to_discover = build_to_discover;
+            self.set_banner(banner, cx);
+            return;
+        }
+        if !skipped.is_empty() {
+            let mut banner = Banner::new(
+                BannerKind::Warning,
+                "Some projects were skipped",
+                skipped.join("; "),
+            );
+            banner.build_to_discover = build_to_discover;
+            self.set_banner(banner, cx);
+        }
         let Some((first_project, _)) = steps.first().cloned() else {
             return;
         };
-        let Some(worktree_id) = self.solution.as_ref().map(|solution| solution.worktree_id) else {
-            return;
-        };
+        self.last_run_project = Some(first_project.clone());
         let workspace = self.workspace.clone();
         let fs = self.fs.clone();
         let environments: Vec<_> = steps
@@ -768,7 +1238,7 @@ impl TestPanel {
         let label: SharedString = if debug { "Debugging" } else { "Running" }.into();
         let projects_run: Vec<String> = steps.iter().map(|(path, _)| path.clone()).collect();
         let task = cx.spawn_in(window, async move |this, cx| {
-            let mut result = Ok(());
+            let mut result = Ok(true);
             for ((path, filters), (_, absolute, environment)) in steps.into_iter().zip(environments)
             {
                 if this
@@ -793,12 +1263,15 @@ impl TestPanel {
                 let cancelled = this
                     .update(cx, |this, _| this.is_cancelled())
                     .unwrap_or(true);
-                if result.is_err() || cancelled {
+                if !matches!(result, Ok(true)) || cancelled {
                     break;
                 }
             }
-            this.update(cx, |this, cx| {
+            this.update_in(cx, |this, window, cx| {
                 let cancelled = this.is_cancelled();
+                if cancelled {
+                    this.set_banner_for_stop(cx);
+                }
                 this.run = None;
                 for entry in this
                     .solution
@@ -810,17 +1283,22 @@ impl TestPanel {
                     }
                 }
                 match result {
-                    Err(error) => this.show_error(format!("{error:#}"), cx),
+                    Err(error) => this.set_banner(
+                        Banner::new(BannerKind::Error, "The run failed", format!("{error:#}")),
+                        cx,
+                    ),
                     // The build may have changed which tests exist: list them again.
-                    Ok(()) if !cancelled => {
+                    Ok(true) if !cancelled => {
                         for path in &projects_run {
                             this.discover(path, false, cx);
                         }
                     }
-                    Ok(()) => {}
+                    Ok(_) => {}
                 }
-                // Listings that were queued while the run went start now.
+                // A queued run that can start goes first: `next_discovery` does nothing while one
+                // is queued, so the listings (the re-list of this run's projects too) wait behind it.
                 this.next_discovery(cx);
+                this.start_queued(window, cx);
                 cx.notify();
             })
             .log_err();
@@ -837,20 +1315,313 @@ impl TestPanel {
         cx.notify();
     }
 
-    fn show_error(&mut self, message: String, cx: &mut Context<Self>) {
-        log::error!("dotnet test explorer: {message}");
-        #[cfg(test)]
-        {
-            self.last_error = Some(message.clone());
+    fn set_banner(&mut self, banner: Banner, cx: &mut Context<Self>) {
+        log::warn!("dotnet test explorer: {}: {}", banner.title, banner.message);
+        // The same failure again replaces the earlier banner, which may be about an older run.
+        self.banners.retain(|shown| !shown.is_same_message(&banner));
+        self.banners.push(banner);
+        cx.notify();
+    }
+
+    /// Removes the banner with this kind, title and message.
+    fn dismiss_banner(&mut self, banner: &Banner, cx: &mut Context<Self>) {
+        self.banners.retain(|shown| !shown.is_same_message(banner));
+        cx.notify();
+    }
+
+    fn dismiss_all_banners(&mut self, _: &DismissBanner, _: &mut Window, cx: &mut Context<Self>) {
+        self.banners.clear();
+        cx.notify();
+    }
+
+    /// Stop was pressed: what finished, kept in the panel until the next run.
+    fn set_banner_for_stop(&mut self, cx: &mut Context<Self>) {
+        let progress = self
+            .run_progress()
+            .map(|(done, total)| format!("{done} of {total} tests had finished."))
+            .unwrap_or_default();
+        let project = self.run.as_ref().map(|run| run.project.clone());
+        let mut banner = Banner::new(BannerKind::Info, "Run stopped", progress);
+        banner.project = project;
+        self.set_banner(banner, cx);
+    }
+
+    pub(crate) fn row_title(&self, key: &TestRowKey) -> String {
+        match key {
+            TestRowKey::Project(path) => format!("Tests: {}", self.project_name(path)),
+            TestRowKey::Node {
+                kind: NodeKind::Method | NodeKind::Row,
+                qualified_name,
+                ..
+            } => format!("Test: {}", short_test_name(qualified_name)),
+            TestRowKey::Node {
+                kind: NodeKind::Class,
+                qualified_name,
+                ..
+            } => format!(
+                "Tests: {}",
+                qualified_name
+                    .rsplit(['.', '+'])
+                    .next()
+                    .unwrap_or(qualified_name)
+            ),
+            TestRowKey::Node { qualified_name, .. } => format!("Tests: {qualified_name}"),
         }
+    }
+
+    /// The title of a details view or tab.
+    pub(crate) fn target_title(&self, target: &DetailsTarget) -> String {
+        match target {
+            DetailsTarget::Row(key) => self.row_title(key),
+            DetailsTarget::Output(project) => format!("Output: {}", self.project_name(project)),
+        }
+    }
+
+    fn project_name<'a>(&'a self, path: &'a str) -> &'a str {
+        self.discovery_of(path)
+            .map_or(path, |entry| entry.name.as_str())
+    }
+
+    pub(crate) fn workspace(&self) -> &WeakEntity<Workspace> {
+        &self.workspace
+    }
+
+    pub(crate) fn has_project(&self, path: &str) -> bool {
+        self.discovery_of(path).is_some()
+    }
+
+    pub(crate) fn log_of(&self, project: &str) -> Option<&ProcessLog> {
+        self.discovery_of(project)?.log.as_ref()
+    }
+
+    /// The raw output of a project's last run as one text: its command, directory and lines.
+    pub(crate) fn log_text(&self, project: &str) -> Option<String> {
+        let log = self.log_of(project)?;
+        let mut text = format!("$ {}\nin {}\n", log.command, log.directory);
+        for line in &log.lines {
+            text.push_str(line);
+            text.push('\n');
+        }
+        Some(text)
+    }
+
+    /// The project whose output the toolbar's Output button opens: the selected row's when it has
+    /// a log, else the first project of the last run.
+    pub(crate) fn output_project(&self) -> Option<String> {
+        let selected = self.selected.as_ref().map(|key| match key {
+            TestRowKey::Project(path) => path,
+            TestRowKey::Node { project, .. } => project,
+        });
+        selected
+            .into_iter()
+            .chain(self.last_run_project.as_ref())
+            .find(|project| self.log_of(project).is_some())
+            .cloned()
+    }
+
+    /// Opens the raw output of `project` in the details area.
+    fn show_output_of(&mut self, project: String, cx: &mut Context<Self>) {
+        self.set_details_target(Some(DetailsTarget::Output(project)), cx);
+    }
+
+    fn show_output(&mut self, _: &ShowOutput, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(project) = self.output_project() {
+            self.show_output_of(project, cx);
+        }
+    }
+
+    fn set_details_target(&mut self, target: Option<DetailsTarget>, cx: &mut Context<Self>) {
+        if let Some(target) = target.clone() {
+            self.details
+                .update(cx, |details, cx| details.set_target(target, cx));
+        }
+        self.details_target = target;
+        cx.notify();
+    }
+
+    pub(crate) fn reset_details_height(&mut self, cx: &mut Context<Self>) {
+        self.details_height = px(DEFAULT_DETAILS_HEIGHT);
+        cx.notify();
+    }
+
+    /// Opens what the details area shows in a centre tab.
+    fn open_details_in_tab(
+        &mut self,
+        _: &OpenDetailsInTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(target) = self.details_target.clone() else {
+            return;
+        };
+        let panel = cx.entity();
         self.workspace
             .update(cx, |workspace, cx| {
-                workspace.show_toast(
-                    Toast::new(NotificationId::unique::<TestExplorerError>(), message).autohide(),
-                    cx,
-                );
+                crate::test_details::open_in_tab(workspace, panel, target, window, cx)
             })
             .log_err();
+    }
+
+    /// Everything one details view draws about one row. `None` when the row is not in the list (a
+    /// new list or another solution removed it) or the target is a raw output.
+    pub(crate) fn details_data(&self, target: &DetailsTarget) -> Option<DetailsData> {
+        let DetailsTarget::Row(key) = target else {
+            return None;
+        };
+        let title = self.row_title(key);
+        match key {
+            TestRowKey::Project(path) => {
+                let entry = self.discovery_of(path)?;
+                let mut data = DetailsData::empty(title, entry.path.clone());
+                data.is_group = true;
+                data.has_source = true;
+                match &entry.discovery {
+                    Discovery::Ready(tests) => {
+                        let all = tests.all_indices();
+                        data.summary = tests.summary(&all);
+                        data.can_run = !all.is_empty();
+                        (data.rows, data.hidden_rows) =
+                            detail_rows(&entry.path, tests, tests.tree());
+                    }
+                    Discovery::Failed(message) => data.message = Some(message.to_string()),
+                    Discovery::Loading | Discovery::NeedsBuild => {}
+                }
+                Some(data)
+            }
+            TestRowKey::Node {
+                project,
+                kind,
+                qualified_name,
+            } => {
+                let entry = self.discovery_of(project)?;
+                let Discovery::Ready(tests) = &entry.discovery else {
+                    return None;
+                };
+                let node = tests.find_node(*kind, qualified_name)?;
+                let mut data = DetailsData::empty(title, qualified_name.clone());
+                data.summary = tests.summary(&node.test_indices);
+                data.can_run = !node.test_indices.is_empty();
+                data.has_source = *kind != NodeKind::Namespace;
+                if node.children.is_empty() {
+                    let index = *node.test_indices.first()?;
+                    if let Some(result) = tests.result(index) {
+                        data.duration = Some(result.duration);
+                        data.started = result.started_clock().map(str::to_string);
+                        data.message = result.message.clone();
+                        data.expected_actual =
+                            result.message.as_deref().and_then(parse_expected_actual);
+                        data.frames = fold_frames(stack_frames(
+                            result.stack_trace.as_deref().unwrap_or_default(),
+                        ));
+                        data.stdout = result.stdout.clone();
+                        data.stderr = result.stderr.clone();
+                    }
+                    data.history = tests.history(index).into_iter().rev().cloned().collect();
+                } else {
+                    data.is_group = true;
+                    (data.rows, data.hidden_rows) = detail_rows(project, tests, &node.children);
+                }
+                Some(data)
+            }
+        }
+    }
+
+    fn log_start(
+        &mut self,
+        path: &str,
+        command: &str,
+        directory: &str,
+        first_step: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(entry) = self.project_mut(path) {
+            match entry.log.as_mut() {
+                Some(log) if !first_step => {
+                    log.exit_code = None;
+                    log.lines.push_back(format!("$ {command}"));
+                }
+                _ => {
+                    entry.log = Some(ProcessLog {
+                        command: command.to_string(),
+                        directory: directory.to_string(),
+                        exit_code: None,
+                        lines: VecDeque::new(),
+                    })
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn log_exit(&mut self, path: &str, exit_code: Option<i32>) {
+        if let Some(log) = self.project_mut(path).and_then(|entry| entry.log.as_mut()) {
+            log.exit_code = Some(exit_code);
+        }
+    }
+
+    fn set_run_failure(
+        &mut self,
+        path: &str,
+        failure: RunFailure,
+        command: &str,
+        exit_code: Option<i32>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut banner = self.run_banner(
+            BannerKind::Error,
+            failure.kind.title(),
+            failure.message,
+            path,
+            command,
+            exit_code,
+        );
+        banner.errors = failure.errors;
+        self.set_banner(banner, cx);
+    }
+
+    /// A run that ended without error and reported no test result.
+    fn set_no_tests_ran(
+        &mut self,
+        path: &str,
+        message: String,
+        command: &str,
+        exit_code: Option<i32>,
+        cx: &mut Context<Self>,
+    ) {
+        let banner = self.run_banner(
+            BannerKind::Warning,
+            "No tests ran",
+            message,
+            path,
+            command,
+            exit_code,
+        );
+        self.set_banner(banner, cx);
+    }
+
+    /// A banner about a run of `path`: its command, exit code and the last lines of its output.
+    fn run_banner(
+        &self,
+        kind: BannerKind,
+        title: &str,
+        message: String,
+        path: &str,
+        command: &str,
+        exit_code: Option<i32>,
+    ) -> Banner {
+        let mut banner = Banner::new(kind, title, message);
+        banner.project = Some(path.to_string());
+        banner.command = Some(command.to_string());
+        banner.exit_code = exit_code;
+        banner.tail = self
+            .discovery_of(path)
+            .and_then(|entry| entry.log.as_ref())
+            .map(|log| {
+                let skip = log.lines.len().saturating_sub(BANNER_TAIL_LINES);
+                log.lines.iter().skip(skip).cloned().collect()
+            })
+            .unwrap_or_default();
+        banner
     }
 
     fn on_output(&mut self, path: &str, line: String, cx: &mut Context<Self>) {
@@ -864,10 +1635,12 @@ impl TestPanel {
             if let (Some(progress), Discovery::Ready(tests)) = (progress, &mut entry.discovery) {
                 tests.apply_progress(&progress);
             }
-            if entry.output.len() == OUTPUT_LINES {
-                entry.output.pop_front();
+            if let Some(log) = entry.log.as_mut() {
+                if log.lines.len() == OUTPUT_LINES {
+                    log.lines.pop_front();
+                }
+                log.lines.push_back(line);
             }
-            entry.output.push_back(line);
         }
         cx.notify();
     }
@@ -902,6 +1675,7 @@ impl TestPanel {
             &projects,
             &self.expanded,
             &self.filter_editor.read(cx).text(cx),
+            self.failed_only,
         )
     }
 
@@ -912,9 +1686,9 @@ impl TestPanel {
         cx.notify();
     }
 
-    fn select(&mut self, key: TestRowKey, cx: &mut Context<Self>) {
-        self.selected = Some(key);
-        cx.notify();
+    pub(crate) fn select(&mut self, key: TestRowKey, cx: &mut Context<Self>) {
+        self.selected = Some(key.clone());
+        self.set_details_target(Some(DetailsTarget::Row(key)), cx);
     }
 
     fn deploy_context_menu(
@@ -926,11 +1700,22 @@ impl TestPanel {
     ) {
         self.select(key.clone(), cx);
         let panel = cx.entity().downgrade();
-        let can_run = self.can_start_run()
-            && self
-                .selection_of(&key)
-                .iter()
-                .any(|(_, indices)| !indices.is_empty());
+        let project_path = match &key {
+            TestRowKey::Project(path) => path.clone(),
+            TestRowKey::Node { project, .. } => project.clone(),
+        };
+        let discovery = match self
+            .discovery_of(&project_path)
+            .map(|entry| &entry.discovery)
+        {
+            Some(Discovery::Ready(_)) => MenuDiscovery::Ready,
+            Some(Discovery::Loading) => MenuDiscovery::Listing,
+            _ => MenuDiscovery::NeedsBuild,
+        };
+        let can_run = self
+            .selection_of(&key)
+            .iter()
+            .any(|(_, indices)| !indices.is_empty());
         let has_source = !matches!(
             &key,
             TestRowKey::Node {
@@ -950,25 +1735,48 @@ impl TestPanel {
             let run_panel = panel.clone();
             let debug_panel = panel.clone();
             let source_panel = panel.clone();
+            let build_panel = panel.clone();
+            let build_path = project_path.clone();
             menu.context(focus_handle)
-                .when(can_run, |menu| {
-                    menu.entry("Run", None, move |window, cx| {
-                        run_panel
-                            .update(cx, |panel, cx| {
-                                let selection = panel.selection_of(&run_key);
-                                panel.start_run(selection, false, window, cx);
-                            })
-                            .log_err();
-                    })
-                    .entry("Debug", None, move |window, cx| {
-                        debug_panel
-                            .update(cx, |panel, cx| {
-                                let selection = panel.selection_of(&debug_key);
-                                panel.start_run(selection, true, window, cx);
-                            })
-                            .log_err();
-                    })
-                    .separator()
+                .map(|menu| match discovery {
+                    MenuDiscovery::Ready if can_run => menu
+                        .entry("Run", None, move |window, cx| {
+                            run_panel
+                                .update(cx, |panel, cx| {
+                                    panel.start_run(
+                                        RunRequest::Row(run_key.clone()),
+                                        false,
+                                        window,
+                                        cx,
+                                    );
+                                })
+                                .log_err();
+                        })
+                        .entry("Debug", None, move |window, cx| {
+                            debug_panel
+                                .update(cx, |panel, cx| {
+                                    panel.start_run(
+                                        RunRequest::Row(debug_key.clone()),
+                                        true,
+                                        window,
+                                        cx,
+                                    );
+                                })
+                                .log_err();
+                        })
+                        .separator(),
+                    MenuDiscovery::Ready => menu,
+                    MenuDiscovery::Listing => menu
+                        .item(ContextMenuEntry::new("Run").disabled(true))
+                        .item(ContextMenuEntry::new("Debug").disabled(true))
+                        .separator(),
+                    MenuDiscovery::NeedsBuild => menu
+                        .entry("Build to Discover", None, move |_, cx| {
+                            build_panel
+                                .update(cx, |panel, cx| panel.discover(&build_path, true, cx))
+                                .log_err();
+                        })
+                        .separator(),
                 })
                 .when(has_source, |menu| {
                     menu.entry("Go to Source", None, move |window, cx| {
@@ -993,7 +1801,12 @@ impl TestPanel {
     /// Opens the declaration of a class or method (the csproj for a project row). The files that
     /// can hold it are the `.cs` files of the project, those named like the class first; the first
     /// whose text declares it wins.
-    fn go_to_source(&mut self, key: &TestRowKey, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn go_to_source(
+        &mut self,
+        key: &TestRowKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (project_path, kind, name) = match key {
             TestRowKey::Project(path) => {
                 if let Some(absolute) = self.absolute_project_path(path) {
@@ -1060,7 +1873,14 @@ impl TestPanel {
                     window,
                     cx,
                 ),
-                None => this.show_error("The source of this test was not found.".to_string(), cx),
+                None => this.set_banner(
+                    Banner::new(
+                        BannerKind::Error,
+                        "Go to Source",
+                        "The source of this test was not found.",
+                    ),
+                    cx,
+                ),
             })
             .log_err();
         })
@@ -1103,8 +1923,17 @@ impl TestPanel {
         let open = open_location(self.workspace.clone(), absolute, position, window, cx);
         cx.spawn(async move |this, cx| {
             if let Err(error) = open.await {
-                this.update(cx, |this, cx| this.show_error(format!("{error:#}"), cx))
-                    .log_err();
+                this.update(cx, |this, cx| {
+                    this.set_banner(
+                        Banner::new(
+                            BannerKind::Error,
+                            "Could not open the file",
+                            format!("{error:#}"),
+                        ),
+                        cx,
+                    )
+                })
+                .log_err();
             }
         })
         .detach();
@@ -1171,6 +2000,12 @@ fn candidate_files(snapshot: &Snapshot, directory: &str, class_name: &str) -> Ve
         });
     named.append(&mut others);
     named
+}
+
+/// The last `BANNER_TAIL_LINES` lines of an output.
+fn tail_of(lines: &[String]) -> Vec<String> {
+    let skip = lines.len().saturating_sub(BANNER_TAIL_LINES);
+    lines.iter().skip(skip).cloned().collect()
 }
 
 fn output_tail(lines: Vec<String>) -> VecDeque<String> {
@@ -1253,9 +2088,14 @@ impl ProjectRun {
         filters: Vec<Option<String>>,
         mut environment: HashMap<String, String>,
         cx: &mut AsyncWindowContext,
-    ) -> Result<()> {
-        if self.debug {
-            environment.insert("VSTEST_HOST_DEBUG".to_string(), "1".to_string());
+    ) -> Result<bool> {
+        let extra_environment: &[(&str, &str)] = if self.debug {
+            &[("VSTEST_HOST_DEBUG", "1")]
+        } else {
+            &[]
+        };
+        for (name, value) in extra_environment {
+            environment.insert(name.to_string(), value.to_string());
         }
         let directory = self
             .absolute
@@ -1274,17 +2114,39 @@ impl ProjectRun {
                 if self.panel.update(cx, |panel, _| panel.is_cancelled())? {
                     break;
                 }
+                let arguments = test_run_arguments(
+                    &self.absolute.to_string_lossy(),
+                    filter.as_deref(),
+                    step == 0,
+                    &results_directory.to_string_lossy(),
+                );
+                let command = command_line("dotnet", extra_environment, &arguments);
+                let directory_text = directory.to_string_lossy().to_string();
+                log::info!("dotnet test: {command} (in {directory_text})");
+                self.panel.update(cx, |panel, cx| {
+                    panel.log_start(&self.path, &command, &directory_text, step == 0, cx)
+                })?;
                 let invocation = DotnetInvocation {
-                    arguments: test_run_arguments(
-                        &self.absolute.to_string_lossy(),
-                        filter.as_deref(),
-                        step == 0,
-                        &results_directory.to_string_lossy(),
-                    ),
+                    arguments,
                     directory: directory.clone(),
                     environment: environment.clone(),
                 };
-                let mut process = cx.update(|_, cx| self.launcher.0.launch(invocation, cx))??;
+                let launched = cx.update(|_, cx| self.launcher.0.launch(invocation, cx))?;
+                let mut process = match launched {
+                    Ok(process) => process,
+                    Err(error) => {
+                        let mut banner = Banner::new(
+                            BannerKind::Error,
+                            "Could not start dotnet",
+                            format!("{error:#}\nIn {directory_text}"),
+                        );
+                        banner.command = Some(command);
+                        banner.project = Some(self.path.clone());
+                        self.panel
+                            .update(cx, |panel, cx| panel.set_banner(banner, cx))?;
+                        return Ok(false);
+                    }
+                };
                 let killer = process.killer();
                 self.panel.update(cx, |panel, _| {
                     if let Some(run) = panel.run.as_mut() {
@@ -1325,18 +2187,20 @@ impl ProjectRun {
                             )?;
                         }
                     }
-                    if output.len() < OUTPUT_LINES {
+                    if output.len() < OUTPUT_LINES || is_host_abort(&line) {
                         output.push(line.clone());
                     }
                     self.panel
                         .update(cx, |panel, cx| panel.on_output(&self.path, line, cx))?;
                 }
+                log::info!("dotnet test exited with {exit_code:?}: {command}");
                 let results =
                     read_results(&self.panel, &self.fs, &self.path, &results_directory, cx).await;
                 let cancelled = self.panel.update(cx, |panel, _| {
                     if let Some(run) = panel.run.as_mut() {
                         run.kill = None;
                     }
+                    panel.log_exit(&self.path, exit_code);
                     panel.is_cancelled()
                 })?;
                 if cancelled {
@@ -1344,13 +2208,42 @@ impl ProjectRun {
                     results.log_err();
                     break;
                 }
-                let result_count = results?;
-                if let Some(message) = run_failure(&output, tests_started, exit_code, result_count)
-                {
-                    bail!(message);
+                let mut ran_nothing = false;
+                let failure = match results {
+                    Ok(result_count) => {
+                        ran_nothing = result_count == 0;
+                        run_failure(&output, tests_started, exit_code, result_count)
+                    }
+                    // What the output says about the run explains it better than the unreadable file.
+                    Err(error) => Some(
+                        run_failure(&output, tests_started, exit_code, 0)
+                            .filter(|failure| {
+                                matches!(
+                                    failure.kind,
+                                    RunFailureKind::BuildFailed | RunFailureKind::HostCrashed
+                                )
+                            })
+                            .unwrap_or_else(|| RunFailure {
+                                kind: RunFailureKind::ResultsUnreadable,
+                                message: format!("{error:#}"),
+                                errors: Vec::new(),
+                            }),
+                    ),
+                };
+                if let Some(failure) = failure {
+                    self.panel.update(cx, |panel, cx| {
+                        panel.set_run_failure(&self.path, failure, &command, exit_code, cx)
+                    })?;
+                    return Ok(false);
+                }
+                if ran_nothing {
+                    let message = no_tests_ran_message(&output, exit_code);
+                    self.panel.update(cx, |panel, cx| {
+                        panel.set_no_tests_ran(&self.path, message, &command, exit_code, cx)
+                    })?;
                 }
             }
-            anyhow::Ok(())
+            anyhow::Ok(true)
         }
         .await;
         self.fs
@@ -1482,7 +2375,6 @@ impl Panel for TestPanel {
 impl Render for TestPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.rows = self.visible_rows(cx);
-        let busy = !self.can_start_run();
         v_flex()
             .id("test-explorer")
             .key_context("TestExplorer")
@@ -1494,10 +2386,40 @@ impl Render for TestPanel {
             .on_action(cx.listener(Self::stop))
             .on_action(cx.listener(Self::run_all))
             .on_action(cx.listener(Self::run_failed))
-            .child(self.render_toolbar(busy, cx))
+            .on_action(cx.listener(Self::toggle_failed_only))
+            .on_action(cx.listener(Self::show_output))
+            .on_action(cx.listener(Self::dismiss_all_banners))
+            .on_action(cx.listener(Self::open_details_in_tab))
+            .on_action(cx.listener(Self::select_next))
+            .on_action(cx.listener(Self::select_previous))
+            .on_action(cx.listener(Self::select_first))
+            .on_action(cx.listener(Self::select_last))
+            .on_action(cx.listener(Self::confirm))
+            .on_action(cx.listener(|this, _: &RerunTest, window, cx| {
+                this.act_on_test(|panel, target| panel.rerun_target(target, false, window, cx))
+            }))
+            .on_action(cx.listener(|this, _: &DebugTest, window, cx| {
+                this.act_on_test(|panel, target| panel.rerun_target(target, true, window, cx))
+            }))
+            .on_action(cx.listener(|this, _: &GoToTestSource, window, cx| {
+                this.act_on_test(|panel, target| panel.go_to_target_source(target, window, cx))
+            }))
+            .on_action(cx.listener(|this, _: &CopyFailureMessage, _, cx| {
+                this.act_on_details(|panel, target| {
+                    panel.copy_target(target, CopyKind::Message, cx)
+                })
+            }))
+            .on_action(cx.listener(|this, _: &CopyStackTrace, _, cx| {
+                this.act_on_details(|panel, target| panel.copy_target(target, CopyKind::Stack, cx))
+            }))
+            .on_action(cx.listener(|this, _: &CopyOutput, _, cx| {
+                this.act_on_details(|panel, target| panel.copy_target(target, CopyKind::Output, cx))
+            }))
+            .child(self.render_toolbar(cx))
+            .children(self.render_banners(cx))
+            .children(self.render_summary_strip(cx))
             .child(self.render_filter(cx))
-            .child(self.render_list(window, cx))
-            .children(self.render_details(cx))
+            .child(self.render_body(window, cx))
             .children(self.context_menu.as_ref().map(|(menu, position, _)| {
                 deferred(
                     anchored()
@@ -1511,37 +2433,179 @@ impl Render for TestPanel {
 }
 
 impl TestPanel {
-    fn render_toolbar(&self, busy: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The panel is not on the focus path of the inline view when the focus is in the list, so the
+    /// details actions reach the panel, which acts on the target the inline view shows (the
+    /// selection). It does not call the view: the view updates the panel, which is being updated.
+    /// An action sent while the focus is inside the inline view is handled by the view itself.
+    /// While the details show a raw output there is no test to act on, so Re-run, Debug and Go to
+    /// Source act on the selected row; Copy copies the output.
+    fn act_on_details(&mut self, act: impl FnOnce(&mut Self, &DetailsTarget)) {
+        if let Some(target) = self.details_target.clone() {
+            act(self, &target);
+        }
+    }
+
+    fn act_on_test(&mut self, act: impl FnOnce(&mut Self, &DetailsTarget)) {
+        let target = match &self.details_target {
+            Some(target @ DetailsTarget::Row(_)) => target.clone(),
+            _ => match &self.selected {
+                Some(key) => DetailsTarget::Row(key.clone()),
+                None => return,
+            },
+        };
+        act(self, &target);
+    }
+
+    pub(crate) fn rerun_target(
+        &mut self,
+        target: &DetailsTarget,
+        debug: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let DetailsTarget::Row(key) = target {
+            self.start_run(RunRequest::Row(key.clone()), debug, window, cx);
+        }
+    }
+
+    pub(crate) fn go_to_target_source(
+        &mut self,
+        target: &DetailsTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let DetailsTarget::Row(key) = target {
+            self.go_to_source(key, window, cx);
+        }
+    }
+
+    /// The text of what a Copy action puts on the clipboard, `None` when there is none.
+    pub(crate) fn copy_text(&self, target: &DetailsTarget, kind: CopyKind) -> Option<String> {
+        match (target, kind) {
+            (DetailsTarget::Output(project), CopyKind::Output) => self.log_text(project),
+            (DetailsTarget::Output(_), _) => None,
+            (DetailsTarget::Row(_), kind) => {
+                let data = self.details_data(target)?;
+                let text = match kind {
+                    CopyKind::Message => data.message?,
+                    CopyKind::Stack => data.stack_text(),
+                    CopyKind::Output => data.output_text(),
+                };
+                (!text.is_empty()).then_some(text)
+            }
+        }
+    }
+
+    fn copy_target(&mut self, target: &DetailsTarget, kind: CopyKind, cx: &mut Context<Self>) {
+        if let Some(text) = self.copy_text(target, kind) {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+    }
+
+    fn toggle_failed_only(&mut self, _: &ToggleFailedOnly, _: &mut Window, cx: &mut Context<Self>) {
+        self.failed_only = !self.failed_only;
+        cx.notify();
+    }
+
+    fn select_index(&mut self, index: usize, cx: &mut Context<Self>) {
+        let rows = self.visible_rows(cx);
+        if let Some(row) = rows.get(index) {
+            self.select(row.key.clone(), cx);
+            self.scroll_handle
+                .scroll_to_item(index, gpui::ScrollStrategy::Nearest);
+        }
+    }
+
+    fn select_next(&mut self, _: &menu::SelectNext, _: &mut Window, cx: &mut Context<Self>) {
+        let rows = self.visible_rows(cx);
+        let next = match self.selected_index(&rows) {
+            Some(index) => (index + 1).min(rows.len().saturating_sub(1)),
+            None => 0,
+        };
+        self.select_index(next, cx);
+    }
+
+    fn select_previous(
+        &mut self,
+        _: &menu::SelectPrevious,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let rows = self.visible_rows(cx);
+        let previous = self
+            .selected_index(&rows)
+            .map_or(rows.len().saturating_sub(1), |index| {
+                index.saturating_sub(1)
+            });
+        self.select_index(previous, cx);
+    }
+
+    fn select_first(&mut self, _: &menu::SelectFirst, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_index(0, cx);
+    }
+
+    fn select_last(&mut self, _: &menu::SelectLast, _: &mut Window, cx: &mut Context<Self>) {
+        let last = self.visible_rows(cx).len().saturating_sub(1);
+        self.select_index(last, cx);
+    }
+
+    /// Enter on a group opens or closes it; on a test it opens its details in a tab.
+    fn confirm(&mut self, _: &menu::Confirm, window: &mut Window, cx: &mut Context<Self>) {
+        let rows = self.visible_rows(cx);
+        let Some(row) = self.selected_index(&rows).and_then(|index| rows.get(index)) else {
+            return;
+        };
+        if row.expandable {
+            let key = row.key.clone();
+            self.toggle(&key, cx);
+        } else {
+            self.open_details_in_tab(&OpenDetailsInTab, window, cx);
+        }
+    }
+
+    fn selected_index(&self, rows: &[ExplorerRow]) -> Option<usize> {
+        let selected = self.selected.as_ref()?;
+        rows.iter().position(|row| &row.key == selected)
+    }
+
+    fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let running = self.is_running();
         let has_failed = self.has_failed_tests();
+        let output_tooltip = if self.output_project().is_some() {
+            "Show Output"
+        } else {
+            "No run output yet"
+        };
         h_flex()
             .p_2()
             .gap_1()
             .h(ui::Tab::container_height(cx))
             .border_b_1()
             .border_color(cx.theme().colors().border)
-            .child(if self.can_stop() {
-                IconButton::new("stop", IconName::Stop)
-                    .shape(IconButtonShape::Square)
-                    .tooltip(Tooltip::text("Stop"))
-                    .on_click(cx.listener(|this, _, window, cx| this.stop(&Stop, window, cx)))
-                    .into_any_element()
-            } else {
-                IconButton::new("run-all", IconName::PlayFilled)
-                    .shape(IconButtonShape::Square)
-                    .disabled(busy)
-                    .tooltip(Tooltip::text("Run All"))
-                    .on_click(cx.listener(|this, _, window, cx| this.run_all(&RunAll, window, cx)))
-                    .into_any_element()
-            })
             .child(
-                IconButton::new("run-failed", IconName::HistoryRerun)
-                    .shape(IconButtonShape::Square)
-                    .disabled(busy || !has_failed)
-                    .tooltip(Tooltip::text("Run Failed"))
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.run_failed(&RunFailed, window, cx)),
-                    ),
+                div().debug_selector(|| "run-all".into()).child(
+                    IconButton::new("run-all", IconName::PlayFilled)
+                        .shape(IconButtonShape::Square)
+                        .tooltip(Tooltip::text("Run All"))
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.run_all(&RunAll, window, cx)),
+                        ),
+                ),
+            )
+            .child(
+                div().debug_selector(|| "run-failed".into()).child(
+                    IconButton::new("run-failed", IconName::HistoryRerun)
+                        .shape(IconButtonShape::Square)
+                        .disabled(!has_failed && self.can_start_run())
+                        .tooltip(Tooltip::text(if has_failed || !self.can_start_run() {
+                            "Run Failed"
+                        } else {
+                            "No failed tests"
+                        }))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.run_failed(&RunFailed, window, cx)
+                        })),
+                ),
             )
             .child(
                 IconButton::new("refresh", IconName::RotateCw)
@@ -1560,6 +2624,25 @@ impl TestPanel {
                         this.collapse_all(&CollapseAll, window, cx)
                     })),
             )
+            .child(
+                div().debug_selector(|| "output".into()).child(
+                    IconButton::new("output", IconName::Terminal)
+                        .shape(IconButtonShape::Square)
+                        .disabled(self.output_project().is_none())
+                        .tooltip(Tooltip::text(output_tooltip))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.show_output(&ShowOutput, window, cx)
+                        })),
+                ),
+            )
+            .children(self.can_stop().then(|| {
+                div().debug_selector(|| "stop".into()).child(
+                    IconButton::new("stop", IconName::Stop)
+                        .shape(IconButtonShape::Square)
+                        .tooltip(Tooltip::text("Stop"))
+                        .on_click(cx.listener(|this, _, window, cx| this.stop(&Stop, window, cx))),
+                )
+            }))
             .children(self.status_label().map(|label| {
                 h_flex()
                     .min_w_0()
@@ -1583,15 +2666,34 @@ impl TestPanel {
 
     /// What the toolbar says while something runs: the run and how far it is, or the listing.
     fn status_label(&self) -> Option<String> {
+        let label = self.activity_label();
+        match (label, self.queued_label()) {
+            (Some(label), Some(queued)) => Some(format!("{label} · {queued}")),
+            (label, queued) => label.or(queued),
+        }
+    }
+
+    /// `Queued: Run PhoneNumberUtilsTest (+1 more)`: what waits for the run or the listing.
+    fn queued_label(&self) -> Option<String> {
+        let first = self.pending.front()?;
+        let more = match self.pending.len() {
+            1 => String::new(),
+            count => format!(" (+{} more)", count - 1),
+        };
+        Some(format!(
+            "Queued: {}{more}",
+            self.request_name(&first.request, first.debug, false)
+        ))
+    }
+
+    fn activity_label(&self) -> Option<String> {
         let Some(run) = self.run.as_ref() else {
             return self
                 .discovery_task
                 .is_some()
                 .then(|| "Listing tests…".to_string());
         };
-        let name = self
-            .discovery_of(&run.project)
-            .map_or(run.project.as_str(), |entry| entry.name.as_str());
+        let name = self.project_name(&run.project);
         let building = if run.phase == RunPhase::Building {
             " (building)"
         } else {
@@ -1604,8 +2706,223 @@ impl TestPanel {
         Some(format!("{} {name}{building}{progress}…", run.label))
     }
 
+    /// Every banner, newest first, each with its own dismiss button.
+    fn render_banners(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.banners.is_empty() {
+            return None;
+        }
+        Some(
+            v_flex()
+                .id("test-banners")
+                .flex_shrink_0()
+                .max_h(px(280.))
+                .overflow_y_scroll()
+                .children(
+                    self.banners
+                        .iter()
+                        .rev()
+                        .enumerate()
+                        .map(|(index, banner)| self.render_banner(index, banner, cx)),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn render_banner(&self, index: usize, banner: &Banner, cx: &mut Context<Self>) -> AnyElement {
+        let (severity, icon) = match banner.kind {
+            BannerKind::Error => (Severity::Error, IconName::XCircle),
+            BannerKind::Warning => (Severity::Warning, IconName::Warning),
+            BannerKind::Info => (Severity::Info, IconName::Info),
+        };
+        let mut details = v_flex()
+            .gap_1()
+            .child(Label::new(banner.message.clone()).size(LabelSize::Small));
+        if let Some(code) = banner.exit_code {
+            details = details.child(
+                Label::new(format!("Exit code {code}"))
+                    .size(LabelSize::Small)
+                    .color(Color::Muted),
+            );
+        }
+        let project_directory = banner
+            .project
+            .as_ref()
+            .and_then(|path| self.absolute_project_path(path))
+            .and_then(|path| path.parent().map(Path::to_path_buf));
+        for (error_index, error) in banner.errors.iter().take(BANNER_ERRORS).enumerate() {
+            let file = project_directory.as_ref().map_or_else(
+                || PathBuf::from(&error.file),
+                |directory| directory.join(&error.file),
+            );
+            let position = error.position.map(|position| {
+                text::PointUtf16::new(
+                    position.line.saturating_sub(1),
+                    position.column.saturating_sub(1),
+                )
+            });
+            let text = format!(
+                "{}{} {}: {}",
+                Path::new(&error.file)
+                    .file_name()
+                    .map_or(String::new(), |name| name.to_string_lossy().to_string()),
+                error
+                    .position
+                    .map_or(String::new(), |position| format!(":{}", position.line)),
+                error.code,
+                error.message
+            );
+            details = details.child(
+                div()
+                    .id(("banner-error", index * 100 + error_index))
+                    .debug_selector(|| format!("banner-error-{index}-{error_index}"))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_file(file.clone(), position, window, cx)
+                    }))
+                    .child(Label::new(text).size(LabelSize::Small).color(Color::Accent)),
+            );
+        }
+        if banner.errors.len() > BANNER_ERRORS {
+            details = details.child(
+                Label::new(format!("and {} more", banner.errors.len() - BANNER_ERRORS))
+                    .size(LabelSize::Small)
+                    .color(Color::Muted),
+            );
+        }
+        // Below the errors: a long command wraps and would push them out of view.
+        if let Some(command) = banner.command.clone() {
+            details = details.child(
+                div()
+                    .id(("banner-command", index))
+                    .debug_selector(|| format!("banner-command-{index}"))
+                    .cursor_pointer()
+                    .tooltip(Tooltip::text("Copy command"))
+                    .on_click({
+                        let command = command.clone();
+                        move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(command.clone()))
+                        }
+                    })
+                    .child(
+                        Label::new(command)
+                            .size(LabelSize::XSmall)
+                            .color(Color::Muted)
+                            .buffer_font(cx),
+                    ),
+            );
+        }
+        if !banner.tail.is_empty() {
+            details = details.child(
+                v_flex()
+                    .id(("banner-tail", index))
+                    .max_h(px(120.))
+                    .overflow_y_scroll()
+                    .children(banner.tail.iter().map(|line| {
+                        Label::new(line.clone())
+                            .size(LabelSize::XSmall)
+                            .color(Color::Muted)
+                            .buffer_font(cx)
+                    })),
+            );
+        }
+        let dismissed = Banner::new(banner.kind, &banner.title, banner.message.clone());
+        let mut callout = Callout::new()
+            .severity(severity)
+            .icon(icon)
+            .title(banner.title.clone())
+            .description_slot(details)
+            .dismiss_action(
+                div()
+                    .debug_selector(|| format!("banner-dismiss-{index}"))
+                    .child(
+                        IconButton::new(("dismiss-banner", index), IconName::Close)
+                            .icon_size(IconSize::Small)
+                            .tooltip(Tooltip::text("Dismiss"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.dismiss_banner(&dismissed, cx);
+                            })),
+                    ),
+            );
+        let output_project = banner
+            .project
+            .clone()
+            .filter(|project| !banner.output_replaced && self.log_of(project).is_some());
+        let build_project = banner.build_to_discover.clone();
+        if output_project.is_some() || build_project.is_some() {
+            callout = callout.actions_slot(
+                h_flex()
+                    .gap_1()
+                    .children(build_project.map(|project| {
+                        div()
+                            .debug_selector(|| format!("banner-build-to-discover-{index}"))
+                            .child(
+                                Button::new(
+                                    ("banner-build-to-discover", index),
+                                    "Build to discover",
+                                )
+                                .label_size(LabelSize::Small)
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| this.discover(&project, true, cx),
+                                )),
+                            )
+                    }))
+                    .children(output_project.map(|project| {
+                        div()
+                            .debug_selector(|| format!("banner-show-output-{index}"))
+                            .child(
+                                Button::new(("banner-show-output", index), "Show Output")
+                                    .label_size(LabelSize::Small)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.show_output_of(project.clone(), cx)
+                                    })),
+                            )
+                    })),
+            );
+        }
+        callout.into_any_element()
+    }
+
+    /// The counts of the whole solution: an icon and a number per outcome.
+    fn total_summary(&self) -> Option<Summary> {
+        let mut ready = self
+            .solution
+            .iter()
+            .flat_map(|solution| solution.projects.iter())
+            .filter_map(|entry| match &entry.discovery {
+                Discovery::Ready(tests) => Some(tests.summary(&tests.all_indices())),
+                _ => None,
+            })
+            .peekable();
+        ready.peek()?;
+        Some(ready.fold(Summary::default(), |total, summary| Summary {
+            total: total.total + summary.total,
+            passed: total.passed + summary.passed,
+            failed: total.failed + summary.failed,
+            skipped: total.skipped + summary.skipped,
+            running: total.running + summary.running,
+        }))
+    }
+
+    fn render_summary_strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let summary = self.total_summary()?;
+        Some(
+            h_flex()
+                .id("test-summary")
+                .px_2()
+                .py_1()
+                .gap_2()
+                .flex_shrink_0()
+                .border_b_1()
+                .border_color(cx.theme().colors().border_variant)
+                .tooltip(Tooltip::text(summary.describe()))
+                .child(counts(&summary))
+                .into_any_element(),
+        )
+    }
+
     fn render_filter(&self, cx: &mut Context<Self>) -> impl IntoElement {
         h_flex()
+            .debug_selector(|| "filter-row".into())
             .p_2()
             .gap_1p5()
             .h(ui::Tab::container_height(cx))
@@ -1616,14 +2933,58 @@ impl TestPanel {
                     .size(IconSize::Small)
                     .color(Color::Muted),
             )
-            .child(self.filter_editor.clone())
+            .child(div().min_w_0().flex_1().child(self.filter_editor.clone()))
+            .child(
+                div().debug_selector(|| "failed-only".into()).child(
+                    IconButton::new("failed-only", IconName::Filter)
+                        .shape(IconButtonShape::Square)
+                        .toggle_state(self.failed_only)
+                        .tooltip(Tooltip::text("Show only failed tests"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.toggle_failed_only(&ToggleFailedOnly, window, cx)
+                        })),
+                ),
+            )
     }
 
-    fn render_list(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The list, and below it, when something is selected, the splitter and the details.
+    fn render_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let list = self.render_list(window, cx);
+        let details = self.details_target.is_some().then(|| {
+            (
+                render_splitter(cx),
+                div().h(self.details_height).child(self.details.clone()),
+            )
+        });
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .on_drag_move::<DraggedDetailsHandle>(cx.listener(
+                |this, event: &DragMoveEvent<DraggedDetailsHandle>, _, cx| {
+                    this.details_height = drag_details_height(event);
+                    cx.notify();
+                },
+            ))
+            .child(list)
+            .children(
+                details.map(|(splitter, details)| {
+                    v_flex().flex_shrink_0().child(splitter).child(details)
+                }),
+            )
+    }
+
+    fn render_list(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if self.rows.is_empty() {
+            let text = if self.failed_only {
+                "No failed tests"
+            } else {
+                "No tests"
+            };
             return v_flex()
+                .flex_1()
                 .p_4()
-                .child(Label::new("No tests").color(Color::Muted))
+                .child(Label::new(text).color(Color::Muted))
                 .into_any_element();
         }
         uniform_list(
@@ -1644,6 +3005,7 @@ impl TestPanel {
         )
         .track_scroll(&self.scroll_handle)
         .flex_1()
+        .min_h(px(96.))
         .into_any_element()
     }
 
@@ -1665,6 +3027,7 @@ impl TestPanel {
         let expandable = row.expandable;
         div()
             .id(("test-row", index))
+            .debug_selector(|| format!("test-row-{index}"))
             .border_1()
             .border_r_2()
             .rounded_none()
@@ -1679,15 +3042,18 @@ impl TestPanel {
                     .toggle_state(selected)
                     .toggle(expandable.then_some(row.expanded))
                     .on_toggle(cx.listener(move |this, _, _, cx| this.toggle(&toggle_key, cx)))
-                    .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
-                        if event.is_right_click() {
-                            return;
-                        }
-                        this.select(click_key.clone(), cx);
-                        if expandable {
-                            this.toggle(&click_key, cx);
-                        }
-                    }))
+                    .on_click(
+                        cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                            if event.is_right_click() {
+                                return;
+                            }
+                            window.focus(&this.focus_handle, cx);
+                            this.select(click_key.clone(), cx);
+                            if expandable {
+                                this.toggle(&click_key, cx);
+                            }
+                        }),
+                    )
                     .on_secondary_mouse_down(cx.listener(
                         move |this, event: &MouseDownEvent, window, cx| {
                             cx.stop_propagation();
@@ -1696,7 +3062,7 @@ impl TestPanel {
                     ))
                     .start_slot(Icon::new(icon).size(IconSize::Small).color(color))
                     .child(Label::new(row.label.clone()))
-                    .end_slot(self.render_row_end(row, cx)),
+                    .end_slot(self.render_row_end(index, row, cx)),
             )
             .into_any_element()
     }
@@ -1747,18 +3113,30 @@ impl TestPanel {
 
     /// The count of a row; for a project that has no list yet, its state instead: a spinner while
     /// loading, a "Build to discover" button when nothing is built, a warning when it failed.
-    fn render_row_end(&self, row: &ExplorerRow, cx: &mut Context<Self>) -> AnyElement {
+    fn render_row_end(
+        &self,
+        index: usize,
+        row: &ExplorerRow,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let row_counts = |row: &ExplorerRow| {
+            div()
+                .id(("row-counts", index))
+                .tooltip(Tooltip::text(row.summary.describe()))
+                .child(counts(&row.summary))
+                .into_any_element()
+        };
         let TestRowKey::Project(path) = &row.key else {
             return match self.leaf_result(&row.key) {
                 Some(result) if row.summary.total == 1 => duration_label(result.duration),
-                _ => count_label(row),
+                _ => row_counts(row),
             };
         };
         let Some(entry) = self.discovery_of(path) else {
-            return count_label(row);
+            return row_counts(row);
         };
         match &entry.discovery {
-            Discovery::Ready(_) => count_label(row),
+            Discovery::Ready(_) => row_counts(row),
             Discovery::Loading => Icon::new(IconName::LoadCircle)
                 .size(IconSize::Small)
                 .color(Color::Muted)
@@ -1787,122 +3165,66 @@ impl TestPanel {
         }
     }
 
-    /// What the details area shows: the message, stack trace and output of the selected test, or
-    /// what the selected project printed.
-    fn details_lines(&self) -> Vec<DetailLine> {
-        let Some(key) = self.selected.as_ref() else {
-            return Vec::new();
-        };
-        let line = |text: String, color: Color| DetailLine {
-            text,
-            color,
-            location: None,
-        };
-        let mut lines = Vec::new();
-        match key {
-            TestRowKey::Project(path) => {
-                let Some(entry) = self.discovery_of(path) else {
-                    return lines;
-                };
-                if let Discovery::Failed(message) = &entry.discovery {
-                    lines.push(line(message.to_string(), Color::Error));
-                }
-                for output in entry.output.iter().rev().take(200).rev() {
-                    lines.push(line(output.clone(), Color::Muted));
-                }
-            }
-            TestRowKey::Node { .. } => {
-                let Some(result) = self.leaf_result(key) else {
-                    return lines;
-                };
-                lines.push(line(
-                    format!("Duration: {}", format_duration(result.duration)),
-                    Color::Muted,
-                ));
-                if let Some(message) = &result.message {
-                    lines.push(line(message.clone(), Color::Default));
-                }
-                for frame in stack_frames(result.stack_trace.as_deref().unwrap_or("")) {
-                    lines.push(match frame.location {
-                        Some(location) => DetailLine {
-                            text: frame.text,
-                            color: Color::Accent,
-                            location: Some(location),
-                        },
-                        None => line(frame.text, Color::Muted),
-                    });
-                }
-                for output in [&result.stdout, &result.stderr].into_iter().flatten() {
-                    lines.push(line(output.clone(), Color::Default));
-                }
-            }
-        }
-        lines
-    }
-
-    /// Below the list, for the selected row.
-    fn render_details(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let lines = self.details_lines();
-        if lines.is_empty() {
-            return None;
-        }
-        let elements: Vec<AnyElement> = lines
-            .into_iter()
-            .enumerate()
-            .map(|(index, line)| {
-                let label = Label::new(line.text)
-                    .color(line.color)
-                    .size(LabelSize::Small);
-                match line.location {
-                    Some(location) => div()
-                        .id(("frame", index))
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_location(&location, window, cx);
-                        }))
-                        .child(label)
-                        .into_any_element(),
-                    None => label.into_any_element(),
-                }
-            })
-            .collect();
-        Some(
-            v_flex()
-                .id("test-details")
-                .max_h(px(240.))
-                .p_2()
-                .gap_0p5()
-                .overflow_y_scroll()
-                .border_t_1()
-                .border_color(cx.theme().colors().border)
-                .children(elements)
-                .into_any_element(),
-        )
-    }
-
     /// Opens the file of a stack frame at its line (`SourceLocation::line` is 1-based).
-    fn open_location(
+    pub(crate) fn open_location(
         &mut self,
         location: &SourceLocation,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let position = text::PointUtf16::new(location.line.saturating_sub(1), 0);
-        self.open_file(PathBuf::from(&location.path), Some(position), window, cx);
+        let path = PathBuf::from(&location.path);
+        let fs = self.fs.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            // Zed opens an empty buffer for a path that does not exist: say so instead.
+            let missing = matches!(fs.metadata(&path).await, Ok(None));
+            this.update_in(cx, |this, window, cx| {
+                if missing {
+                    this.set_banner(
+                        Banner::new(
+                            BannerKind::Warning,
+                            "Source file not found",
+                            path.to_string_lossy().to_string(),
+                        ),
+                        cx,
+                    );
+                } else {
+                    this.open_file(path, Some(position), window, cx);
+                }
+            })
+            .log_err();
+        })
+        .detach();
     }
 }
 
-struct DetailLine {
-    text: String,
-    color: Color,
-    /// Set for a stack frame that points at a source line.
-    location: Option<SourceLocation>,
-}
-
-fn count_label(row: &ExplorerRow) -> AnyElement {
-    Label::new(row.summary.label())
-        .color(Color::Muted)
-        .size(LabelSize::Small)
+/// An icon and a number per outcome that has tests; the total alone when nothing ran.
+fn counts(summary: &Summary) -> AnyElement {
+    let segments = summary.segments();
+    if segments.is_empty() {
+        return Label::new(summary.total.to_string())
+            .color(Color::Muted)
+            .size(LabelSize::Small)
+            .into_any_element();
+    }
+    h_flex()
+        .gap_1p5()
+        .children(segments.into_iter().map(|(state, count)| {
+            let (icon, color) = state_icon(state);
+            h_flex()
+                .gap_0p5()
+                .child(Icon::new(icon).size(IconSize::XSmall).color(color))
+                .child(
+                    Label::new(count.to_string())
+                        .color(Color::Muted)
+                        .size(LabelSize::Small),
+                )
+        }))
+        .child(
+            Label::new(format!("of {}", summary.total))
+                .color(Color::Muted)
+                .size(LabelSize::Small),
+        )
         .into_any_element()
 }
 
@@ -1913,7 +3235,35 @@ fn duration_label(duration: Duration) -> AnyElement {
         .into_any_element()
 }
 
-fn state_icon(state: TestState) -> (IconName, Color) {
+/// The direct children of a node as detail rows, those with a failed test first, and how many of
+/// them are left out because the list stops at `MAX_DETAIL_ROWS`.
+fn detail_rows(project: &str, tests: &ProjectTests, nodes: &[TestNode]) -> (Vec<DetailRow>, usize) {
+    let mut rows: Vec<DetailRow> = nodes
+        .iter()
+        .map(|node| DetailRow {
+            key: TestRowKey::Node {
+                project: project.to_string(),
+                kind: node.kind,
+                qualified_name: node.qualified_name.clone(),
+            },
+            label: node.label.clone(),
+            summary: tests.summary(&node.test_indices),
+            duration: node
+                .children
+                .is_empty()
+                .then(|| node.test_indices.first())
+                .flatten()
+                .and_then(|index| tests.result(*index))
+                .map(|result| result.duration),
+        })
+        .collect();
+    rows.sort_by_key(|row| row.summary.failed == 0);
+    let hidden = rows.len().saturating_sub(MAX_DETAIL_ROWS);
+    rows.truncate(MAX_DETAIL_ROWS);
+    (rows, hidden)
+}
+
+pub(crate) fn state_icon(state: TestState) -> (IconName, Color) {
     match state {
         TestState::NotRun => (IconName::Circle, Color::Muted),
         TestState::Running => (IconName::LoadCircle, Color::Accent),

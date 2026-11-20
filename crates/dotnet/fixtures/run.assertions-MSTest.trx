@@ -1,0 +1,84 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TestRun id="543e7e33-d104-4366-91f0-27fe6f82efb4" name="@Matheuss-MacBook-Pro-2 2026-11-20 10:42:36" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Times creation="2026-11-20T10:42:36.1010000-03:00" queuing="2026-11-20T10:42:36.1010000-03:00" start="2026-11-20T10:42:35.8415220-03:00" finish="2026-11-20T10:42:36.1027490-03:00" />
+  <TestSettings name="default" id="012ad31f-ed68-4df7-935a-13296869b717">
+    <Deployment runDeploymentRoot="_Matheuss-MacBook-Pro-2_2026-11-20_10_42_36" />
+  </TestSettings>
+  <Results>
+    <UnitTestResult executionId="b19b62b9-42f6-42aa-a560-a052befd84f8" testId="93837158-b64e-f28a-694c-94948904c385" testName="IsTrue_Fails" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0001103" startTime="2026-11-20T10:42:36.0563770-03:00" endTime="2026-11-20T10:42:36.0567610-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="b19b62b9-42f6-42aa-a560-a052befd84f8">
+      <Output>
+        <ErrorInfo>
+          <Message>Assert.IsTrue failed. </Message>
+          <StackTrace>   at Probe.MSTest.MSTestAssertions.IsTrue_Fails() in /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/MSTest/Assertions.cs:line 11
+   at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="5d908022-4392-4d1b-bb9d-377c5d187e27" testId="a05baca0-1683-6b36-4655-e5b05524672c" testName="AreEqual_Strings" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0091808" startTime="2026-11-20T10:42:36.0386270-03:00" endTime="2026-11-20T10:42:36.0538810-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="5d908022-4392-4d1b-bb9d-377c5d187e27">
+      <Output>
+        <ErrorInfo>
+          <Message>Assert.AreEqual failed. Expected:&lt;hello there&gt;. Actual:&lt;hello world&gt;. </Message>
+          <StackTrace>   at Probe.MSTest.MSTestAssertions.AreEqual_Strings() in /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/MSTest/Assertions.cs:line 8
+   at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="17ddd5da-b7da-4be6-8a97-8149521e0f0a" testId="b2eb1b38-4e29-0462-798f-2520ad3c988b" testName="AreEqual_WithMessage" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0001075" startTime="2026-11-20T10:42:36.0562360-03:00" endTime="2026-11-20T10:42:36.0563670-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="17ddd5da-b7da-4be6-8a97-8149521e0f0a">
+      <Output>
+        <ErrorInfo>
+          <Message>Assert.AreEqual failed. Expected:&lt;3&gt;. Actual:&lt;2&gt;. counts must match</Message>
+          <StackTrace>   at Probe.MSTest.MSTestAssertions.AreEqual_WithMessage() in /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/MSTest/Assertions.cs:line 10
+   at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="50c6231b-948f-47d1-aaed-5c264f4a95de" testId="0922097e-8c79-42df-0434-60d2944aa101" testName="AreEqual_Ints" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0003023" startTime="2026-11-20T10:42:36.0557160-03:00" endTime="2026-11-20T10:42:36.0561140-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="50c6231b-948f-47d1-aaed-5c264f4a95de">
+      <Output>
+        <ErrorInfo>
+          <Message>Assert.AreEqual failed. Expected:&lt;3&gt;. Actual:&lt;2&gt;. </Message>
+          <StackTrace>   at Probe.MSTest.MSTestAssertions.AreEqual_Ints() in /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/MSTest/Assertions.cs:line 9
+   at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+  </Results>
+  <TestDefinitions>
+    <UnitTest name="AreEqual_WithMessage" storage="/users/matheussantos/projects/zed-dotnet-plan/design/proof/r1/work/assertions-probe/mstest/bin/debug/net11.0/mstest.probe.dll" id="b2eb1b38-4e29-0462-798f-2520ad3c988b">
+      <Execution id="17ddd5da-b7da-4be6-8a97-8149521e0f0a" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/MSTest/bin/Debug/net11.0/MSTest.Probe.dll" adapterTypeName="executor://mstestadapter/v2" className="Probe.MSTest.MSTestAssertions" name="AreEqual_WithMessage" />
+    </UnitTest>
+    <UnitTest name="IsTrue_Fails" storage="/users/matheussantos/projects/zed-dotnet-plan/design/proof/r1/work/assertions-probe/mstest/bin/debug/net11.0/mstest.probe.dll" id="93837158-b64e-f28a-694c-94948904c385">
+      <Execution id="b19b62b9-42f6-42aa-a560-a052befd84f8" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/MSTest/bin/Debug/net11.0/MSTest.Probe.dll" adapterTypeName="executor://mstestadapter/v2" className="Probe.MSTest.MSTestAssertions" name="IsTrue_Fails" />
+    </UnitTest>
+    <UnitTest name="AreEqual_Ints" storage="/users/matheussantos/projects/zed-dotnet-plan/design/proof/r1/work/assertions-probe/mstest/bin/debug/net11.0/mstest.probe.dll" id="0922097e-8c79-42df-0434-60d2944aa101">
+      <Execution id="50c6231b-948f-47d1-aaed-5c264f4a95de" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/MSTest/bin/Debug/net11.0/MSTest.Probe.dll" adapterTypeName="executor://mstestadapter/v2" className="Probe.MSTest.MSTestAssertions" name="AreEqual_Ints" />
+    </UnitTest>
+    <UnitTest name="AreEqual_Strings" storage="/users/matheussantos/projects/zed-dotnet-plan/design/proof/r1/work/assertions-probe/mstest/bin/debug/net11.0/mstest.probe.dll" id="a05baca0-1683-6b36-4655-e5b05524672c">
+      <Execution id="5d908022-4392-4d1b-bb9d-377c5d187e27" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/assertions-probe/MSTest/bin/Debug/net11.0/MSTest.Probe.dll" adapterTypeName="executor://mstestadapter/v2" className="Probe.MSTest.MSTestAssertions" name="AreEqual_Strings" />
+    </UnitTest>
+  </TestDefinitions>
+  <TestEntries>
+    <TestEntry testId="93837158-b64e-f28a-694c-94948904c385" executionId="b19b62b9-42f6-42aa-a560-a052befd84f8" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="a05baca0-1683-6b36-4655-e5b05524672c" executionId="5d908022-4392-4d1b-bb9d-377c5d187e27" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="b2eb1b38-4e29-0462-798f-2520ad3c988b" executionId="17ddd5da-b7da-4be6-8a97-8149521e0f0a" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="0922097e-8c79-42df-0434-60d2944aa101" executionId="50c6231b-948f-47d1-aaed-5c264f4a95de" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+  </TestEntries>
+  <TestLists>
+    <TestList name="Results Not in a List" id="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestList name="All Loaded Results" id="19431567-8539-422a-85d7-44ee4e166bda" />
+  </TestLists>
+  <ResultSummary outcome="Failed">
+    <Counters total="4" executed="4" passed="0" failed="4" error="0" timeout="0" aborted="0" inconclusive="0" passedButRunAborted="0" notRunnable="0" notExecuted="0" disconnected="0" warning="0" completed="0" inProgress="0" pending="0" />
+  </ResultSummary>
+</TestRun>

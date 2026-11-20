@@ -10,6 +10,7 @@ mod restore;
 #[cfg(test)]
 mod restore_tests;
 mod solution_view;
+mod test_details;
 mod test_lens;
 mod test_panel;
 mod test_runner;

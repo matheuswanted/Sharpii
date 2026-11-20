@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Duration;
 
 use crate::test_run::ProgressLine;
@@ -58,14 +58,59 @@ impl Summary {
         }
     }
 
-    /// `1144` before anything ran, `1140/1144` after (passed of total).
-    pub fn label(&self) -> String {
-        if self.passed + self.failed + self.skipped + self.running == 0 {
-            self.total.to_string()
-        } else {
-            format!("{}/{}", self.passed, self.total)
-        }
+    /// The non-zero counts of what ran, in the order passed, failed, skipped, running: what a row
+    /// draws as an icon and a number each.
+    pub fn segments(&self) -> Vec<(TestState, usize)> {
+        [
+            (TestState::Passed, self.passed),
+            (TestState::Failed, self.failed),
+            (TestState::Skipped, self.skipped),
+            (TestState::Running, self.running),
+        ]
+        .into_iter()
+        .filter(|(_, count)| *count > 0)
+        .collect()
     }
+
+    /// `3 passed, 3 failed, 1 skipped, 7 total`, or `7 tests` before anything ran: the tooltip of
+    /// a count.
+    pub fn describe(&self) -> String {
+        let segments = self.segments();
+        if segments.is_empty() {
+            return format!(
+                "{} {}",
+                self.total,
+                if self.total == 1 { "test" } else { "tests" }
+            );
+        }
+        let mut parts: Vec<String> = segments
+            .into_iter()
+            .map(|(state, count)| {
+                let word = match state {
+                    TestState::Passed => "passed",
+                    TestState::Failed => "failed",
+                    TestState::Skipped => "skipped",
+                    TestState::Running => "running",
+                    TestState::NotRun => "not run",
+                };
+                format!("{count} {word}")
+            })
+            .collect();
+        parts.push(format!("{} total", self.total));
+        parts.join(", ")
+    }
+}
+
+/// How many finished runs of one test are kept.
+pub const HISTORY_LIMIT: usize = 10;
+
+/// One finished run of one test, as the TRX reported it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryEntry {
+    pub state: TestState,
+    pub duration: Duration,
+    /// Time of day the test started (`10:41:31`).
+    pub started: Option<String>,
 }
 
 /// Tests to mark running and the `dotnet test --filter` values that run them.
@@ -86,6 +131,8 @@ pub struct ProjectTests {
     states: Vec<TestState>,
     results: Vec<Option<TestResult>>,
     by_name: HashMap<String, Vec<usize>>,
+    /// Oldest first, at most `HISTORY_LIMIT` each, by display name so that a new list keeps them.
+    histories: HashMap<String, VecDeque<HistoryEntry>>,
 }
 
 impl ProjectTests {
@@ -104,6 +151,7 @@ impl ProjectTests {
             tests,
             tree,
             by_name,
+            histories: HashMap::new(),
         }
     }
 
@@ -111,6 +159,12 @@ impl ProjectTests {
     /// listed keeps its state and result.
     pub fn replaced_by(&self, tests: Vec<ListedTest>) -> ProjectTests {
         let mut next = ProjectTests::new(tests);
+        next.histories = self
+            .histories
+            .iter()
+            .filter(|(name, _)| next.by_name.contains_key(*name))
+            .map(|(name, history)| (name.clone(), history.clone()))
+            .collect();
         for (index, test) in next.tests.iter().enumerate() {
             let Some(old_indices) = self.by_name.get(&test.display_name) else {
                 continue;
@@ -145,6 +199,17 @@ impl ProjectTests {
 
     pub fn result(&self, index: usize) -> Option<&TestResult> {
         self.results.get(index)?.as_ref()
+    }
+
+    /// The finished runs of a test this session, oldest first.
+    pub fn history(&self, index: usize) -> Vec<&HistoryEntry> {
+        let Some(test) = self.tests.get(index) else {
+            return Vec::new();
+        };
+        self.histories
+            .get(&test.display_name)
+            .map(|history| history.iter().collect())
+            .unwrap_or_default()
     }
 
     pub fn summary(&self, indices: &[usize]) -> Summary {
@@ -246,6 +311,17 @@ impl ProjectTests {
                     *slot = Some(result.clone());
                 }
             }
+            if self.by_name.contains_key(name) {
+                let history = self.histories.entry(name.clone()).or_default();
+                if history.len() == HISTORY_LIMIT {
+                    history.pop_front();
+                }
+                history.push_back(HistoryEntry {
+                    state,
+                    duration: result.duration,
+                    started: result.started_clock().map(str::to_string),
+                });
+            }
         }
     }
 
@@ -291,18 +367,27 @@ pub struct ProjectView<'a> {
 
 /// The rows to draw. With a non-empty `filter` a node is shown when its qualified name contains the
 /// filter (case-insensitive) or a node below it does, and every shown node with such a node below
-/// it is open whatever `expanded` says; a project is shown when its name matches too.
+/// it is open whatever `expanded` says; a project is shown when its name matches too. With
+/// `failed_only` a node is shown only when a test below it failed (and a project only when it has
+/// such a node), and such nodes are open the same way.
 pub fn visible_rows(
     projects: &[ProjectView<'_>],
     expanded: &HashSet<TestRowKey>,
     filter: &str,
+    failed_only: bool,
 ) -> Vec<ExplorerRow> {
     let filter = filter.trim().to_lowercase();
+    let is_filtering = !filter.is_empty() || failed_only;
     let mut rows = Vec::new();
     for project in projects {
-        let name_matches = filter.is_empty() || project.name.to_lowercase().contains(&filter);
+        let name_matches =
+            !is_filtering || (!failed_only && project.name.to_lowercase().contains(&filter));
         let any_match = project.tests.is_some_and(|tests| {
-            filter.is_empty() || tests.tree().iter().any(|node| matches(node, &filter))
+            !is_filtering
+                || tests
+                    .tree()
+                    .iter()
+                    .any(|node| matches(node, tests, &filter, failed_only))
         });
         if !name_matches && !any_match {
             continue;
@@ -314,7 +399,7 @@ pub fn visible_rows(
             .unwrap_or_default();
         let has_children = project.tests.is_some_and(|tests| !tests.tree().is_empty());
         let open = has_children
-            && if filter.is_empty() {
+            && if !is_filtering {
                 expanded.contains(&key)
             } else {
                 any_match || expanded.contains(&key)
@@ -336,6 +421,7 @@ pub fn visible_rows(
                 expanded,
                 // A project that matched by its name only shows its whole tree once opened.
                 if any_match { &filter } else { "" },
+                failed_only && any_match,
                 &mut rows,
             );
         }
@@ -343,9 +429,25 @@ pub fn visible_rows(
     rows
 }
 
-fn matches(node: &TestNode, filter: &str) -> bool {
-    node.qualified_name.to_lowercase().contains(filter)
-        || node.children.iter().any(|child| matches(child, filter))
+/// The name a row or a tab shows for a test: `Ns.C.M` is `M`, and the arguments of a theory row
+/// stay whole (`Ns.C.M(a: 1, b: x.y)` is `M(a: 1, b: x.y)`). A name without a namespace is kept.
+pub fn short_test_name(qualified_name: &str) -> String {
+    let arguments_start = qualified_name
+        .find(['(', '<'])
+        .unwrap_or(qualified_name.len());
+    let (head, arguments) = qualified_name.split_at(arguments_start);
+    let name = head.rsplit('.').next().unwrap_or(head);
+    format!("{name}{arguments}")
+}
+
+fn matches(node: &TestNode, tests: &ProjectTests, filter: &str, failed_only: bool) -> bool {
+    let shown_itself = (filter.is_empty() || node.qualified_name.to_lowercase().contains(filter))
+        && (!failed_only || tests.summary(&node.test_indices).failed > 0);
+    shown_itself
+        || node
+            .children
+            .iter()
+            .any(|child| matches(child, tests, filter, failed_only))
 }
 
 fn push_nodes(
@@ -355,10 +457,12 @@ fn push_nodes(
     depth: usize,
     expanded: &HashSet<TestRowKey>,
     filter: &str,
+    failed_only: bool,
     rows: &mut Vec<ExplorerRow>,
 ) {
+    let is_filtering = !filter.is_empty() || failed_only;
     for node in nodes {
-        if !filter.is_empty() && !matches(node, filter) {
+        if is_filtering && !matches(node, tests, filter, failed_only) {
             continue;
         }
         let key = TestRowKey::Node {
@@ -368,10 +472,12 @@ fn push_nodes(
         };
         let expandable = !node.children.is_empty();
         let open = expandable
-            && if filter.is_empty() {
+            && if !is_filtering {
                 expanded.contains(&key)
             } else {
-                node.children.iter().any(|child| matches(child, filter))
+                node.children
+                    .iter()
+                    .any(|child| matches(child, tests, filter, failed_only))
             };
         rows.push(ExplorerRow {
             depth,
@@ -389,6 +495,7 @@ fn push_nodes(
                 depth + 1,
                 expanded,
                 filter,
+                failed_only,
                 rows,
             );
         }
@@ -414,6 +521,11 @@ mod tests {
         include_str!("../fixtures/list-tests.synthetic-explorer.stdout.txt");
     const EXPLORER_CONSOLE: &str = include_str!("../fixtures/run.synthetic.outcomes.lines.txt");
     const EXPLORER_TRX: &str = include_str!("../fixtures/run.synthetic.outcomes.trx");
+    // Real: zed-dotnet-plan/fixtures/TestsDemo (xunit: pass, three failures, a skip, a theory with
+    // one failing row): `dotnet test <csproj> --list-tests --no-build` and one run with the panel's
+    // loggers. Source: zed-dotnet-plan/design/fixtures/R1 (SOURCES.txt has the commands).
+    const DEMO_LIST: &str = include_str!("../fixtures/list-tests.TestsDemo.stdout.txt");
+    const DEMO_TRX: &str = include_str!("../fixtures/run.TestsDemo.all-with-build.trx");
     // SYNTHETIC: design/fixtures/W0/synthetic-filter-project (a row that `--filter` cannot name).
     const FILTER_LIST: &str =
         include_str!("../fixtures/list-tests.synthetic-filter-project.stdout.txt");
@@ -469,12 +581,12 @@ mod tests {
             }
         );
         assert_eq!(summary.state(), TestState::NotRun);
-        assert_eq!(summary.label(), "1144");
+        assert_eq!(summary.describe(), "1144 tests");
         assert_eq!(tests.failed_indices(), Vec::<usize>::new());
     }
 
     #[test]
-    fn summary_state_and_label() {
+    fn summary_state() {
         let summary = |passed, failed, skipped, running, total| Summary {
             total,
             passed,
@@ -490,9 +602,6 @@ mod tests {
         assert_eq!(summary(2, 1, 0, 0, 3).state(), TestState::Failed);
         assert_eq!(summary(2, 1, 0, 1, 4).state(), TestState::Running);
         assert_eq!(summary(0, 0, 0, 0, 0).state(), TestState::NotRun);
-        assert_eq!(summary(2, 1, 0, 0, 3).label(), "2/3");
-        assert_eq!(summary(0, 0, 0, 3, 3).label(), "0/3");
-        assert_eq!(summary(0, 0, 0, 0, 3).label(), "3");
     }
 
     #[test]
@@ -664,6 +773,7 @@ mod tests {
             &views(&tests, "VendorSmart.Core.Api.UnitTest"),
             &HashSet::new(),
             "",
+            false,
         );
         assert_eq!(collapsed.len(), 1);
         assert!(collapsed[0].expandable && !collapsed[0].expanded);
@@ -671,7 +781,7 @@ mod tests {
 
         let project_key = TestRowKey::Project("UnitTest/UnitTest.csproj".to_string());
         let expanded_project = HashSet::from([project_key.clone()]);
-        let rows = visible_rows(&views(&tests, "UnitTest"), &expanded_project, "");
+        let rows = visible_rows(&views(&tests, "UnitTest"), &expanded_project, "", false);
         assert_eq!(rows[0].depth, 0);
         assert_eq!(rows[1].depth, 1);
         assert_eq!(rows[1].label, "VendorSmart.Core.Api.UnitTest");
@@ -682,7 +792,7 @@ mod tests {
 
         let root = rows[1].key.clone();
         let both = HashSet::from([project_key, root]);
-        let rows = visible_rows(&views(&tests, "UnitTest"), &both, "");
+        let rows = visible_rows(&views(&tests, "UnitTest"), &both, "", false);
         assert!(rows.len() > 2);
         assert!(rows.iter().skip(2).all(|row| row.depth >= 2));
     }
@@ -694,6 +804,7 @@ mod tests {
             &views(&tests, "UnitTest"),
             &HashSet::new(),
             "phoneNUMBERutilstest",
+            false,
         );
         let labels: Vec<&str> = rows.iter().map(|row| row.label.as_str()).collect();
         assert_eq!(labels[0], "UnitTest");
@@ -717,7 +828,12 @@ mod tests {
     fn filter_matching_nothing_shows_no_project() {
         let tests = project(UNIT_LIST);
         assert_eq!(
-            visible_rows(&views(&tests, "UnitTest"), &HashSet::new(), "zzz-nothing"),
+            visible_rows(
+                &views(&tests, "UnitTest"),
+                &HashSet::new(),
+                "zzz-nothing",
+                false
+            ),
             Vec::new()
         );
     }
@@ -725,7 +841,12 @@ mod tests {
     #[test]
     fn a_project_whose_name_matches_is_shown_alone() {
         let tests = project(UNIT_LIST);
-        let rows = visible_rows(&views(&tests, "Zzproj.Name"), &HashSet::new(), "zzproj");
+        let rows = visible_rows(
+            &views(&tests, "Zzproj.Name"),
+            &HashSet::new(),
+            "zzproj",
+            false,
+        );
         assert_eq!(rows.len(), 1);
         assert!(!rows[0].expanded);
     }
@@ -734,13 +855,19 @@ mod tests {
     fn a_project_that_matched_by_its_name_opens_with_its_chevron() {
         let tests = project(UNIT_LIST);
         let key = TestRowKey::Project("UnitTest/UnitTest.csproj".into());
-        let alone = visible_rows(&views(&tests, "Zzproj.Name"), &HashSet::new(), "zzproj");
+        let alone = visible_rows(
+            &views(&tests, "Zzproj.Name"),
+            &HashSet::new(),
+            "zzproj",
+            false,
+        );
         assert_eq!(alone.len(), 1);
         assert!(alone[0].expandable && !alone[0].expanded);
         let opened = visible_rows(
             &views(&tests, "Zzproj.Name"),
             &HashSet::from([key]),
             "zzproj",
+            false,
         );
         assert!(opened[0].expanded);
         assert!(opened.len() > 1, "the namespaces of the project show");
@@ -758,18 +885,27 @@ mod tests {
             &projects,
             &HashSet::from([TestRowKey::Project("A/A.csproj".into())]),
             "",
+            false,
         );
         assert_eq!(rows.len(), 1);
         assert!(!rows[0].expandable && !rows[0].expanded);
         assert_eq!(rows[0].summary, Summary::default());
-        assert_eq!(visible_rows(&projects, &HashSet::new(), "x"), Vec::new());
+        assert_eq!(
+            visible_rows(&projects, &HashSet::new(), "x", false),
+            Vec::new()
+        );
     }
 
     #[test]
     fn every_row_key_of_a_fully_open_integration_project_resolves_to_its_node() {
         let tests = project(INTEGRATION_LIST);
         assert_eq!(tests.tests().len(), 2942);
-        let rows = visible_rows(&views(&tests, "IntegrationTest"), &HashSet::new(), "e");
+        let rows = visible_rows(
+            &views(&tests, "IntegrationTest"),
+            &HashSet::new(),
+            "e",
+            false,
+        );
         assert!(rows.len() > 2942, "{}", rows.len());
         for row in &rows {
             if let TestRowKey::Node {
@@ -782,5 +918,176 @@ mod tests {
                 assert_eq!(tests.summary(&node.test_indices).total, row.summary.total);
             }
         }
+    }
+
+    fn demo_after_a_run() -> ProjectTests {
+        let mut tests = project(DEMO_LIST);
+        tests.apply_results(&merge_results(parse_trx(DEMO_TRX).unwrap()));
+        tests
+    }
+
+    fn demo_views(tests: &ProjectTests) -> Vec<ProjectView<'_>> {
+        vec![ProjectView {
+            path: "Demo.Tests/Demo.Tests.csproj",
+            name: "Demo.Tests",
+            tests: Some(tests),
+        }]
+    }
+
+    #[test]
+    fn summary_segments_and_description() {
+        let summary = |passed, failed, skipped, running, total| Summary {
+            total,
+            passed,
+            failed,
+            skipped,
+            running,
+        };
+        assert_eq!(
+            summary(3, 3, 1, 0, 7).segments(),
+            [
+                (TestState::Passed, 3),
+                (TestState::Failed, 3),
+                (TestState::Skipped, 1)
+            ]
+        );
+        assert_eq!(
+            summary(3, 3, 1, 0, 7).describe(),
+            "3 passed, 3 failed, 1 skipped, 7 total"
+        );
+        assert_eq!(summary(0, 0, 0, 0, 7).segments(), []);
+        assert_eq!(summary(0, 0, 0, 0, 7).describe(), "7 tests");
+        assert_eq!(summary(0, 0, 0, 0, 1).describe(), "1 test");
+        assert_eq!(summary(0, 0, 0, 2, 2).describe(), "2 running, 2 total");
+        let tests = demo_after_a_run();
+        assert_eq!(
+            tests.summary(&tests.all_indices()).describe(),
+            "3 passed, 3 failed, 1 skipped, 7 total"
+        );
+    }
+
+    #[test]
+    fn history_keeps_the_last_ten_runs_oldest_first_and_survives_a_new_list() {
+        let mut tests = project(DEMO_LIST);
+        let slow = index_of(&tests, "Demo.Tests.SampleTests.Slow_Test");
+        assert!(tests.history(slow).is_empty());
+        for run in 0..12u64 {
+            let mut results = parse_trx(DEMO_TRX).unwrap();
+            for result in &mut results {
+                result.duration = Duration::from_millis(run);
+            }
+            tests.apply_results(&merge_results(results));
+        }
+        let history = tests.history(slow);
+        assert_eq!(history.len(), HISTORY_LIMIT);
+        assert_eq!(history[0].duration, Duration::from_millis(2));
+        assert_eq!(history[9].duration, Duration::from_millis(11));
+        assert_eq!(history[9].state, TestState::Passed);
+        assert_eq!(history[9].started.as_deref(), Some("10:41:31"));
+        let failing = index_of(&tests, "Demo.Tests.SampleTests.Fails_WithExpectedActual");
+        assert_eq!(tests.history(failing)[0].state, TestState::Failed);
+
+        let relisted = tests.replaced_by(parse_list_tests(DEMO_LIST).unwrap());
+        assert_eq!(relisted.history(slow).len(), HISTORY_LIMIT);
+        let only_one = relisted.replaced_by(
+            parse_list_tests("Test run for x\nThe following Tests are available:\n    Demo.Tests.SampleTests.Slow_Test\n")
+                .unwrap(),
+        );
+        assert_eq!(only_one.history(0).len(), HISTORY_LIMIT);
+        assert_eq!(tests.history(usize::MAX), Vec::<&HistoryEntry>::new());
+    }
+
+    #[test]
+    fn a_result_for_a_test_the_list_does_not_have_leaves_no_history() {
+        let mut tests = project(EXPLORER_LIST);
+        tests.apply_results(&merge_results(parse_trx(DEMO_TRX).unwrap()));
+        assert!(
+            tests
+                .all_indices()
+                .iter()
+                .all(|index| tests.history(*index).is_empty())
+        );
+    }
+
+    #[test]
+    fn failed_only_shows_the_failed_tests_with_their_ancestors_open() {
+        let tests = demo_after_a_run();
+        let rows = visible_rows(&demo_views(&tests), &HashSet::new(), "", true);
+        let labels: Vec<String> = rows
+            .iter()
+            .map(|row| format!("{}{}", "  ".repeat(row.depth), row.label))
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "Demo.Tests",
+                "  Demo.Tests",
+                "    SampleTests",
+                "      Fails_WithExpectedActual",
+                "      Theory_OneFails",
+                "        (a: 2, b: 3)",
+                "      Throws_FromNestedCall",
+            ]
+        );
+        assert!(rows.iter().all(|row| row.summary.failed > 0));
+    }
+
+    #[test]
+    fn failed_only_combines_with_the_text_filter_and_shows_nothing_without_failures() {
+        let tests = demo_after_a_run();
+        let rows = visible_rows(&demo_views(&tests), &HashSet::new(), "theory", true);
+        assert_eq!(
+            rows.last().map(|row| row.label.as_str()),
+            Some("(a: 2, b: 3)")
+        );
+        assert_eq!(rows.len(), 5);
+        assert_eq!(
+            visible_rows(&demo_views(&tests), &HashSet::new(), "passes", true),
+            Vec::new(),
+            "a passing test matches the text but did not fail"
+        );
+        let untouched = project(DEMO_LIST);
+        assert_eq!(
+            visible_rows(&demo_views(&untouched), &HashSet::new(), "", true),
+            Vec::new()
+        );
+        let all = visible_rows(&demo_views(&tests), &HashSet::new(), "", false);
+        assert_eq!(
+            all.len(),
+            1,
+            "without the toggle the collapsed project is one row"
+        );
+    }
+
+    #[test]
+    fn short_test_name_keeps_the_arguments_whole() {
+        for (qualified, short) in [
+            (
+                "Demo.Tests.SampleTests.Fails_WithExpectedActual",
+                "Fails_WithExpectedActual",
+            ),
+            ("Ns.C.M", "M"),
+            ("Ns.C.M(a: 1, b: x.y)", "M(a: 1, b: x.y)"),
+            ("Equal_Ints", "Equal_Ints"),
+            ("Ns.C.M<System.Int32>(v: 1)", "M<System.Int32>(v: 1)"),
+            ("M<Int32>(v: 1)", "M<Int32>(v: 1)"),
+            ("", ""),
+        ] {
+            assert_eq!(short_test_name(qualified), short, "{qualified}");
+        }
+    }
+
+    #[test]
+    fn failed_only_with_a_project_that_matches_by_name_shows_nothing_without_failures() {
+        let untouched = project(DEMO_LIST);
+        // The project name matches the text filter, but nothing failed.
+        assert_eq!(
+            visible_rows(&demo_views(&untouched), &HashSet::new(), "demo", true),
+            Vec::new()
+        );
+        let tests = demo_after_a_run();
+        let rows = visible_rows(&demo_views(&tests), &HashSet::new(), "demo", true);
+        assert!(!rows.is_empty());
+        assert!(rows.iter().all(|row| row.summary.failed > 0));
     }
 }

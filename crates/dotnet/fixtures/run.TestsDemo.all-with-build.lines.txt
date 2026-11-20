@@ -1,0 +1,109 @@
+  Determining projects to restore...
+  All projects are up-to-date for restore.
+  Demo.Tests -> /Users/matheussantos/Projects/zed-dotnet-plan/fixtures/TestsDemo/Demo.Tests/bin/Debug/net11.0/Demo.Tests.dll
+Test run for /Users/matheussantos/Projects/zed-dotnet-plan/fixtures/TestsDemo/Demo.Tests/bin/Debug/net11.0/Demo.Tests.dll (.NETCoreApp,Version=v11.0)
+A total of 1 test files matched the specified pattern.
+[xUnit.net 00:00:00.00] xUnit.net VSTest Adapter v3.1.5+1b188a7b0a (64-bit .NET 11.0.0)
+[xUnit.net 00:00:00.03]   Discovering: Demo.Tests
+[xUnit.net 00:00:00.05]   Discovered:  Demo.Tests
+[xUnit.net 00:00:00.05]   Starting:    Demo.Tests
+[xUnit.net 00:00:00.07]       System.InvalidOperationException : boom from level 2
+[xUnit.net 00:00:00.07]       Stack Trace:
+[xUnit.net 00:00:00.07]         /Users/matheussantos/Projects/zed-dotnet-plan/fixtures/TestsDemo/Demo.Tests/SampleTests.cs(39,0): at Demo.Tests.SampleTests.Level2()
+[xUnit.net 00:00:00.07]         /Users/matheussantos/Projects/zed-dotnet-plan/fixtures/TestsDemo/Demo.Tests/SampleTests.cs(38,0): at Demo.Tests.SampleTests.Level1()
+[xUnit.net 00:00:00.07]         /Users/matheussantos/Projects/zed-dotnet-plan/fixtures/TestsDemo/Demo.Tests/SampleTests.cs(25,0): at Demo.Tests.SampleTests.Throws_FromNestedCall()
+[xUnit.net 00:00:00.07]            at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+[xUnit.net 00:00:00.07]            at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+[xUnit.net 00:00:00.10]       Expected a to be 3, but found 2.
+[xUnit.net 00:00:00.10]       Stack Trace:
+[xUnit.net 00:00:00.10]            at FluentAssertions.Execution.LateBoundTestFramework.Throw(String message)
+[xUnit.net 00:00:00.10]            at FluentAssertions.Execution.TestFrameworkProvider.Throw(String message)
+[xUnit.net 00:00:00.10]            at FluentAssertions.Execution.DefaultAssertionStrategy.HandleFailure(String message)
+[xUnit.net 00:00:00.10]            at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+[xUnit.net 00:00:00.10]            at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+[xUnit.net 00:00:00.10]            at FluentAssertions.Execution.AssertionScope.FailWith(String message, Object[] args)
+[xUnit.net 00:00:00.10]            at FluentAssertions.Numeric.NumericAssertions`2.Be(T expected, String because, Object[] becauseArgs)
+[xUnit.net 00:00:00.10]         /Users/matheussantos/Projects/zed-dotnet-plan/fixtures/TestsDemo/Demo.Tests/SampleTests.cs(36,0): at Demo.Tests.SampleTests.Theory_OneFails(Int32 a, Int32 b)
+[xUnit.net 00:00:00.10]            at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+[xUnit.net 00:00:00.10]            at System.Reflection.MethodBaseInvoker.InvokeDirectByRefWithFewArgs(Object obj, Span`1 copyOfArgs, BindingFlags invokeAttr)
+[xUnit.net 00:00:00.10]     Demo.Tests.SampleTests.Skipped_Test [SKIP]
+[xUnit.net 00:00:00.10]       demo skipped test
+[xUnit.net 00:00:00.10]       Expected actual to be the same string, but they differ at index 6:
+[xUnit.net 00:00:00.10]                ↓ (actual)
+[xUnit.net 00:00:00.10]         "hello world"
+[xUnit.net 00:00:00.10]         "hello there"
+[xUnit.net 00:00:00.10]                ↑ (expected).
+[xUnit.net 00:00:00.10]       Stack Trace:
+[xUnit.net 00:00:00.10]            at FluentAssertions.Execution.LateBoundTestFramework.Throw(String message)
+[xUnit.net 00:00:00.10]            at FluentAssertions.Execution.TestFrameworkProvider.Throw(String message)
+[xUnit.net 00:00:00.10]            at FluentAssertions.Execution.DefaultAssertionStrategy.HandleFailure(String message)
+[xUnit.net 00:00:00.10]            at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+[xUnit.net 00:00:00.10]            at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+[xUnit.net 00:00:00.10]            at FluentAssertions.Execution.AssertionScope.FailWith(String message)
+[xUnit.net 00:00:00.10]            at FluentAssertions.Primitives.StringEqualityStrategy.ValidateAgainstMismatch(IAssertionScope assertion, String subject, String expected)
+[xUnit.net 00:00:00.10]            at FluentAssertions.Primitives.StringValidator.Validate(String subject, String expected)
+[xUnit.net 00:00:00.10]            at FluentAssertions.Primitives.StringAssertions`1.Be(String expected, String because, Object[] becauseArgs)
+[xUnit.net 00:00:00.10]         /Users/matheussantos/Projects/zed-dotnet-plan/fixtures/TestsDemo/Demo.Tests/SampleTests.cs(21,0): at Demo.Tests.SampleTests.Fails_WithExpectedActual()
+[xUnit.net 00:00:00.10]            at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+[xUnit.net 00:00:00.10]            at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+[xUnit.net 00:00:00.10]       Output:
+[xUnit.net 00:00:00.10]         about to fail
+  Failed Demo.Tests.SampleTests.Throws_FromNestedCall [< 1 ms]
+  Error Message:
+   System.InvalidOperationException : boom from level 2
+  Stack Trace:
+     at Demo.Tests.SampleTests.Level2() in /Users/matheussantos/Projects/zed-dotnet-plan/fixtures/TestsDemo/Demo.Tests/SampleTests.cs:line 39
+   at Demo.Tests.SampleTests.Level1() in /Users/matheussantos/Projects/zed-dotnet-plan/fixtures/TestsDemo/Demo.Tests/SampleTests.cs:line 38
+   at Demo.Tests.SampleTests.Throws_FromNestedCall() in /Users/matheussantos/Projects/zed-dotnet-plan/fixtures/TestsDemo/Demo.Tests/SampleTests.cs:line 25
+   at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+  Failed Demo.Tests.SampleTests.Theory_OneFails(a: 2, b: 3) [28 ms]
+  Error Message:
+   Expected a to be 3, but found 2.
+  Stack Trace:
+     at FluentAssertions.Execution.LateBoundTestFramework.Throw(String message)
+   at FluentAssertions.Execution.TestFrameworkProvider.Throw(String message)
+   at FluentAssertions.Execution.DefaultAssertionStrategy.HandleFailure(String message)
+   at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+   at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+   at FluentAssertions.Execution.AssertionScope.FailWith(String message, Object[] args)
+   at FluentAssertions.Numeric.NumericAssertions`2.Be(T expected, String because, Object[] becauseArgs)
+   at Demo.Tests.SampleTests.Theory_OneFails(Int32 a, Int32 b) in /Users/matheussantos/Projects/zed-dotnet-plan/fixtures/TestsDemo/Demo.Tests/SampleTests.cs:line 36
+   at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+   at System.Reflection.MethodBaseInvoker.InvokeDirectByRefWithFewArgs(Object obj, Span`1 copyOfArgs, BindingFlags invokeAttr)
+  Passed Demo.Tests.SampleTests.Theory_OneFails(a: 1, b: 1) [< 1 ms]
+  Skipped Demo.Tests.SampleTests.Skipped_Test [1 ms]
+  Passed Demo.Tests.SampleTests.Passes_AndWritesOutput [< 1 ms]
+  Failed Demo.Tests.SampleTests.Fails_WithExpectedActual [1 ms]
+  Error Message:
+   Expected actual to be the same string, but they differ at index 6:
+         ↓ (actual)
+  "hello world"
+  "hello there"
+         ↑ (expected).
+  Stack Trace:
+     at FluentAssertions.Execution.LateBoundTestFramework.Throw(String message)
+   at FluentAssertions.Execution.TestFrameworkProvider.Throw(String message)
+   at FluentAssertions.Execution.DefaultAssertionStrategy.HandleFailure(String message)
+   at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+   at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+   at FluentAssertions.Execution.AssertionScope.FailWith(String message)
+   at FluentAssertions.Primitives.StringEqualityStrategy.ValidateAgainstMismatch(IAssertionScope assertion, String subject, String expected)
+   at FluentAssertions.Primitives.StringValidator.Validate(String subject, String expected)
+   at FluentAssertions.Primitives.StringAssertions`1.Be(String expected, String because, Object[] becauseArgs)
+   at Demo.Tests.SampleTests.Fails_WithExpectedActual() in /Users/matheussantos/Projects/zed-dotnet-plan/fixtures/TestsDemo/Demo.Tests/SampleTests.cs:line 21
+   at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+  Standard Output Messages:
+ about to fail
+
+
+[xUnit.net 00:00:04.11]   Finished:    Demo.Tests
+  Passed Demo.Tests.SampleTests.Slow_Test [4 s]
+Results File: /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R1/work/trx1/zed_net11.0_20261120104135.trx
+
+Total tests: 7
+     Passed: 3
+     Failed: 3
+    Skipped: 1
+ Total time: 4,3057 Seconds

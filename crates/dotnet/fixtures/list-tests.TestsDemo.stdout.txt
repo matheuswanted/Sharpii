@@ -1,0 +1,9 @@
+Test run for /Users/matheussantos/Projects/zed-dotnet-plan/fixtures/TestsDemo/Demo.Tests/bin/Debug/net11.0/Demo.Tests.dll (.NETCoreApp,Version=v11.0)
+The following Tests are available:
+    Demo.Tests.SampleTests.Passes_AndWritesOutput
+    Demo.Tests.SampleTests.Fails_WithExpectedActual
+    Demo.Tests.SampleTests.Throws_FromNestedCall
+    Demo.Tests.SampleTests.Skipped_Test
+    Demo.Tests.SampleTests.Slow_Test
+    Demo.Tests.SampleTests.Theory_OneFails(a: 1, b: 1)
+    Demo.Tests.SampleTests.Theory_OneFails(a: 2, b: 3)
