@@ -1,0 +1,7 @@
+Copied from /Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/R4 (the R4 design's recordings and expected values); that directory's SOURCES.txt
+has the exact command, source path and REAL / SYNTHETIC label of every file. Not copied: e1-readiness.timeline.json, e7-freshness.R.json (timing notes only).
+The expected-*.json files come from an independent python implementation (zed-dotnet-plan/design/proof/R4/reference.py); a mismatch in a test is a bug in the
+Rust, never a reason to edit them. shared-names.synthetic-source-tests.json and the frameworks.sources projects are SYNTHETIC (written by hand), the rest is REAL.
+stale.list-tests.stdout.txt
+    REAL `dotnet test --list-tests --no-build` of zed-dotnet-plan/reports/R4-scrutiny/round2/stale/Stale.Tests, built when the tests were in
+    `Stale.Tests.Orders.OrderTests`; the source was then renamed to `Stale.Tests.Purchasing.PurchaseOrderTests` without a rebuild.

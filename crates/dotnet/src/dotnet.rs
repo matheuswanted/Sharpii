@@ -10,6 +10,7 @@ mod project;
 mod route_template;
 mod solution;
 mod solution_tree;
+mod test_discovery;
 mod test_explorer;
 mod test_failure;
 mod test_filter;
@@ -54,9 +55,14 @@ pub use solution_tree::{
     ProjectFilesMode, RowKey, RowState, SolutionRow, TreeEntry, TreeEntryKind,
     planned_project_keys, solution_tree_rows,
 };
+pub use test_discovery::{
+    AttributeUse, MergedTest, SourceFile, SourceTest, SourceTests, TEST_ATTRIBUTES, TestLocation,
+    TestOrigin, assign_to_projects, attribute_spelling, merge_tests, merge_tests_after_edits,
+    scan_attribute_uses, source_tests, source_tests_per_project, without_attribute_suffix,
+};
 pub use test_explorer::{
     ExplorerRow, HISTORY_LIMIT, HistoryEntry, ProjectTests, ProjectView, RunPlan, Summary,
-    TestRowKey, TestState, format_duration, short_test_name, visible_rows,
+    TestRowKey, TestState, TreeSource, format_duration, short_test_name, visible_rows,
 };
 pub use test_failure::{ExpectedActual, FrameGroup, fold_frames, parse_expected_actual};
 pub use test_filter::{BuiltFilter, build_filter, escape_filter_value};

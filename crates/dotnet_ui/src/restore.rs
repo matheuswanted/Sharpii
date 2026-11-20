@@ -15,7 +15,7 @@ use workspace::{Workspace, notifications::NotificationId};
 
 use crate::build_problems::{BuildTarget, ToastAction, dismiss_toast, show_toast};
 
-const ROSLYN_SERVER_NAME: &str = "roslyn";
+pub(crate) const ROSLYN_SERVER_NAME: &str = "roslyn";
 
 pub(crate) struct RestorableProjects;
 

@@ -1,0 +1,4 @@
+Test run for /Users/matheussantos/Projects/zed-dotnet-plan/reports/R4-scrutiny/round2/stale/Stale.Tests/bin/Debug/net11.0/Stale.Tests.dll (.NETCoreApp,Version=v11.0)
+The following Tests are available:
+    Stale.Tests.Orders.OrderTests.Creates_An_Order
+    Stale.Tests.Orders.OrderTests.Cancels_An_Order

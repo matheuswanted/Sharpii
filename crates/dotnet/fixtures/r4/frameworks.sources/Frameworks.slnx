@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="Xunit.Shapes/Xunit.Shapes.csproj" />
+  <Project Path="NUnit.Shapes/NUnit.Shapes.csproj" />
+  <Project Path="MSTest.Shapes/MSTest.Shapes.csproj" />
+</Solution>

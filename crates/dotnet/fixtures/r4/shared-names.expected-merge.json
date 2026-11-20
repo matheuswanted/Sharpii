@@ -1,0 +1,62 @@
+[
+ {
+  "display_name": "Same_Name",
+  "namespace": [],
+  "class": "",
+  "method": "Same_Name",
+  "arguments": null,
+  "qualified": false,
+  "origin": "Listed"
+ },
+ {
+  "display_name": "Same_Rows(1)",
+  "namespace": [],
+  "class": "",
+  "method": "Same_Rows",
+  "arguments": "1",
+  "qualified": false,
+  "origin": "Listed"
+ },
+ {
+  "display_name": "Same_Rows(2)",
+  "namespace": [],
+  "class": "",
+  "method": "Same_Rows",
+  "arguments": "2",
+  "qualified": false,
+  "origin": "Listed"
+ },
+ {
+  "display_name": "Same_Name",
+  "namespace": [],
+  "class": "",
+  "method": "Same_Name",
+  "arguments": null,
+  "qualified": false,
+  "origin": "Listed"
+ },
+ {
+  "display_name": "Same_Rows(3)",
+  "namespace": [],
+  "class": "",
+  "method": "Same_Rows",
+  "arguments": "3",
+  "qualified": false,
+  "origin": "Listed"
+ },
+ {
+  "display_name": "NUnit.Shapes.SharedC.Only_In_Source",
+  "namespace": [
+   "NUnit",
+   "Shapes"
+  ],
+  "class": "SharedC",
+  "method": "Only_In_Source",
+  "arguments": null,
+  "qualified": true,
+  "origin": "SourceNotBuilt",
+  "path": "NUnit.Shapes/Shared.cs",
+  "line": 31,
+  "character": 16
+ }
+]

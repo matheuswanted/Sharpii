@@ -1,0 +1,6 @@
+{
+ "method": "textDocument/definition",
+ "note": "Roslyn 5.14 on a project that was never restored (design/proof/R4/out/e6/R.json): the attribute does not bind",
+ "result": [],
+ "error": null
+}

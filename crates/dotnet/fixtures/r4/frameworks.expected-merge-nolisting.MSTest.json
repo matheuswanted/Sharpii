@@ -1,0 +1,122 @@
+[
+ {
+  "display_name": "MSTest.Shapes.MSTestTests.Plain_Method",
+  "namespace": [
+   "MSTest",
+   "Shapes"
+  ],
+  "class": "MSTestTests",
+  "method": "Plain_Method",
+  "arguments": null,
+  "qualified": true,
+  "origin": "Source",
+  "path": "MSTest.Shapes/MSTestTests.cs",
+  "line": 8,
+  "character": 16
+ },
+ {
+  "display_name": "MSTest.Shapes.MSTestTests.Method_With_Category",
+  "namespace": [
+   "MSTest",
+   "Shapes"
+  ],
+  "class": "MSTestTests",
+  "method": "Method_With_Category",
+  "arguments": null,
+  "qualified": true,
+  "origin": "Source",
+  "path": "MSTest.Shapes/MSTestTests.cs",
+  "line": 12,
+  "character": 16
+ },
+ {
+  "display_name": "MSTest.Shapes.MSTestTests.Data_Rows",
+  "namespace": [
+   "MSTest",
+   "Shapes"
+  ],
+  "class": "MSTestTests",
+  "method": "Data_Rows",
+  "arguments": null,
+  "qualified": true,
+  "origin": "Source",
+  "path": "MSTest.Shapes/MSTestTests.cs",
+  "line": 17,
+  "character": 16
+ },
+ {
+  "display_name": "MSTest.Shapes.MSTestTests.Test_Method_With_Data_Row",
+  "namespace": [
+   "MSTest",
+   "Shapes"
+  ],
+  "class": "MSTestTests",
+  "method": "Test_Method_With_Data_Row",
+  "arguments": null,
+  "qualified": true,
+  "origin": "Source",
+  "path": "MSTest.Shapes/MSTestTests.cs",
+  "line": 21,
+  "character": 16
+ },
+ {
+  "display_name": "MSTest.Shapes.MSTestTests.Ignored_Method",
+  "namespace": [
+   "MSTest",
+   "Shapes"
+  ],
+  "class": "MSTestTests",
+  "method": "Ignored_Method",
+  "arguments": null,
+  "qualified": true,
+  "origin": "Source",
+  "path": "MSTest.Shapes/MSTestTests.cs",
+  "line": 25,
+  "character": 16
+ },
+ {
+  "display_name": "MSTest.Shapes.MSTestTests.Async_Method",
+  "namespace": [
+   "MSTest",
+   "Shapes"
+  ],
+  "class": "MSTestTests",
+  "method": "Async_Method",
+  "arguments": null,
+  "qualified": true,
+  "origin": "Source",
+  "path": "MSTest.Shapes/MSTestTests.cs",
+  "line": 28,
+  "character": 22
+ },
+ {
+  "display_name": "MSTest.Shapes.MSTestTests.Mentions_In_Body",
+  "namespace": [
+   "MSTest",
+   "Shapes"
+  ],
+  "class": "MSTestTests",
+  "method": "Mentions_In_Body",
+  "arguments": null,
+  "qualified": true,
+  "origin": "Source",
+  "path": "MSTest.Shapes/MSTestTests.cs",
+  "line": 31,
+  "character": 16
+ },
+ {
+  "display_name": "MSTest.Shapes.SecondMSTestClass.In_The_Second_Class",
+  "namespace": [
+   "MSTest",
+   "Shapes"
+  ],
+  "class": "SecondMSTestClass",
+  "method": "In_The_Second_Class",
+  "arguments": null,
+  "qualified": true,
+  "origin": "Source",
+  "path": "MSTest.Shapes/MSTestTests.cs",
+  "line": 42,
+  "character": 16
+ }
+]

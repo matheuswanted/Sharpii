@@ -1,6 +1,8 @@
 use std::collections::BTreeSet;
 
-use crate::{SourcePosition, SourceSymbol, SourceSymbolKind, TreeEntryKind};
+use crate::{
+    SourcePosition, SourceSymbol, SourceSymbolKind, SourceTest, TestLocation, TreeEntryKind,
+};
 
 /// Deterministic pseudo-random text for "never panics on garbage" tests.
 pub(crate) fn pseudo_random_text(length: usize, seed: u64) -> String {
@@ -58,6 +60,13 @@ pub(crate) fn msbuild_decode(text: &str) -> String {
 /// A `textDocument/documentSymbol` answer (hierarchical form) as `SourceSymbol`s. Kinds: 3 is a
 /// namespace, 5, 11 and 23 are class, interface and struct, 6 is a method.
 pub(crate) fn symbols_from_lsp_json(text: &str) -> Vec<SourceSymbol> {
+    let value: serde_json_lenient::Value =
+        serde_json_lenient::from_str(text).expect("fixture is JSON");
+    symbols_from_lsp_value(&value)
+}
+
+/// `symbols_from_lsp_json` for an answer that is already parsed.
+pub(crate) fn symbols_from_lsp_value(value: &serde_json_lenient::Value) -> Vec<SourceSymbol> {
     fn position(value: &serde_json_lenient::Value) -> SourcePosition {
         SourcePosition {
             line: value["line"].as_u64().unwrap_or_default() as u32,
@@ -76,18 +85,38 @@ pub(crate) fn symbols_from_lsp_json(text: &str) -> Vec<SourceSymbol> {
             kind,
             start: position(&value["range"]["start"]),
             end: position(&value["range"]["end"]),
+            selection_start: position(&value["selectionRange"]["start"]),
             children: value["children"]
                 .as_array()
                 .map(|children| children.iter().map(symbol).collect())
                 .unwrap_or_default(),
         }
     }
-    let value: serde_json_lenient::Value =
-        serde_json_lenient::from_str(text).expect("fixture is JSON");
     value
         .as_array()
         .map(|symbols| symbols.iter().map(symbol).collect())
         .unwrap_or_default()
+}
+
+/// The `[{fqn, path, line, character, display_name}]` files of `fixtures/r4` as `SourceTest`s.
+pub(crate) fn expected_source_tests(text: &str) -> Vec<SourceTest> {
+    let value: serde_json_lenient::Value =
+        serde_json_lenient::from_str(text).expect("fixture is JSON");
+    value
+        .as_array()
+        .expect("array")
+        .iter()
+        .map(|value| SourceTest {
+            fully_qualified_name: value["fqn"].as_str().unwrap_or_default().to_string(),
+            display_name: value["display_name"].as_str().map(str::to_string),
+            in_abstract_class: false,
+            location: TestLocation {
+                path: value["path"].as_str().unwrap_or_default().to_string(),
+                line: value["line"].as_u64().unwrap_or_default() as u32,
+                character: value["character"].as_u64().unwrap_or_default() as u32,
+            },
+        })
+        .collect()
 }
 
 /// Worktree entries for `paths`, ordered like the project panel's default sort: directories

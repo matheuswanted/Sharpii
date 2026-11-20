@@ -13,12 +13,13 @@ use collections::HashMap;
 use dap::DapRegistry;
 use dotnet::{
     BuildDiagnostic, DiscoveryFailure, ExplorerRow, ListedTest, NodeKind, ProjectFile,
-    ProjectTests, ProjectView, RunFailure, RunFailureKind, Solution, SourceLocation, Summary,
-    TestNode, TestResult, TestRowKey, TestState, command_line, compiler_errors, effective_solution,
-    find_declaration_in_text, find_solution_files, fold_frames, format_duration, is_host_abort,
-    is_test_run_start, merge_results, no_tests_ran_message, parse_discovery, parse_expected_actual,
-    parse_progress_line, parse_trx, process_ids, run_failure, short_test_name, stack_frames,
-    test_list_arguments, test_run_arguments, visible_rows,
+    ProjectTests, ProjectView, RunFailure, RunFailureKind, Solution, SourceLocation, SourceTest,
+    Summary, TestLocation, TestNode, TestResult, TestRowKey, TestState, TreeSource, command_line,
+    compiler_errors, effective_solution, find_declaration_in_text, find_solution_files,
+    fold_frames, format_duration, is_host_abort, is_test_run_start, merge_results,
+    no_tests_ran_message, parse_discovery, parse_expected_actual, parse_progress_line, parse_trx,
+    process_ids, run_failure, short_test_name, stack_frames, test_list_arguments,
+    test_run_arguments, visible_rows,
 };
 use editor::{Editor, EditorEvent};
 use fs::Fs;
@@ -43,6 +44,10 @@ use workspace::{
     notifications::NotificationId,
 };
 use worktree::Snapshot;
+
+use source_discovery::{
+    SourceDiscovery, SourceState, SourceUnavailable, source_activity, unavailable_reason,
+};
 
 use crate::{
     build_problems::show_toast,
@@ -206,6 +211,14 @@ struct ProjectEntry {
     name: String,
     discovery: Discovery,
     log: Option<ProcessLog>,
+    /// The tests the language server found in the project's source. `None` until a sweep read the
+    /// project (or when the server could not).
+    source: Option<Vec<SourceTest>>,
+    /// The tests `dotnet test --list-tests` printed, once a listing succeeded.
+    listing: Option<Vec<ListedTest>>,
+    /// Source tests that were deleted or renamed after the listing was made: the assembly still
+    /// has them, the source does not, so the merge gives them no row. A new listing clears it.
+    removed: Vec<SourceTest>,
 }
 
 /// The command a listing runs and where, as the log and the output view show them.
@@ -300,6 +313,7 @@ pub struct TestPanel {
     details: Entity<TestDetailsView>,
     details_target: Option<DetailsTarget>,
     details_height: Pixels,
+    source: SourceDiscovery,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -377,10 +391,18 @@ impl TestPanel {
                     }
                 }),
                 cx.subscribe(&project, |this, _, event, cx| match event {
-                    project::Event::WorktreeAdded(_)
-                    | project::Event::WorktreeRemoved(_)
-                    | project::Event::WorktreeUpdatedEntries(..) => {
+                    project::Event::WorktreeAdded(_) | project::Event::WorktreeRemoved(_) => {
                         this.refresh_solution(false, cx)
+                    }
+                    project::Event::WorktreeUpdatedEntries(worktree_id, updates) => {
+                        this.refresh_solution(false, cx);
+                        this.on_worktree_entries_updated(*worktree_id, updates, cx);
+                    }
+                    project::Event::LanguageServerAdded(_, name, worktree) => {
+                        this.on_language_server_added(name.0.as_ref(), *worktree, cx)
+                    }
+                    project::Event::LanguageServerRemoved(id) => {
+                        this.on_language_server_removed(*id, cx)
                     }
                     _ => {}
                 }),
@@ -421,6 +443,7 @@ impl TestPanel {
                 details,
                 details_target: None,
                 details_height: px(DEFAULT_DETAILS_HEIGHT),
+                source: SourceDiscovery::default(),
                 _subscriptions: subscriptions,
             };
             panel.refresh_solution(true, cx);
@@ -468,14 +491,17 @@ impl TestPanel {
             RunRequest::Row(TestRowKey::Project(path))
             | RunRequest::Row(TestRowKey::Node { project: path, .. }) => self
                 .discovery_of(path)
-                .is_some_and(|entry| matches!(entry.discovery, Discovery::Loading)),
+                .is_some_and(|entry| self.is_loading(entry)),
             RunRequest::All | RunRequest::Failed => {
-                self.is_discovering()
-                    && self
-                        .solution
-                        .iter()
-                        .flat_map(|solution| solution.projects.iter())
-                        .any(|entry| matches!(entry.discovery, Discovery::Loading))
+                let mut entries = self
+                    .solution
+                    .iter()
+                    .flat_map(|solution| solution.projects.iter());
+                (self.is_discovering()
+                    && entries
+                        .clone()
+                        .any(|entry| matches!(entry.discovery, Discovery::Loading)))
+                    || entries.any(|entry| self.waits_for_sweep(entry))
             }
         }
     }
@@ -499,6 +525,7 @@ impl TestPanel {
         for path in paths {
             self.discover(&path, false, cx);
         }
+        self.start_source_discovery(cx);
     }
 
     /// The first visible worktree with a solution file, its chosen (or first) solution, and the
@@ -562,6 +589,7 @@ impl TestPanel {
             self.discovery_task = None;
             self.discovery_kill = None;
             self.discovery_cancelled = false;
+            self.reset_source_discovery();
             self.drop_queued_runs(cx);
         }
         let Some(solution) = self.solution.as_mut() else {
@@ -587,6 +615,7 @@ impl TestPanel {
     fn forget_solution(&mut self, cx: &mut Context<Self>) {
         self.solution_choice = None;
         if self.solution.take().is_some() {
+            self.reset_source_discovery();
             self.selected = None;
             self.details_target = None;
             self.last_run_project = None;
@@ -642,13 +671,20 @@ impl TestPanel {
                         name: project.name,
                         discovery: Discovery::Loading,
                         log: None,
+                        source: None,
+                        listing: None,
+                        removed: Vec::new(),
                     });
                 }
             }
         }
         if self.discovery_started {
+            let changed = !previous.is_empty() || !to_discover.is_empty();
             for path in to_discover {
                 self.discover(&path, false, cx);
+            }
+            if changed {
+                self.start_source_discovery(cx);
             }
         }
         cx.notify();
@@ -853,16 +889,9 @@ impl TestPanel {
         let Some(entry) = self.project_mut(path) else {
             return;
         };
-        let previous = std::mem::replace(&mut entry.discovery, Discovery::Loading);
-        let first_listing = !matches!(previous, Discovery::Ready(_));
-        entry.discovery = Discovery::Ready(Box::new(match previous {
-            Discovery::Ready(previous) => previous.replaced_by(tests),
-            _ => ProjectTests::new(tests),
-        }));
-        if first_listing {
-            self.expanded.insert(TestRowKey::Project(path.to_string()));
-        }
-        cx.notify();
+        entry.listing = Some(tests);
+        entry.removed.clear();
+        self.rebuild_entry(path, cx);
     }
 
     /// A project that has a list keeps it and its last run's output, and the failure is a warning;
@@ -881,6 +910,15 @@ impl TestPanel {
             return;
         };
         let name = entry.name.clone();
+        let source_only = entry.listing.is_none()
+            && entry
+                .source
+                .as_ref()
+                .is_some_and(|source| !source.is_empty());
+        if source_only && matches!(failure, DiscoveryFailure::NeedsBuild) {
+            // The listing is just not available yet: the rows from source stand.
+            return cx.notify();
+        }
         if matches!(entry.discovery, Discovery::Ready(_)) {
             let reason = match &failure {
                 DiscoveryFailure::NeedsBuild => "the project is not built",
@@ -1749,12 +1787,12 @@ impl TestPanel {
             TestRowKey::Project(path) => path.clone(),
             TestRowKey::Node { project, .. } => project.clone(),
         };
-        let discovery = match self
-            .discovery_of(&project_path)
-            .map(|entry| &entry.discovery)
-        {
-            Some(Discovery::Ready(_)) => MenuDiscovery::Ready,
-            Some(Discovery::Loading) => MenuDiscovery::Listing,
+        let discovery = match self.discovery_of(&project_path) {
+            Some(ProjectEntry {
+                discovery: Discovery::Ready(_),
+                ..
+            }) => MenuDiscovery::Ready,
+            Some(entry) if self.is_loading(entry) => MenuDiscovery::Listing,
             _ => MenuDiscovery::NeedsBuild,
         };
         let can_run = self
@@ -1865,6 +1903,15 @@ impl TestPanel {
                 qualified_name,
             } => (project.clone(), *kind, qualified_name.clone()),
         };
+        if let Some(location) = self.recorded_location(&project_path, kind, &name) {
+            self.open_file(
+                PathBuf::from(&location.path),
+                Some(text::PointUtf16::new(location.line, location.character)),
+                window,
+                cx,
+            );
+            return;
+        }
         let Some((name, is_method)) = self.declaring_name(&project_path, kind, &name) else {
             return;
         };
@@ -1930,6 +1977,14 @@ impl TestPanel {
             .log_err();
         })
         .detach();
+    }
+
+    /// Where source discovery saw a method or a theory row declared.
+    fn recorded_location(&self, project: &str, kind: NodeKind, name: &str) -> Option<TestLocation> {
+        let Discovery::Ready(tests) = &self.discovery_of(project)?.discovery else {
+            return None;
+        };
+        tests.location_of(kind, name).cloned()
     }
 
     /// The name `find_declaration_in_text` looks for, and whether it is a method. A theory row is
@@ -2733,10 +2788,12 @@ impl TestPanel {
 
     fn activity_label(&self) -> Option<String> {
         let Some(run) = self.run.as_ref() else {
-            return self
-                .discovery_task
-                .is_some()
-                .then(|| "Listing tests…".to_string());
+            let listing_going = if self.source.state == SourceState::Discovering {
+                self.is_discovering()
+            } else {
+                self.discovery_task.is_some()
+            };
+            return source_activity(&self.source.state, listing_going).map(str::to_string);
         };
         let name = self.project_name(&run.project);
         let building = if run.phase == RunPhase::Building {
@@ -2950,6 +3007,11 @@ impl TestPanel {
 
     fn render_summary_strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let summary = self.total_summary()?;
+        let source_label = self.source_label();
+        let failure = match &self.source.state {
+            SourceState::Unavailable(SourceUnavailable::Failed(message)) => Some(message.clone()),
+            _ => None,
+        };
         Some(
             h_flex()
                 .id("test-summary")
@@ -2961,8 +3023,45 @@ impl TestPanel {
                 .border_color(cx.theme().colors().border_variant)
                 .tooltip(Tooltip::text(summary.describe()))
                 .child(counts(&summary))
+                .children(source_label.map(|label| {
+                    div()
+                        .id("test-source")
+                        .debug_selector(|| "source-label".into())
+                        .when_some(failure, |this, message| {
+                            this.tooltip(Tooltip::text(message))
+                        })
+                        .child(Label::new(label).size(LabelSize::Small).color(Color::Muted))
+                }))
                 .into_any_element(),
         )
+    }
+
+    /// Where the trees of the ready projects came from; the reason when the language server could
+    /// not give them.
+    fn source_label(&self) -> Option<String> {
+        let sources: Vec<TreeSource> = self
+            .solution
+            .iter()
+            .flat_map(|solution| solution.projects.iter())
+            .filter_map(|entry| match &entry.discovery {
+                Discovery::Ready(tests) => Some(tests.tree_source()),
+                _ => None,
+            })
+            .collect();
+        if sources.is_empty() {
+            return None;
+        }
+        if sources.iter().all(|source| *source == TreeSource::Source) {
+            return Some("from source (not built yet)".to_string());
+        }
+        if sources.iter().all(|source| *source == TreeSource::Listing) {
+            let reason = match &self.source.state {
+                SourceState::Unavailable(unavailable) => unavailable_reason(unavailable),
+                _ => "",
+            };
+            return Some(format!("from build{reason}"));
+        }
+        Some("from source and build".to_string())
     }
 
     fn render_filter(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -3148,6 +3247,26 @@ impl TestPanel {
         tests.result(*index)
     }
 
+    /// How many tests below a row exist in source only, with a listing that does not have them.
+    fn not_built_count(&self, key: &TestRowKey) -> usize {
+        let TestRowKey::Node {
+            project,
+            kind,
+            qualified_name,
+        } = key
+        else {
+            return 0;
+        };
+        let Some(Discovery::Ready(tests)) =
+            self.discovery_of(project).map(|entry| &entry.discovery)
+        else {
+            return 0;
+        };
+        tests
+            .find_node(*kind, qualified_name)
+            .map_or(0, |node| tests.not_built_count(&node.test_indices))
+    }
+
     fn discovery_of(&self, path: &str) -> Option<&ProjectEntry> {
         self.solution
             .as_ref()?
@@ -3164,16 +3283,29 @@ impl TestPanel {
         row: &ExplorerRow,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let not_built = self.not_built_count(&row.key);
         let row_counts = |row: &ExplorerRow| {
+            let mut tooltip = row.summary.describe();
+            if not_built > 0 && row.summary.total > 1 {
+                tooltip.push_str(&format!(" ({not_built} not built)"));
+            }
             div()
                 .id(("row-counts", index))
-                .tooltip(Tooltip::text(row.summary.describe()))
+                .tooltip(Tooltip::text(tooltip))
                 .child(counts(&row.summary))
                 .into_any_element()
         };
         let TestRowKey::Project(path) = &row.key else {
             return match self.leaf_result(&row.key) {
                 Some(result) if row.summary.total == 1 => duration_label(result.duration),
+                None if row.summary.total == 1 && not_built == 1 => div()
+                    .debug_selector(|| "not-built".into())
+                    .child(
+                        Label::new("not built")
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    )
+                    .into_any_element(),
                 _ => row_counts(row),
             };
         };
@@ -3182,12 +3314,7 @@ impl TestPanel {
         };
         match &entry.discovery {
             Discovery::Ready(_) => row_counts(row),
-            Discovery::Loading => Icon::new(IconName::LoadCircle)
-                .size(IconSize::Small)
-                .color(Color::Muted)
-                .with_rotate_animation(2)
-                .into_any_element(),
-            Discovery::NeedsBuild => {
+            Discovery::NeedsBuild if !self.is_loading(entry) => {
                 let path = path.clone();
                 Button::new("build-to-discover", "Build to discover")
                     .label_size(LabelSize::Small)
@@ -3195,6 +3322,11 @@ impl TestPanel {
                     .on_click(cx.listener(move |this, _, _, cx| this.discover(&path, true, cx)))
                     .into_any_element()
             }
+            Discovery::Loading | Discovery::NeedsBuild => Icon::new(IconName::LoadCircle)
+                .size(IconSize::Small)
+                .color(Color::Muted)
+                .with_rotate_animation(2)
+                .into_any_element(),
             Discovery::Failed(message) => {
                 let message = message.clone();
                 div()
@@ -3317,6 +3449,9 @@ pub(crate) fn state_icon(state: TestState) -> (IconName, Color) {
         TestState::Skipped => (IconName::Dash, Color::Muted),
     }
 }
+
+#[path = "test_source_discovery.rs"]
+mod source_discovery;
 
 #[cfg(test)]
 #[path = "test_panel_tests.rs"]

@@ -1,0 +1,29 @@
+[
+ {
+  "display_name": "Xunit.PackageMixed.MixedTests.Plain_Fact",
+  "namespace": [
+   "Xunit",
+   "PackageMixed"
+  ],
+  "class": "MixedTests",
+  "method": "Plain_Fact",
+  "arguments": null,
+  "qualified": true,
+  "origin": "Both",
+  "path": "Xunit.PackageMixed/Tests.cs",
+  "line": 8,
+  "character": 16
+ },
+ {
+  "display_name": "Xunit.PackageMixed.MixedTests.Package_Fact",
+  "namespace": [
+   "Xunit",
+   "PackageMixed"
+  ],
+  "class": "MixedTests",
+  "method": "Package_Fact",
+  "arguments": null,
+  "qualified": true,
+  "origin": "Listed"
+ }
+]

@@ -1,0 +1,16 @@
+Test run for /Users/matheussantos/Projects/zed-dotnet-plan/fixtures/Frameworks/NUnit.Shapes/bin/Debug/net11.0/NUnit.Shapes.dll (.NETCoreApp,Version=v11.0)
+The following Tests are available:
+    Derived_Test
+    Fixture_Attribute_Is_Optional
+    Explicit_Test
+    Mentions_In_Body
+    Nunit_Theory(True)
+    Nunit_Theory(False)
+    Plain_Test
+    Test_Case_Rows(1)
+    Test_Case_Rows(2)
+    Test_Case_Source(1)
+    Test_Case_Source(2)
+    Test_Case_With_Result(3)
+    Test_With_Category
+    In_An_Inner_Fixture

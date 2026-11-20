@@ -1,0 +1,7 @@
+Test run for ROOT/NUnit.Shapes/bin/Debug/net11.0/NUnit.Shapes.dll (.NETCoreApp,Version=v11.0)
+The following Tests are available:
+    Same_Name
+    Same_Rows(1)
+    Same_Rows(2)
+    Same_Name
+    Same_Rows(3)

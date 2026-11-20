@@ -25,6 +25,9 @@ pub struct SourceSymbol {
     pub kind: SourceSymbolKind,
     pub start: SourcePosition,
     pub end: SourcePosition,
+    /// Where the symbol's name starts: for a method with attributes, after the attribute lines
+    /// that `start` includes.
+    pub selection_start: SourcePosition,
     pub children: Vec<SourceSymbol>,
 }
 
@@ -557,6 +560,10 @@ mod tests {
                 line: end.0,
                 character: end.1,
             },
+            selection_start: SourcePosition {
+                line: start.0,
+                character: start.1,
+            },
             children,
         }
     }
@@ -862,6 +869,37 @@ mod tests {
                 let filter = target.filter();
                 assert!(filter.contains(name), "{filter} keeps {name} unescaped");
             }
+        }
+    }
+
+    #[test]
+    fn selection_start_is_the_method_name() {
+        // Real documentSymbol answer (see PHONE_SYMBOLS): a method with one attribute line starts
+        // on the attribute and has its name on the next line; one with several attribute lines has
+        // its name after all of them.
+        fn methods(symbols: &[SourceSymbol], into: &mut Vec<SourceSymbol>) {
+            for symbol in symbols {
+                if symbol.kind == SourceSymbolKind::Method {
+                    into.push(symbol.clone());
+                }
+                methods(&symbol.children, into);
+            }
+        }
+        let mut found = Vec::new();
+        methods(&symbols_from_lsp_json(PHONE_SYMBOLS), &mut found);
+        let one_attribute = found
+            .iter()
+            .find(|method| method.name.starts_with("ToCanonical_ShouldBeIdempotent"))
+            .expect("the fixture has the method");
+        assert_eq!(
+            one_attribute.selection_start.line,
+            one_attribute.start.line + 1
+        );
+        let several_attributes = found.first().expect("the fixture has methods");
+        assert!(several_attributes.selection_start.line > several_attributes.start.line + 1);
+        for method in &found {
+            assert!(method.selection_start > method.start);
+            assert!(method.selection_start <= method.end);
         }
     }
 }

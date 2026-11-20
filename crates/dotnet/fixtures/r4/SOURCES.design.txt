@@ -1,0 +1,64 @@
+R4 fixtures. Captured 2026-11-20 on macOS, Roslyn language server 5.14.0-1.26568.2 (the build the owner pins), dotnet SDK 11.0.100,
+`unset DOTNET_ROOT`. P = /Users/matheussantos/Projects/zed-dotnet-plan. D = P/design. T = /Users/matheussantos/Projects/zed-dotnet-target
+(read only). F = P/fixtures/Frameworks (new, SYNTHETIC, written by this stage: three tiny real test projects).
+The developer copies what the Rust tests include into crates/dotnet/fixtures (same practice as W1/W4 fixtures) and names the source in a comment.
+Every script below is in D/proof/R4 (throwaway python, not part of the fork). "ROOT" in a fixture stands for the solution root (T or F), the
+only rewrite applied (`file://ROOT/...` and `ROOT/...`); `file:///var/folders/.../MetadataAsSource/...` URIs are real and left alone.
+
+== Real: answers of Roslyn for the discovery recipe on F (45 test methods in three frameworks) =================================
+frameworks.exchange.json   42 exchanges {method, params, result, error} in the order the recipe sent them
+    cd D/proof/R4 && python3 record_fixtures.py frameworks
+    (a recording wrapper around lsp.py's `request`; discover.py is the recipe: text scan for the first usage of each attribute name per
+    project, `textDocument/definition` on it, `textDocument/references` + `textDocument/implementation` on the type found, then
+    `textDocument/documentSymbol` for every file with a hit). `detail` and `glyph` were dropped from the documentSymbol nodes (size).
+frameworks.list-tests.{Xunit,NUnit,MSTest}.stdout.txt   Real `dotnet test <project> --list-tests --no-build --tl:off` of the three projects
+    cd F && dotnet build Frameworks.slnx && dotnet test Xunit.Shapes/Xunit.Shapes.csproj --list-tests --no-build --tl:off   (28 / 14 / 9 rows)
+    NUnit and MSTest print NO namespace and NO class (`Plain_Test`, `Test_Case_Rows(1)`, `Data_Rows (1)`): see design 2.2 fact 6.
+frameworks.sources/        copy of F's .cs, .csproj, .slnx and the .editorconfig of Xunit.Shapes (the fake file system of the tests holds these)
+frameworks.expected-scan.json, frameworks.expected-source-tests.json, frameworks.expected-merge.{Xunit,NUnit,MSTest}.json,
+frameworks.expected-merge-nolisting.{Xunit,NUnit,MSTest}.json
+    EXPECTED values written by an independent python implementation of the pure functions (D/proof/R4/reference.py): `python3 reference.py`.
+    The Rust unit tests compare against them; a mismatch is a bug in the Rust or in the design, never to be fixed by editing these files.
+
+== Real: the same recipe on fixtures/TestsDemo (xunit 2.9.3: 6 methods, one theory with 2 rows) ==============================
+testsdemo.exchange.json, testsdemo.expected-source-tests.json, testsdemo.expected-merge.json, testsdemo.sources/
+    cd D/proof/R4 && python3 record_fixtures.py testsdemo && python3 reference.py   (listing: crates/dotnet/fixtures/list-tests.TestsDemo.stdout.txt, 7 rows)
+
+== Real: the same recipe on T (UnitTest + IntegrationTest: 3490 distinct test methods, 1144 + 2942 listed rows) ======================
+target.exchange.full.json   350 exchanges, 2.4 MB: definition (4), implementation (3), references (3: Fact 3255, Theory 237, LoadTestFact 2+),
+                            documentSymbol (340 files).  cd D/proof/R4 && python3 record_fixtures.py target && python3 trim_target.py
+target.exchange.trimmed.json  the same cut to six files (AuthorizationStoreTest, EmailServiceCanSendToTest, CheckDuplicateVendorCommandHandlerTest,
+                            PhoneNumberUtilsTest, ManagersTest, LoadTestFactAttribute): 16 exchanges. For the gpui tests.
+target.expected-source-tests.trimmed.json   the 47 test methods of those six files (from the full recording; all of them are in the listing)
+target.list-tests.trimmed.stdout.txt        the 70 real listing lines of those 47 methods (from `dotnet test ... --list-tests --no-build` in T)
+target.expected-merge-summary.json          merge of the full source set with the listings crates/dotnet/fixtures/list-tests.{UnitTest,IntegrationTest}.stdout.txt
+                                            (identical to a fresh listing, checked with diff): every row is `Both`, none `Source`, none `Listed`.
+The full listings are NOT copied here: crates/dotnet/fixtures/list-tests.UnitTest.stdout.txt and list-tests.IntegrationTest.stdout.txt are the same
+files (source D/fixtures/W4/list-tests.{UnitTest,IntegrationTest}.stdout.txt).
+
+== Real: small answers ==============================================================================================================
+unrestored.definition.json   `definition` on `[Fact]` in a copy of F/../TestsDemo without obj/ (never restored): []  (python3 e6_unbuilt.py work/TestsDemo-unbuilt out/e6)
+method-not-found.error.json  the JSON-RPC error of a method Roslyn does not implement (textDocument/declaration)   (python3 e3_type_position.py ...)
+e1-readiness.timeline.json   first four rows of the readiness probe on T: python3 e1_ready.py T out/e1 (first request answered 11.69 s after the start; the
+                             requests were already waiting from 0.4 s; workspace/projectInitializationComplete came at 2.26 s without any file open)
+e7-freshness.R.json          python3 e7_fresh.py work/Frameworks out/e7: edits of a closed file are seen 0.27 s after workspace/didChangeWatchedFiles and NOT
+                             without it; a new file answers documentSymbol at once but is absent from `references`; an open buffer's didChange is seen in 0.04 s
+
+== Design revision 1 (2026-11-20, after the design gate) =========================================================================
+frameworks.expected-merge.{Xunit,NUnit,MSTest}.json, frameworks.expected-merge-nolisting.{Xunit,NUnit,MSTest}.json, testsdemo.expected-merge.json   REGENERATED by
+    `python3 reference.py` under the new merge rule (design 5.4): a listed row that matches one source method takes the SOURCE namespace, class and method (display name and
+    arguments stay the listed row's, `qualified` true). Every row now has display_name, namespace, class, method, arguments, qualified, origin, path, line, character (the old `fqn`
+    field is gone: it is namespace + class + method). Checked against the previous files: same rows in the same order, same display names, origins and locations, and the new
+    identity joined equals the old `fqn` for every matched row. frameworks.expected-scan.json, *.expected-source-tests.json and target.expected-merge-summary.json are byte-identical (cmp).
+shared-names.list-tests.NUnit.stdout.txt   Real `dotnet test NUnit.Shapes/NUnit.Shapes.csproj --list-tests --no-build --tl:off` of D/proof/R4/work/Shared (two NUnit
+    fixtures, `SharedA` and `SharedB`, each with `Same_Name` and `Same_Rows`; the root path is replaced by ROOT). It prints `Same_Name` twice and hides the class.
+shared-names.synthetic-source-tests.json   SYNTHETIC: the five source tests discovery would give for that project (no Roslyn recording was made for it).
+shared-names.expected-merge.json           python3 reference.py: the 5 listed rows stay `Listed` and unqualified, the 4 source tests they cover are hidden,
+    `SharedC.Only_In_Source` is the one `SourceNotBuilt` row.
+D/proof/R4/out/e14-filter-plans.tsv         the run plans `build_filter` gives for every node of the merged NUnit, MSTest and Xunit rows (after) and of the listing alone (before),
+    from the throwaway test D/proof/R4/rust/r4_filter_probe_tests.rs.txt (`dn test dotnet r4_probe`, file removed afterwards).
+D/proof/R4/work/PackageAttr, work/PackageAttrLib   a test project whose `[LibFact]` derives from FactAttribute inside a DLL that is NOT part of the solution
+    (stands for `[SkippableFact]`); `python3 e15_package_attr.py D/proof/R4/work/PackageAttr out/e15` -> out/e15/R.json.
+packageattr.exchange.json, packageattr.sources/, packageattr.list-tests.Xunit.stdout.txt, packageattr.expected-source-tests.json, packageattr.expected-merge.json
+    REAL, recorded with `cd D/proof/R4 && python3 record_fixtures.py packageattr && python3 reference.py` on D/proof/R4/work/PackageAttr (4 exchanges: definition, references, implementation = [],
+    documentSymbol). Source discovery finds `Plain_Fact` only; the listing has `Package_Fact` too; the merge has one `Both` and one `Listed` row (design P14).

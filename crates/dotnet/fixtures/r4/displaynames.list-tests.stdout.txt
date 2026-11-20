@@ -1,0 +1,9 @@
+Test run for /Users/matheussantos/Projects/zed-dotnet-plan/reports/R4-scrutiny/probe/Probe.Tests/bin/Debug/net11.0/Probe.Tests.dll (.NETCoreApp,Version=v11.0)
+The following Tests are available:
+    Adds (positive)
+    Divides (by two)(value: 4)
+    Divides (by two)(value: 6)
+    Pricing.Discount.Applies
+    Pricing.Discount.Rejects
+    Probe.Tests.DisplayNameTests.Plain
+    Probe.Tests.DisplayNameTests.Plain_Two
