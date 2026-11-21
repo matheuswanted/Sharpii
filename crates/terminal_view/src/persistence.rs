@@ -64,7 +64,10 @@ fn serialize_pane(pane: &Entity<Pane>, active: bool, cx: &mut App) -> Serialized
         .items()
         .filter_map(|item| {
             let terminal_view = item.act_as::<TerminalView>(cx)?;
-            if terminal_view.read(cx).terminal().read(cx).task().is_some() {
+            // dotnet-fork: a read-only tab only shows text (the Tests result pane); restoring it would start a shell
+            if terminal_view.read(cx).terminal().read(cx).task().is_some()
+                || terminal_view.read(cx).is_read_only()
+            {
                 None
             } else {
                 let id = item.item_id().as_u64();
@@ -539,5 +542,37 @@ impl TerminalDb {
             FROM terminals
             WHERE item_id = ? AND workspace_id = ?
         }
+    }
+}
+
+// dotnet-fork:
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+
+    use super::serialize_pane;
+    use crate::tests::{add_display_only_terminal, init_test_with_window};
+
+    #[gpui::test]
+    async fn a_read_only_terminal_view_is_not_serialised_with_the_panel(cx: &mut TestAppContext) {
+        let (project, _workspace, window_handle) = init_test_with_window(cx).await;
+        let (pane, _terminal, _view) =
+            add_display_only_terminal(&project, window_handle, false, false, cx);
+        let (_same_pane, _read_only_terminal, read_only_view) =
+            add_display_only_terminal(&project, window_handle, false, true, cx);
+
+        let serialized = cx.update(|cx| serialize_pane(&pane, true, cx));
+
+        assert_eq!(
+            serialized.children.len(),
+            1,
+            "only the view that can be restored as a terminal is saved"
+        );
+        assert!(
+            !serialized
+                .children
+                .contains(&read_only_view.entity_id().as_u64()),
+            "the read-only view is not saved"
+        );
     }
 }

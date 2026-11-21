@@ -1,25 +1,22 @@
-use std::{
-    collections::{HashMap, HashSet},
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::path::PathBuf;
 
 use anyhow::{Context as _, Result, anyhow};
 use dap::{DapRegistry, debugger_settings::DebuggerSettings};
 use dotnet::{
-    SourcePosition, SourceSymbol, SourceSymbolKind, TestTarget, nearest_project, process_ids,
-    test_arguments, test_target_at,
+    SourcePosition, SourceSymbol, SourceSymbolKind, TestTarget, nearest_project,
+    test_target_with_row,
 };
-use editor::ClientCommandRequest;
-use gpui::{App, AsyncWindowContext, Entity, SharedString, Window};
+use editor::{ClientCommandRequest, Editor};
+use gpui::{App, AsyncWindowContext, Context, Entity, SharedString, Window};
 use language::{Buffer, SymbolKind};
-use project::{DocumentSymbol, TaskSourceKind, WorktreeId};
+use project::{DocumentSymbol, Project, WorktreeId};
 use settings::{DotnetDebugAdapter, Settings as _};
-use task::{DebugScenario, SaveStrategy, ShellKind, TaskContext, TaskTemplate};
+use task::{DebugScenario, SaveStrategy, ShellKind};
 use terminal::{TaskStatus, Terminal};
-use terminal_view::terminal_panel::TerminalPanel;
 use util::get_system_shell;
 use workspace::{Toast, Workspace, notifications::NotificationId};
+
+use crate::test_panel::{RunRequest, TestPanel};
 
 const TEST_COMMAND: &str = "dotnet.test.run";
 
@@ -40,11 +37,7 @@ fn installed_debug_adapter(cx: &mut App) -> Result<&'static str> {
     Ok(adapter)
 }
 
-const POLL_INTERVAL: Duration = Duration::from_millis(250);
-const SESSION_ENDED_GRACE: Duration = Duration::from_secs(1);
-const RECENT_LINES: usize = 100;
-
-struct TestLensError;
+pub(crate) struct TestLensError;
 
 pub(crate) fn handle_client_command(
     request: &ClientCommandRequest,
@@ -60,16 +53,39 @@ pub(crate) fn handle_client_command(
         .and_then(|argument| argument.get("attachDebugger"))
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false);
-    let workspace = request.workspace.clone();
-    let buffer = request.buffer.clone();
     // The anchor is read now, together with the symbol request, so both describe the buffer as it
     // is at the click, even when it was edited after the lens was fetched.
-    let point = text::ToPointUtf16::to_point_utf16(&request.position, buffer.read(cx));
+    let point = text::ToPointUtf16::to_point_utf16(&request.position, request.buffer.read(cx));
     let position = SourcePosition {
         line: point.row,
         character: point.column,
     };
-    let project = workspace.read(cx).project().clone();
+    let project = request.workspace.read(cx).project().clone();
+    run_test_at(
+        &request.workspace,
+        project,
+        &request.buffer,
+        position,
+        debug,
+        window,
+        cx,
+    );
+    true
+}
+
+/// Runs (or debugs) the test or class at `position` through the Tests panel: the same engine,
+/// queue and state as a run started in the panel. The panel need not be open.
+pub(crate) fn run_test_at(
+    workspace: &Entity<Workspace>,
+    project: Entity<Project>,
+    buffer: &Entity<Buffer>,
+    position: SourcePosition,
+    debug: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let workspace = workspace.clone();
+    let buffer = buffer.clone();
     let symbols = project.update(cx, |project, cx| project.document_symbols(&buffer, cx));
     window
         .spawn(cx, async move |cx| {
@@ -96,7 +112,97 @@ pub(crate) fn handle_client_command(
             }
         })
         .detach();
-    true
+}
+
+/// The `RunTestAtCursor` and `DebugTestAtCursor` actions: the test the cursor of the active editor
+/// is in. Called inside an update of the workspace.
+pub(crate) fn run_test_at_cursor(
+    workspace: &mut Workspace,
+    debug: bool,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let Some((buffer, position)) = cursor_of_active_editor(workspace, cx) else {
+        return show_lens_toast(workspace, "There is no test under the cursor", cx);
+    };
+    let project = workspace.project().clone();
+    run_test_at(&cx.entity(), project, &buffer, position, debug, window, cx);
+}
+
+/// The `RevealInTestsPanel` action: selects the test under the cursor in the tree.
+pub(crate) fn reveal_in_tests_panel(
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let Some((buffer, position)) = cursor_of_active_editor(workspace, cx) else {
+        return show_lens_toast(workspace, "There is no test under the cursor", cx);
+    };
+    let project = workspace.project().clone();
+    let symbols = project.update(cx, |project, cx| project.document_symbols(&buffer, cx));
+    cx.spawn_in(window, async move |workspace, cx| {
+        let result = async {
+            let symbols = symbols.await?;
+            workspace.update_in(cx, |workspace, window, cx| {
+                let resolved =
+                    resolve_test_run(workspace, buffer.read(cx), position, &symbols, cx)?;
+                let panel = workspace
+                    .panel::<TestPanel>(cx)
+                    .context("The test explorer is not set up")?;
+                let key = resolved.key();
+                let found = panel.update(cx, |panel, cx| panel.reveal(&key, window, cx));
+                if found {
+                    workspace.focus_panel::<TestPanel>(window, cx);
+                } else {
+                    show_lens_toast(workspace, "That test is not in the Tests panel yet", cx);
+                }
+                anyhow::Ok(())
+            })?
+        }
+        .await;
+        if let Err(error) = result {
+            workspace
+                .update(cx, |workspace, cx| {
+                    show_lens_toast(workspace, &format!("{error:#}"), cx)
+                })
+                .ok();
+        }
+    })
+    .detach();
+}
+
+fn show_lens_toast(workspace: &mut Workspace, message: &str, cx: &mut Context<Workspace>) {
+    workspace.show_toast(
+        Toast::new(
+            NotificationId::unique::<TestLensError>(),
+            message.to_string(),
+        )
+        .autohide(),
+        cx,
+    );
+}
+
+/// The singleton buffer of the active editor and where its cursor is.
+fn cursor_of_active_editor(
+    workspace: &Workspace,
+    cx: &mut Context<Workspace>,
+) -> Option<(Entity<Buffer>, SourcePosition)> {
+    let editor = workspace.active_item_as::<Editor>(cx)?;
+    let buffer = editor.read(cx).buffer().read(cx).as_singleton()?;
+    let point = editor.update(cx, |editor, cx| {
+        let snapshot = editor.display_snapshot(cx);
+        editor
+            .selections
+            .newest::<text::PointUtf16>(&snapshot)
+            .head()
+    });
+    Some((
+        buffer,
+        SourcePosition {
+            line: point.row,
+            character: point.column,
+        },
+    ))
 }
 
 async fn run_or_debug(
@@ -107,59 +213,69 @@ async fn run_or_debug(
     debug: bool,
     cx: &mut AsyncWindowContext,
 ) -> Result<()> {
-    let (target, project_file, worktree_id) = workspace.read_with(cx, |workspace, cx| {
+    let resolved = workspace.read_with(cx, |workspace, cx| {
         resolve_test_run(workspace, buffer.read(cx), position, symbols, cx)
     })?;
-    let shell_kind = workspace.read_with(cx, |workspace, cx| task_shell_kind(workspace, cx));
-
-    let template = test_task_template(&target, &project_file, debug, shell_kind);
-    let source_kind = TaskSourceKind::AbsPath {
-        id_base: "dotnet-test-lens".into(),
-        abs_path: project_file,
-    };
-    let resolved = template
-        .resolve_task(&source_kind.to_id_base(), &TaskContext::default())
-        .context("Could not resolve the test task")?;
-
-    if !debug {
-        workspace.update_in(cx, |workspace, window, cx| {
-            workspace.schedule_resolved_task(source_kind, resolved, false, window, cx);
-        })?;
-        return Ok(());
+    if debug {
+        cx.update(|_, cx| installed_debug_adapter(cx))??;
     }
-
-    let adapter = cx.update(|_, cx| installed_debug_adapter(cx))??;
     Workspace::save_for_task(&workspace.downgrade(), SaveStrategy::All, cx).await;
-    let terminal_panel = workspace
-        .read_with(cx, |workspace, cx| workspace.panel::<TerminalPanel>(cx))
-        .context("The terminal panel is not available")?;
-    let terminal = terminal_panel
-        .update_in(cx, |panel, window, cx| {
-            panel.spawn_task(&resolved.resolved, window, cx)
-        })?
-        .await?;
-    attach_to_test_hosts(
-        adapter,
-        &terminal,
-        workspace,
-        &target.short_name(),
-        buffer,
-        worktree_id,
-        cx,
-    )
-    .await
+    let panel = workspace
+        .read_with(cx, |workspace, cx| workspace.panel::<TestPanel>(cx))
+        .context("The test explorer is not set up")?;
+    panel.update_in(cx, |panel, window, cx| {
+        let key = resolved.key();
+        panel.note_anchor(resolved.file, resolved.row, key, cx);
+        panel.start_run(
+            RunRequest::Target {
+                project: resolved.project,
+                target: resolved.target,
+            },
+            debug,
+            window,
+            cx,
+        );
+    })?;
+    Ok(())
 }
 
-/// The test a lens stands for, the project file that builds it, and the worktree of the file.
+/// The test a lens stands for and where it is.
+#[derive(Debug)]
+struct ResolvedTest {
+    target: TestTarget,
+    /// The project file relative to the worktree, `/` separators: how the Tests panel names it.
+    project: String,
+    #[allow(dead_code)]
+    worktree_id: WorktreeId,
+    /// The file the lens is in and the row of the test's name in it.
+    file: PathBuf,
+    row: u32,
+}
+
+impl ResolvedTest {
+    /// The row of the Tests panel's tree this test is.
+    fn key(&self) -> dotnet::TestRowKey {
+        dotnet::TestRowKey::Node {
+            project: self.project.clone(),
+            kind: match self.target {
+                TestTarget::Method { .. } => dotnet::NodeKind::Method,
+                TestTarget::Class { .. } => dotnet::NodeKind::Class,
+            },
+            qualified_name: self.target.fully_qualified_name().to_string(),
+        }
+    }
+}
+
 fn resolve_test_run(
     workspace: &Workspace,
     buffer: &Buffer,
     position: SourcePosition,
     symbols: &[DocumentSymbol],
     cx: &App,
-) -> Result<(TestTarget, PathBuf, WorktreeId)> {
+) -> Result<ResolvedTest> {
     let symbols: Vec<SourceSymbol> = symbols.iter().map(source_symbol).collect();
-    let target = test_target_at(&symbols, position).context("No test found at this code lens")?;
+    let (target, row) =
+        test_target_with_row(&symbols, position).context("No test found at this code lens")?;
 
     let file = buffer.file().context("The buffer has no file")?;
     let worktree_id = file.worktree_id(cx);
@@ -177,7 +293,13 @@ fn resolve_test_run(
     let file_path = file.path().as_unix_str();
     let project_path = nearest_project(file_path, &project_paths)
         .with_context(|| format!("No .csproj found above {file_path}"))?;
-    Ok((target, snapshot.abs_path().join(project_path), worktree_id))
+    Ok(ResolvedTest {
+        target,
+        project: project_path.to_string(),
+        worktree_id,
+        file: snapshot.abs_path().join(file_path),
+        row,
+    })
 }
 
 /// The kind of the shell that will run a task: the remote shell for a remote project, else the
@@ -203,105 +325,6 @@ pub(crate) fn quote_arguments(arguments: Vec<String>, shell_kind: ShellKind) -> 
         .collect()
 }
 
-fn test_task_template(
-    target: &TestTarget,
-    project_file: &Path,
-    debug: bool,
-    shell_kind: ShellKind,
-) -> TaskTemplate {
-    let arguments = quote_arguments(
-        test_arguments(&project_file.to_string_lossy(), target, debug),
-        shell_kind,
-    );
-    TaskTemplate {
-        label: format!(
-            "{} {}",
-            if debug { "Debug" } else { "Run" },
-            target.short_name()
-        ),
-        command: "dotnet".to_string(),
-        args: arguments,
-        env: if debug {
-            HashMap::from_iter([("VSTEST_HOST_DEBUG".to_string(), "1".to_string())])
-        } else {
-            HashMap::default()
-        },
-        cwd: project_file
-            .parent()
-            .map(|directory| directory.to_string_lossy().into_owned()),
-        save: SaveStrategy::All,
-        ..TaskTemplate::default()
-    }
-}
-
-/// `VSTEST_HOST_DEBUG=1` makes each test host print its process id and wait. This reads the end of
-/// the terminal's text until the task ends and starts one attach session per id. If every session
-/// it started has ended while the task still runs, the host is left waiting: that is reported.
-async fn attach_to_test_hosts(
-    adapter: &'static str,
-    terminal: &gpui::WeakEntity<Terminal>,
-    workspace: &Entity<Workspace>,
-    label: &str,
-    buffer: &Entity<Buffer>,
-    worktree_id: WorktreeId,
-    cx: &mut AsyncWindowContext,
-) -> Result<()> {
-    let mut attached: Vec<u32> = Vec::new();
-    let sessions_before = live_debug_sessions(workspace, cx);
-    let mut sessions_started: Vec<u32> = Vec::new();
-    loop {
-        let Some(terminal) = terminal.upgrade() else {
-            return Ok(());
-        };
-        let (recent_output, running) = terminal.read_with(cx, |terminal, _| {
-            (
-                terminal.last_n_non_empty_lines(RECENT_LINES).join("\n"),
-                task_is_running(terminal),
-            )
-        });
-        for process_id in process_ids(&recent_output) {
-            if attached.contains(&process_id) {
-                continue;
-            }
-            attached.push(process_id);
-            let scenario = attach_scenario(adapter, label, process_id);
-            let buffer = buffer.clone();
-            workspace.update_in(cx, |workspace, window, cx| {
-                workspace.start_debug_session(
-                    scenario,
-                    TaskContext::default().into(),
-                    Some(buffer),
-                    Some(worktree_id),
-                    window,
-                    cx,
-                );
-            })?;
-        }
-        if !running {
-            break;
-        }
-        if !attached.is_empty() {
-            let live = live_debug_sessions(workspace, cx);
-            if debug_sessions_ended(&sessions_before, &mut sessions_started, &live) {
-                cx.background_executor().timer(SESSION_ENDED_GRACE).await;
-                if terminal.read_with(cx, |terminal, _| task_is_running(terminal)) {
-                    return Err(anyhow!(
-                        "The debug session ended, but the test host may still be waiting for a debugger. Check the terminal tab, stop the run and try Debug again."
-                    ));
-                }
-                break;
-            }
-        }
-        cx.background_executor().timer(POLL_INTERVAL).await;
-    }
-    if attached.is_empty() {
-        return Err(anyhow!(
-            "No debugger was attached: the test run ended before a test host started. See the terminal for the build or test output."
-        ));
-    }
-    Ok(())
-}
-
 /// Attaches `adapter` to a running test host.
 pub(crate) fn attach_scenario(
     adapter: &'static str,
@@ -321,37 +344,6 @@ pub(crate) fn task_is_running(terminal: &Terminal) -> bool {
     terminal
         .task()
         .is_some_and(|task| task.status == TaskStatus::Running)
-}
-
-/// Ids of the debug sessions of the workspace's project that have not terminated.
-fn live_debug_sessions(workspace: &Entity<Workspace>, cx: &AsyncWindowContext) -> HashSet<u32> {
-    workspace.read_with(cx, |workspace, cx| {
-        workspace
-            .project()
-            .read(cx)
-            .dap_store()
-            .read(cx)
-            .sessions()
-            .map(|session| session.read(cx))
-            .filter(|session| !session.is_terminated())
-            .map(|session| session.session_id().0)
-            .collect::<HashSet<u32>>()
-    })
-}
-
-/// Remembers in `started` the sessions that appeared since `before`; true once there is at least
-/// one and none of them is live any more.
-fn debug_sessions_ended(
-    before: &HashSet<u32>,
-    started: &mut Vec<u32>,
-    live: &HashSet<u32>,
-) -> bool {
-    for id in live {
-        if !before.contains(id) && !started.contains(id) {
-            started.push(*id);
-        }
-    }
-    !started.is_empty() && started.iter().all(|id| !live.contains(id))
 }
 
 fn source_symbol(symbol: &DocumentSymbol) -> SourceSymbol {
@@ -383,26 +375,18 @@ fn source_position(point: text::PointUtf16) -> SourcePosition {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        cell::RefCell,
-        rc::Rc,
-        sync::{Arc, Mutex},
-    };
+    use std::sync::{Arc, Mutex};
 
     use futures::StreamExt as _;
-    use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext};
+    use gpui::{Entity, TestAppContext, VisualTestContext};
     use language::{FakeLspAdapter, Language, LanguageConfig, LanguageMatcher};
     use project::{FakeFs, Project};
     use serde_json::json;
-    use task::{DebugScenario, SpawnInTerminal};
-    use util::{path, paths::PathStyle};
+    use util::path;
     use workspace::{AppState, MultiWorkspace};
 
     use super::*;
-    use crate::test_support::{
-        AdapterStandIn, RecordingDebuggerProvider, RecordingTerminalProvider, argv_through_shell,
-        select_dotnet_adapter,
-    };
+    use crate::test_support::{AdapterStandIn, RecordingDebuggerProvider, select_dotnet_adapter};
 
     // Real: Roslyn LS 5.14 answers for VendorSmart.Core.Api.UnitTest/Utils/PhoneNumberUtilsTest.cs
     // (tests code lens on) and the file itself. The two JSON files are the copies in
@@ -413,24 +397,16 @@ mod tests {
         include_str!("../../dotnet/fixtures/symbols.PhoneNumberUtilsTest.json");
     const PHONE_LENSES: &str =
         include_str!("../../dotnet/fixtures/codelens.PhoneNumberUtilsTest.json");
-    // Real: `VSTEST_HOST_DEBUG=1 dotnet test ...` stdout through a pipe; the copy in
-    // crates/dotnet/fixtures, source zed-dotnet-plan/design/fixtures/W1/vstest-host-debug.nobuild.pipe.txt
-    const PIPE_OUTPUT: &str =
-        include_str!("../../dotnet/fixtures/vstest-host-debug.nobuild.pipe.txt");
-
-    const FILE_PREFIX: &str = "VendorSmart.Core.Api.UnitTest.Utils.PhoneNumberUtilsTest";
-    const IDEMPOTENT_TEST: &str = "ToCanonical_ShouldBeIdempotent_ForAlreadyCanonicalValue";
 
     struct Harness {
         workspace: Entity<Workspace>,
         buffer: Entity<Buffer>,
-        spawned: Rc<RefCell<Vec<SpawnInTerminal>>>,
-        debug_scenarios: Rc<RefCell<Vec<DebugScenario>>>,
-        symbols: Arc<Mutex<String>>,
+        debug_scenarios: std::rc::Rc<std::cell::RefCell<Vec<DebugScenario>>>,
     }
 
     /// A worktree with a test project, an unrelated project and a loose file; `opened` is the file
-    /// shown, `symbols` what the language server answers to `documentSymbol`.
+    /// shown, `symbols` what the language server answers to `documentSymbol`. There is no Tests
+    /// panel: only what the lens does before it reaches the panel is exercised here.
     async fn setup<'a>(
         cx: &'a mut TestAppContext,
         opened: &str,
@@ -500,10 +476,8 @@ mod tests {
             cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
         let workspace =
             multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
-        let spawned = Rc::new(RefCell::new(Vec::new()));
-        let debug_scenarios = Rc::new(RefCell::new(Vec::new()));
+        let debug_scenarios = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         workspace.update(cx, |workspace, _| {
-            workspace.set_terminal_provider(RecordingTerminalProvider(spawned.clone()));
             workspace.set_debugger_provider(RecordingDebuggerProvider {
                 scenarios: debug_scenarios.clone(),
                 ..RecordingDebuggerProvider::default()
@@ -526,9 +500,7 @@ mod tests {
             Harness {
                 workspace,
                 buffer,
-                spawned,
                 debug_scenarios,
-                symbols,
             },
             cx,
         )
@@ -589,79 +561,6 @@ mod tests {
         )
     }
 
-    #[cfg(unix)]
-    fn resolved_task(
-        target: &TestTarget,
-        project_file: &Path,
-        debug: bool,
-        shell: &str,
-    ) -> SpawnInTerminal {
-        test_task_template(target, project_file, debug, ShellKind::new(shell, false))
-            .resolve_task("dotnet-test-lens", &TaskContext::default())
-            .expect("the template resolves")
-            .resolved
-    }
-
-    #[cfg(unix)]
-    fn installed_posix_shells() -> Vec<&'static str> {
-        ["/bin/sh", "/bin/bash", "/bin/zsh"]
-            .into_iter()
-            .filter(|shell| Path::new(shell).exists())
-            .collect()
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn class_and_method_filters_reach_dotnet_as_one_argument_through_a_posix_shell() {
-        let project_file = PathBuf::from("/root/Tests/Tests.csproj");
-        let class = TestTarget::Class {
-            fully_qualified_name: FILE_PREFIX.to_string(),
-        };
-        let method = TestTarget::Method {
-            fully_qualified_name: format!("{FILE_PREFIX}.{IDEMPOTENT_TEST}"),
-        };
-        let shells = installed_posix_shells();
-        assert!(!shells.is_empty());
-        for shell in shells {
-            for debug in [false, true] {
-                for target in [&class, &method] {
-                    let task = resolved_task(target, &project_file, debug, shell);
-                    assert_eq!(
-                        argv_through_shell(&task, shell),
-                        test_arguments(&project_file.to_string_lossy(), target, debug),
-                        "{shell}, debug {debug}, {target:?}"
-                    );
-                }
-            }
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_generic_class_and_a_project_path_with_a_space_survive_the_shell() {
-        // Synthetic: `Synthetic.Block.GenericTests`1` is the FQN the design's synthetic fixture
-        // expects (a backtick); the project path is made up to hold a space.
-        let project_file = PathBuf::from("/Users/me/My Tests/My Tests.csproj");
-        let method = TestTarget::Method {
-            fully_qualified_name: "Synthetic.Block.GenericTests`1.GenericClassMethod".to_string(),
-        };
-        let class = TestTarget::Class {
-            fully_qualified_name: "Synthetic.Block.GenericTests`1".to_string(),
-        };
-        for shell in installed_posix_shells() {
-            for debug in [false, true] {
-                for target in [&class, &method] {
-                    let task = resolved_task(target, &project_file, debug, shell);
-                    assert_eq!(
-                        argv_through_shell(&task, shell),
-                        test_arguments(&project_file.to_string_lossy(), target, debug),
-                        "{shell}, debug {debug}, {target:?}"
-                    );
-                }
-            }
-        }
-    }
-
     #[gpui::test]
     async fn unrelated_commands_are_not_claimed(cx: &mut TestAppContext) {
         let (harness, cx) = setup(cx, "Tests/Utils/PhoneNumberUtilsTest.cs", PHONE_SYMBOLS).await;
@@ -670,122 +569,68 @@ mod tests {
         let claimed = click(&harness, "editor.action.showReferences", &[], point, cx);
 
         assert!(!claimed);
-        assert!(harness.spawned.borrow().is_empty());
         assert!(!toast_shown(&harness, cx));
     }
 
-    #[cfg(unix)]
     #[gpui::test]
-    async fn run_test_schedules_a_dotnet_test_task(cx: &mut TestAppContext) {
+    async fn the_lens_resolves_its_test_project_file_and_row(cx: &mut TestAppContext) {
         let (harness, cx) = setup(cx, "Tests/Utils/PhoneNumberUtilsTest.cs", PHONE_SYMBOLS).await;
-        let (arguments, point) = lens("Run Test", 3);
+        let (_, point) = lens("Run Test", 3);
+        let symbols = document_symbols(&harness, cx).await;
 
-        let claimed = click(&harness, TEST_COMMAND, &arguments, point, cx);
-
-        assert!(claimed);
-        let spawned = harness.spawned.borrow();
-        assert_eq!(spawned.len(), 1);
-        let task = &spawned[0];
-        assert_eq!(task.command.as_deref(), Some("dotnet"));
-        assert_eq!(
-            argv_through_shell(task, &get_system_shell()),
-            [
-                "test".to_string(),
-                path!("/root/Tests/Tests.csproj").to_string(),
-                "--filter".to_string(),
-                format!("FullyQualifiedName={FILE_PREFIX}.{IDEMPOTENT_TEST}"),
-            ]
-        );
-        assert_eq!(task.cwd, Some(PathBuf::from(path!("/root/Tests"))));
-        assert!(!task.env.contains_key("VSTEST_HOST_DEBUG"));
-        assert!(!toast_shown(&harness, cx));
-    }
-
-    #[cfg(unix)]
-    #[gpui::test]
-    async fn run_all_tests_reaches_dotnet_with_the_class_filter_as_one_argument(
-        cx: &mut TestAppContext,
-    ) {
-        let (harness, cx) = setup(cx, "Tests/Utils/PhoneNumberUtilsTest.cs", PHONE_SYMBOLS).await;
-        let (arguments, point) = lens("Run All Tests", 0);
-
-        assert!(click(&harness, TEST_COMMAND, &arguments, point, cx));
-
-        let spawned = harness.spawned.borrow();
-        assert_eq!(spawned.len(), 1);
-        assert_eq!(
-            argv_through_shell(&spawned[0], &get_system_shell()),
-            [
-                "test".to_string(),
-                path!("/root/Tests/Tests.csproj").to_string(),
-                "--filter".to_string(),
-                format!("FullyQualifiedName~{FILE_PREFIX}.|FullyQualifiedName~{FILE_PREFIX}+"),
-            ]
-        );
-    }
-
-    #[cfg(unix)]
-    #[gpui::test]
-    async fn lens_position_follows_edits(cx: &mut TestAppContext) {
-        let (harness, cx) = setup(cx, "Tests/Utils/PhoneNumberUtilsTest.cs", PHONE_SYMBOLS).await;
-        let (arguments, point) = lens("Run Test", 3);
-        let position = harness
-            .buffer
-            .read_with(cx, |buffer, _| buffer.anchor_before(point));
-
-        const INSERTED_LINES: u32 = 30;
-        harness.buffer.update(cx, |buffer, cx| {
-            buffer.edit(
-                [(0..0, "// inserted\n".repeat(INSERTED_LINES as usize))],
-                None,
+        let resolved = harness.workspace.read_with(cx, |workspace, cx| {
+            resolve_test_run(
+                workspace,
+                harness.buffer.read(cx),
+                SourcePosition {
+                    line: point.row,
+                    character: point.column,
+                },
+                &symbols,
                 cx,
-            );
+            )
+            .expect("the lens is a test")
         });
-        let mut shifted: serde_json::Value =
-            serde_json::from_str(PHONE_SYMBOLS).expect("the fixture is JSON");
-        shift_lines(&mut shifted, INSERTED_LINES);
-        *harness.symbols.lock().expect("the lock is not poisoned") = shifted.to_string();
 
-        let request = ClientCommandRequest {
-            command: TEST_COMMAND,
-            arguments: &arguments,
-            buffer: harness.buffer.clone(),
-            position,
-            workspace: harness.workspace.clone(),
-        };
-        assert!(cx.update(|window, cx| handle_client_command(&request, window, cx)));
-        cx.run_until_parked();
-
-        let spawned = harness.spawned.borrow();
-        assert_eq!(spawned.len(), 1, "the moved lens still finds its test");
+        assert_eq!(resolved.project, "Tests/Tests.csproj");
         assert_eq!(
-            argv_through_shell(&spawned[0], &get_system_shell()).last(),
-            Some(&format!(
-                "FullyQualifiedName={FILE_PREFIX}.{IDEMPOTENT_TEST}"
-            ))
+            resolved.file,
+            PathBuf::from(path!("/root/Tests/Utils/PhoneNumberUtilsTest.cs"))
         );
-    }
-
-    fn shift_lines(value: &mut serde_json::Value, lines: u32) {
-        match value {
-            serde_json::Value::Object(map) => {
-                for (key, child) in map.iter_mut() {
-                    if key == "line" {
-                        if let Some(line) = child.as_u64() {
-                            *child = json!(line + u64::from(lines));
-                        }
-                    } else {
-                        shift_lines(child, lines);
-                    }
-                }
+        assert_eq!(
+            resolved.row, point.row,
+            "the lens sits on the row of the test's name"
+        );
+        assert_eq!(
+            resolved.target,
+            TestTarget::Method {
+                fully_qualified_name: "VendorSmart.Core.Api.UnitTest.Utils.PhoneNumberUtilsTest.ToCanonical_ShouldBeIdempotent_ForAlreadyCanonicalValue".to_string()
             }
-            serde_json::Value::Array(items) => {
-                for item in items {
-                    shift_lines(item, lines);
-                }
+        );
+        let class_key = {
+            let (_, class_point) = lens("Run All Tests", 0);
+            harness.workspace.read_with(cx, |workspace, cx| {
+                resolve_test_run(
+                    workspace,
+                    harness.buffer.read(cx),
+                    SourcePosition {
+                        line: class_point.row,
+                        character: class_point.column,
+                    },
+                    &symbols,
+                    cx,
+                )
+                .expect("the class lens")
+                .key()
+            })
+        };
+        assert!(matches!(
+            class_key,
+            dotnet::TestRowKey::Node {
+                kind: dotnet::NodeKind::Class,
+                ..
             }
-            _ => {}
-        }
+        ));
     }
 
     #[gpui::test]
@@ -795,7 +640,6 @@ mod tests {
 
         assert!(click(&harness, TEST_COMMAND, &arguments, point, cx));
 
-        assert!(harness.spawned.borrow().is_empty());
         assert!(toast_shown(&harness, cx));
         let symbols = document_symbols(&harness, cx).await;
         let error = harness.workspace.read_with(cx, |workspace, cx| {
@@ -836,7 +680,6 @@ mod tests {
 
         assert!(click(&harness, TEST_COMMAND, &arguments, point, cx));
 
-        assert!(harness.spawned.borrow().is_empty());
         assert!(toast_shown(&harness, cx));
         let symbols = document_symbols(&harness, cx).await;
         assert!(symbols.is_empty());
@@ -870,7 +713,6 @@ mod tests {
 
         assert!(click(&harness, TEST_COMMAND, &arguments, point, cx));
 
-        assert!(harness.spawned.borrow().is_empty());
         assert!(harness.debug_scenarios.borrow().is_empty());
         assert!(toast_shown(&harness, cx));
     }
@@ -889,7 +731,8 @@ mod tests {
             cx
         ));
         assert!(toast_shown(&harness, cx));
-        cx.executor().advance_clock(Duration::from_secs(6));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(6));
         cx.run_until_parked();
         assert!(!toast_shown(&harness, cx), "the toast hides itself");
 
@@ -901,12 +744,21 @@ mod tests {
             cx
         ));
         assert!(toast_shown(&harness, cx));
+        // This workspace has no Tests panel, so the click that finds its test ends in the toast
+        // about the panel; the toast of the failed click was dismissed first.
         assert!(click(&harness, TEST_COMMAND, &arguments, point, cx));
-        assert!(
-            !toast_shown(&harness, cx),
-            "a successful click dismisses the toast of the failed one"
-        );
-        assert_eq!(harness.spawned.borrow().len(), 1);
+        assert!(toast_shown(&harness, cx));
+    }
+
+    #[gpui::test]
+    async fn a_lens_without_a_tests_panel_says_so(cx: &mut TestAppContext) {
+        let (harness, cx) = setup(cx, "Tests/Utils/PhoneNumberUtilsTest.cs", PHONE_SYMBOLS).await;
+        let (arguments, point) = lens("Run Test", 3);
+
+        assert!(click(&harness, TEST_COMMAND, &arguments, point, cx));
+
+        assert!(toast_shown(&harness, cx));
+        assert!(harness.debug_scenarios.borrow().is_empty());
     }
 
     #[gpui::test]
@@ -917,7 +769,6 @@ mod tests {
 
         assert!(click(&harness, TEST_COMMAND, &arguments, point, cx));
 
-        assert!(harness.spawned.borrow().is_empty());
         assert!(harness.debug_scenarios.borrow().is_empty());
         assert!(toast_shown(&harness, cx));
     }
@@ -966,167 +817,6 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn attach_to_test_hosts_starts_one_session_per_process_id(cx: &mut TestAppContext) {
-        let (harness, cx) = setup(cx, "Tests/Utils/PhoneNumberUtilsTest.cs", PHONE_SYMBOLS).await;
-        let terminal = cx.new(|cx| {
-            terminal::TerminalBuilder::new_display_only(
-                terminal::terminal_settings::CursorShape::default(),
-                terminal::terminal_settings::AlternateScroll::On,
-                None,
-                0,
-                cx.background_executor(),
-                PathStyle::local(),
-            )
-            .subscribe(cx)
-        });
-        terminal.update(cx, |terminal, cx| {
-            terminal.write_output(PIPE_OUTPUT.as_bytes(), cx);
-            terminal.write_output(PIPE_OUTPUT.as_bytes(), cx);
-            terminal.write_output(b"Process Id: 99, Name: dotnet\n", cx);
-        });
-        let weak_terminal = terminal.downgrade();
-        let workspace = harness.workspace.clone();
-        let buffer = harness.buffer.clone();
-        let worktree_id = harness
-            .workspace
-            .read_with(cx, |workspace, cx| {
-                workspace
-                    .project()
-                    .read(cx)
-                    .worktrees(cx)
-                    .next()
-                    .map(|worktree| worktree.read(cx).id())
-            })
-            .expect("a worktree");
-
-        let attaching = cx.update(|window, cx| {
-            window.spawn(cx, async move |cx| {
-                attach_to_test_hosts(
-                    "sharpdbg",
-                    &weak_terminal,
-                    &workspace,
-                    "PhoneNumberUtilsTest.Test",
-                    &buffer,
-                    worktree_id,
-                    cx,
-                )
-                .await
-            })
-        });
-        let result = attaching.await;
-        cx.run_until_parked();
-
-        result.expect("process ids were found");
-        let scenarios = harness.debug_scenarios.borrow();
-        assert_eq!(scenarios.len(), 2);
-        assert!(
-            scenarios
-                .iter()
-                .all(|scenario| scenario.adapter == "sharpdbg")
-        );
-        assert_eq!(
-            scenarios[0].config,
-            json!({ "request": "attach", "processId": 77965 })
-        );
-        assert_eq!(
-            scenarios[1].config,
-            json!({ "request": "attach", "processId": 99 })
-        );
-    }
-
-    #[test]
-    fn sessions_ended_needs_a_started_session_that_is_gone() {
-        let before = HashSet::from([1]);
-        let mut started = Vec::new();
-
-        assert!(!debug_sessions_ended(
-            &before,
-            &mut started,
-            &HashSet::from([1])
-        ));
-        assert!(started.is_empty(), "no new session yet");
-
-        assert!(!debug_sessions_ended(
-            &before,
-            &mut started,
-            &HashSet::from([1, 2])
-        ));
-        assert_eq!(started, [2]);
-
-        assert!(!debug_sessions_ended(
-            &before,
-            &mut started,
-            &HashSet::from([1, 2, 3])
-        ));
-        assert_eq!(started, [2, 3], "a second host's session is tracked too");
-
-        assert!(!debug_sessions_ended(
-            &before,
-            &mut started,
-            &HashSet::from([1, 3])
-        ));
-        assert!(debug_sessions_ended(
-            &before,
-            &mut started,
-            &HashSet::from([1])
-        ));
-    }
-
-    #[test]
-    fn debug_task_sets_the_host_debug_environment() {
-        let target = TestTarget::Method {
-            fully_qualified_name: format!("{FILE_PREFIX}.{IDEMPOTENT_TEST}"),
-        };
-        let project_file = PathBuf::from(path!("/root/Tests/Tests.csproj"));
-
-        let debug = test_task_template(&target, &project_file, true, ShellKind::Posix);
-        assert_eq!(
-            debug.env,
-            HashMap::from_iter([("VSTEST_HOST_DEBUG".to_string(), "1".to_string())])
-        );
-        assert_eq!(debug.args.last().map(String::as_str), Some("--tl:off"));
-        assert_eq!(
-            debug.label,
-            format!("Debug PhoneNumberUtilsTest.{IDEMPOTENT_TEST}")
-        );
-
-        let run = test_task_template(&target, &project_file, false, ShellKind::Posix);
-        assert!(run.env.is_empty());
-        assert!(!run.args.contains(&"--tl:off".to_string()));
-        assert_eq!(
-            run.label,
-            format!("Run PhoneNumberUtilsTest.{IDEMPOTENT_TEST}")
-        );
-        assert_eq!(run.cwd.as_deref(), Some(path!("/root/Tests")));
-        assert_eq!(run.save, SaveStrategy::All);
-    }
-
-    #[gpui::test]
-    async fn missing_or_malformed_arguments_run_without_debugging(cx: &mut TestAppContext) {
-        let (harness, cx) = setup(cx, "Tests/Utils/PhoneNumberUtilsTest.cs", PHONE_SYMBOLS).await;
-        let (_, point) = lens("Run Test", 3);
-
-        assert!(click(&harness, TEST_COMMAND, &[], point, cx));
-        assert!(click(
-            &harness,
-            TEST_COMMAND,
-            &[json!({ "attachDebugger": "yes" })],
-            point,
-            cx
-        ));
-        assert!(click(&harness, TEST_COMMAND, &[json!(null)], point, cx));
-
-        let spawned = harness.spawned.borrow();
-        assert_eq!(spawned.len(), 3);
-        for task in spawned.iter() {
-            assert!(!task.env.contains_key("VSTEST_HOST_DEBUG"));
-            assert!(!task.args.contains(&"--tl:off".to_string()));
-        }
-        assert!(harness.debug_scenarios.borrow().is_empty());
-        assert!(!toast_shown(&harness, cx));
-    }
-
-    #[gpui::test]
     async fn a_lens_outside_every_type_shows_a_toast(cx: &mut TestAppContext) {
         let (harness, cx) = setup(cx, "Tests/Utils/PhoneNumberUtilsTest.cs", PHONE_SYMBOLS).await;
 
@@ -1138,61 +828,6 @@ mod tests {
             cx
         ));
 
-        assert!(harness.spawned.borrow().is_empty());
         assert!(toast_shown(&harness, cx));
-    }
-
-    #[gpui::test]
-    async fn attaching_without_a_process_id_reports_it(cx: &mut TestAppContext) {
-        let (harness, cx) = setup(cx, "Tests/Utils/PhoneNumberUtilsTest.cs", PHONE_SYMBOLS).await;
-        let terminal = cx.new(|cx| {
-            terminal::TerminalBuilder::new_display_only(
-                terminal::terminal_settings::CursorShape::default(),
-                terminal::terminal_settings::AlternateScroll::On,
-                None,
-                0,
-                cx.background_executor(),
-                PathStyle::local(),
-            )
-            .subscribe(cx)
-        });
-        terminal.update(cx, |terminal, cx| {
-            terminal.write_output(b"Build succeeded.\r\nHost debugging is enabled.\r\n", cx);
-        });
-        let weak_terminal = terminal.downgrade();
-        let workspace = harness.workspace.clone();
-        let buffer = harness.buffer.clone();
-        let worktree_id = harness
-            .workspace
-            .read_with(cx, |workspace, cx| {
-                workspace
-                    .project()
-                    .read(cx)
-                    .worktrees(cx)
-                    .next()
-                    .map(|worktree| worktree.read(cx).id())
-            })
-            .expect("a worktree");
-
-        let attaching = cx.update(|window, cx| {
-            window.spawn(cx, async move |cx| {
-                attach_to_test_hosts(
-                    "sharpdbg",
-                    &weak_terminal,
-                    &workspace,
-                    "T.M",
-                    &buffer,
-                    worktree_id,
-                    cx,
-                )
-                .await
-            })
-        });
-        let result = attaching.await;
-        cx.run_until_parked();
-
-        let error = result.expect_err("no process id was printed");
-        assert!(error.to_string().contains("No debugger was attached"));
-        assert!(harness.debug_scenarios.borrow().is_empty());
     }
 }

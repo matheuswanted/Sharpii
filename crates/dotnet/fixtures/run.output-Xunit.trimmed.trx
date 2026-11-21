@@ -1,0 +1,210 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TestRun id="a8d25108-e7a2-47aa-9376-c24b96bdff00" name="@Matheuss-MacBook-Pro-2 2026-11-20 23:47:45" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Times creation="2026-11-20T23:47:45.3692960-03:00" queuing="2026-11-20T23:47:45.3692960-03:00" start="2026-11-20T23:47:44.8552190-03:00" finish="2026-11-20T23:47:45.6679440-03:00" />
+  <TestSettings name="default" id="c883bfc3-3a3d-4d9c-990b-8bc1ed74b634">
+    <Deployment runDeploymentRoot="_Matheuss-MacBook-Pro-2_2026-11-20_23_47_45" />
+  </TestSettings>
+  <Results>
+    <UnitTestResult executionId="92aa9e2a-d746-4ed7-a755-018189a42aa4" testId="cf50d629-22f2-0b3b-da3f-9ca49b38944d" testName="Probe.OutputTests.Helper_Passes" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0000550" startTime="2026-11-20T23:47:45.3442730-03:00" endTime="2026-11-20T23:47:45.3443300-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="92aa9e2a-d746-4ed7-a755-018189a42aa4">
+      <Output>
+        <StdOut>helper line 1
+helper line 2</StdOut>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="5c9e75e0-67dc-410a-9bb1-4c9675e867c5" testId="01ddd3e6-b1d1-9d8d-8b84-1fca2930f8b6" testName="Probe.OutputTests.Helper_Fails" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0003169" startTime="2026-11-20T23:47:45.3435880-03:00" endTime="2026-11-20T23:47:45.3436770-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="5c9e75e0-67dc-410a-9bb1-4c9675e867c5">
+      <Output>
+        <StdOut>helper before failing</StdOut>
+        <ErrorInfo>
+          <Message>Assert.Equal() Failure: Values differ
+Expected: 1
+Actual:   2</Message>
+          <StackTrace>   at Probe.OutputTests.Helper_Fails() in /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R5/work/output-probe/Xunit/Output.cs:line 11
+   at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="5d915487-bf00-4860-8c8c-b0652373b871" testId="a593d7a2-87f2-4f02-3d1b-e95a56107547" testName="Probe.OutputTests.Both_Helper_And_Console" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0032536" startTime="2026-11-20T23:47:45.2260190-03:00" endTime="2026-11-20T23:47:45.2321180-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="5d915487-bf00-4860-8c8c-b0652373b871">
+      <Output>
+        <StdOut>helper side</StdOut>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="8a795947-532a-47e6-99e5-68608a184c9f" testId="cb865d98-e125-c0e4-957f-db6a4df0de0a" testName="Probe.OutputTests.Console_Out_Fails" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0004556" startTime="2026-11-20T23:47:45.2472460-03:00" endTime="2026-11-20T23:47:45.2472870-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="8a795947-532a-47e6-99e5-68608a184c9f">
+      <Output>
+        <ErrorInfo>
+          <Message>Assert.Equal() Failure: Values differ
+Expected: 1
+Actual:   2</Message>
+          <StackTrace>   at Probe.OutputTests.Console_Out_Fails() in /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R5/work/output-probe/Xunit/Output.cs:line 13
+   at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="2cd99465-25d2-498b-88bf-051ce1c7ddff" testId="449fb532-789f-57cd-a0cf-e85db1ec5b30" testName="Probe.OutputTests.Trace_And_Debug" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0007702" startTime="2026-11-20T23:47:45.3026870-03:00" endTime="2026-11-20T23:47:45.3035990-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="2cd99465-25d2-498b-88bf-051ce1c7ddff" />
+    <UnitTestResult executionId="ed6a7d6f-b515-4d55-bbf8-4aecd41e1b5a" testId="04082ff5-a100-4da9-10e2-1667816d4d3a" testName="Probe.OutputTests.Async_Helper" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0529507" startTime="2026-11-20T23:47:45.2474850-03:00" endTime="2026-11-20T23:47:45.3012650-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="ed6a7d6f-b515-4d55-bbf8-4aecd41e1b5a">
+      <Output>
+        <StdOut>after await</StdOut>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="b83239ef-ba52-4ecb-97c8-655afadbf8bc" testId="608c358b-f851-c50e-8bb6-5d2ec16a7b89" testName="Probe.OutputTests.Ansi_In_Helper" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0001307" startTime="2026-11-20T23:47:45.3441360-03:00" endTime="2026-11-20T23:47:45.3441880-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="b83239ef-ba52-4ecb-97c8-655afadbf8bc">
+      <Output>
+        <StdOut>\x1b[31mred text\x1b[0m and \x1b[1;32mbold green\x1b[0m</StdOut>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="6af3d605-3dcf-4492-b80d-ce4708b68e57" testId="5a65b1bd-c6e8-b6a4-867b-7bcdfd306fc8" testName="Probe.OutputTests.No_Output" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0000315" startTime="2026-11-20T23:47:45.2471250-03:00" endTime="2026-11-20T23:47:45.2471640-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="6af3d605-3dcf-4492-b80d-ce4708b68e57" />
+    <UnitTestResult executionId="05f66bca-0ba5-4621-a475-b8c7490287f5" testId="fc36a845-0896-52e8-2c58-ca283bc65937" testName="Probe.OutputTests.Console_Error_Passes" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0000943" startTime="2026-11-20T23:47:45.3023660-03:00" endTime="2026-11-20T23:47:45.3024580-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="05f66bca-0ba5-4621-a475-b8c7490287f5" />
+    <UnitTestResult executionId="3e0b8e1e-01e3-49ae-a906-cc2d19fcb3d3" testId="7f1adb12-f299-15ad-b08a-c0011a8e053a" testName="Probe.OutputTests.Console_Out_Passes" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0001446" startTime="2026-11-20T23:47:45.3038980-03:00" endTime="2026-11-20T23:47:45.3039750-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="3e0b8e1e-01e3-49ae-a906-cc2d19fcb3d3" />
+    <UnitTestResult executionId="594a7844-4982-4ba4-8aeb-1f53800b7b87" testId="5378196c-3531-c362-ac7a-42e819e5224c" testName="Probe.OutputTests.Theory_Helper(n: 2)" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0049648" startTime="2026-11-20T23:47:45.2426490-03:00" endTime="2026-11-20T23:47:45.2448100-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="594a7844-4982-4ba4-8aeb-1f53800b7b87">
+      <Output>
+        <StdOut>theory row 2</StdOut>
+        <ErrorInfo>
+          <Message>Assert.Equal() Failure: Values differ
+Expected: 1
+Actual:   2</Message>
+          <StackTrace>   at Probe.OutputTests.Theory_Helper(Int32 n) in /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R5/work/output-probe/Xunit/Output.cs:line 20
+   at InvokeStub_OutputTests.Theory_Helper(Object, Span`1)
+   at System.Reflection.MethodBaseInvoker.InvokeWithOneArg(Object obj, BindingFlags invokeAttr, Binder binder, Object[] parameters, CultureInfo culture)</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="37abc1e9-e636-4e4a-acac-a1ae30927372" testId="7fdb510b-c5a8-7dd3-5f70-4f114937c93e" testName="Probe.OutputTests.Theory_Helper(n: 1)" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0014087" startTime="2026-11-20T23:47:45.2422760-03:00" endTime="2026-11-20T23:47:45.2423700-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="37abc1e9-e636-4e4a-acac-a1ae30927372">
+      <Output>
+        <StdOut>theory row 1</StdOut>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="97e69b32-bca5-436a-a8ea-e0599d61a8a2" testId="3f7c38e8-e866-495b-d32e-9760198a39e7" testName="Probe.OutputTests.Big_Output" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0475160" startTime="2026-11-20T23:47:45.3444120-03:00" endTime="2026-11-20T23:47:45.5356680-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="97e69b32-bca5-436a-a8ea-e0599d61a8a2">
+      <Output>
+        <StdOut>line 0 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 1 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 2 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 3 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+line 4 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx</StdOut>
+      </Output>
+    </UnitTestResult>
+  </Results>
+  <TestDefinitions>
+    <UnitTest name="Probe.OutputTests.Theory_Helper(n: 1)" storage="/users/matheussantos/projects/zed-dotnet-plan/design/proof/r5/work/output-probe/xunit/bin/debug/net11.0/xunit.probe.dll" id="7fdb510b-c5a8-7dd3-5f70-4f114937c93e">
+      <Execution id="37abc1e9-e636-4e4a-acac-a1ae30927372" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R5/work/output-probe/Xunit/bin/Debug/net11.0/Xunit.Probe.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="Probe.OutputTests" name="Theory_Helper" />
+    </UnitTest>
+    <UnitTest name="Probe.OutputTests.Helper_Fails" storage="/users/matheussantos/projects/zed-dotnet-plan/design/proof/r5/work/output-probe/xunit/bin/debug/net11.0/xunit.probe.dll" id="01ddd3e6-b1d1-9d8d-8b84-1fca2930f8b6">
+      <Execution id="5c9e75e0-67dc-410a-9bb1-4c9675e867c5" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R5/work/output-probe/Xunit/bin/Debug/net11.0/Xunit.Probe.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="Probe.OutputTests" name="Helper_Fails" />
+    </UnitTest>
+    <UnitTest name="Probe.OutputTests.No_Output" storage="/users/matheussantos/projects/zed-dotnet-plan/design/proof/r5/work/output-probe/xunit/bin/debug/net11.0/xunit.probe.dll" id="5a65b1bd-c6e8-b6a4-867b-7bcdfd306fc8">
+      <Execution id="6af3d605-3dcf-4492-b80d-ce4708b68e57" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R5/work/output-probe/Xunit/bin/Debug/net11.0/Xunit.Probe.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="Probe.OutputTests" name="No_Output" />
+    </UnitTest>
+    <UnitTest name="Probe.OutputTests.Console_Error_Passes" storage="/users/matheussantos/projects/zed-dotnet-plan/design/proof/r5/work/output-probe/xunit/bin/debug/net11.0/xunit.probe.dll" id="fc36a845-0896-52e8-2c58-ca283bc65937">
+      <Execution id="05f66bca-0ba5-4621-a475-b8c7490287f5" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R5/work/output-probe/Xunit/bin/Debug/net11.0/Xunit.Probe.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="Probe.OutputTests" name="Console_Error_Passes" />
+    </UnitTest>
+    <UnitTest name="Probe.OutputTests.Both_Helper_And_Console" storage="/users/matheussantos/projects/zed-dotnet-plan/design/proof/r5/work/output-probe/xunit/bin/debug/net11.0/xunit.probe.dll" id="a593d7a2-87f2-4f02-3d1b-e95a56107547">
+      <Execution id="5d915487-bf00-4860-8c8c-b0652373b871" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R5/work/output-probe/Xunit/bin/Debug/net11.0/Xunit.Probe.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="Probe.OutputTests" name="Both_Helper_And_Console" />
+    </UnitTest>
+    <UnitTest name="Probe.OutputTests.Trace_And_Debug" storage="/users/matheussantos/projects/zed-dotnet-plan/design/proof/r5/work/output-probe/xunit/bin/debug/net11.0/xunit.probe.dll" id="449fb532-789f-57cd-a0cf-e85db1ec5b30">
+      <Execution id="2cd99465-25d2-498b-88bf-051ce1c7ddff" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R5/work/output-probe/Xunit/bin/Debug/net11.0/Xunit.Probe.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="Probe.OutputTests" name="Trace_And_Debug" />
+    </UnitTest>
+    <UnitTest name="Probe.OutputTests.Helper_Passes" storage="/users/matheussantos/projects/zed-dotnet-plan/design/proof/r5/work/output-probe/xunit/bin/debug/net11.0/xunit.probe.dll" id="cf50d629-22f2-0b3b-da3f-9ca49b38944d">
+      <Execution id="92aa9e2a-d746-4ed7-a755-018189a42aa4" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R5/work/output-probe/Xunit/bin/Debug/net11.0/Xunit.Probe.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="Probe.OutputTests" name="Helper_Passes" />
+    </UnitTest>
+    <UnitTest name="Probe.OutputTests.Console_Out_Passes" storage="/users/matheussantos/projects/zed-dotnet-plan/design/proof/r5/work/output-probe/xunit/bin/debug/net11.0/xunit.probe.dll" id="7f1adb12-f299-15ad-b08a-c0011a8e053a">
+      <Execution id="3e0b8e1e-01e3-49ae-a906-cc2d19fcb3d3" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R5/work/output-probe/Xunit/bin/Debug/net11.0/Xunit.Probe.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="Probe.OutputTests" name="Console_Out_Passes" />
+    </UnitTest>
+    <UnitTest name="Probe.OutputTests.Big_Output" storage="/users/matheussantos/projects/zed-dotnet-plan/design/proof/r5/work/output-probe/xunit/bin/debug/net11.0/xunit.probe.dll" id="3f7c38e8-e866-495b-d32e-9760198a39e7">
+      <Execution id="97e69b32-bca5-436a-a8ea-e0599d61a8a2" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R5/work/output-probe/Xunit/bin/Debug/net11.0/Xunit.Probe.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="Probe.OutputTests" name="Big_Output" />
+    </UnitTest>
+    <UnitTest name="Probe.OutputTests.Ansi_In_Helper" storage="/users/matheussantos/projects/zed-dotnet-plan/design/proof/r5/work/output-probe/xunit/bin/debug/net11.0/xunit.probe.dll" id="608c358b-f851-c50e-8bb6-5d2ec16a7b89">
+      <Execution id="b83239ef-ba52-4ecb-97c8-655afadbf8bc" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R5/work/output-probe/Xunit/bin/Debug/net11.0/Xunit.Probe.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="Probe.OutputTests" name="Ansi_In_Helper" />
+    </UnitTest>
+    <UnitTest name="Probe.OutputTests.Console_Out_Fails" storage="/users/matheussantos/projects/zed-dotnet-plan/design/proof/r5/work/output-probe/xunit/bin/debug/net11.0/xunit.probe.dll" id="cb865d98-e125-c0e4-957f-db6a4df0de0a">
+      <Execution id="8a795947-532a-47e6-99e5-68608a184c9f" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R5/work/output-probe/Xunit/bin/Debug/net11.0/Xunit.Probe.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="Probe.OutputTests" name="Console_Out_Fails" />
+    </UnitTest>
+    <UnitTest name="Probe.OutputTests.Theory_Helper(n: 2)" storage="/users/matheussantos/projects/zed-dotnet-plan/design/proof/r5/work/output-probe/xunit/bin/debug/net11.0/xunit.probe.dll" id="5378196c-3531-c362-ac7a-42e819e5224c">
+      <Execution id="594a7844-4982-4ba4-8aeb-1f53800b7b87" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R5/work/output-probe/Xunit/bin/Debug/net11.0/Xunit.Probe.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="Probe.OutputTests" name="Theory_Helper" />
+    </UnitTest>
+    <UnitTest name="Probe.OutputTests.Async_Helper" storage="/users/matheussantos/projects/zed-dotnet-plan/design/proof/r5/work/output-probe/xunit/bin/debug/net11.0/xunit.probe.dll" id="04082ff5-a100-4da9-10e2-1667816d4d3a">
+      <Execution id="ed6a7d6f-b515-4d55-bbf8-4aecd41e1b5a" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R5/work/output-probe/Xunit/bin/Debug/net11.0/Xunit.Probe.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="Probe.OutputTests" name="Async_Helper" />
+    </UnitTest>
+  </TestDefinitions>
+  <TestEntries>
+    <TestEntry testId="cf50d629-22f2-0b3b-da3f-9ca49b38944d" executionId="92aa9e2a-d746-4ed7-a755-018189a42aa4" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="01ddd3e6-b1d1-9d8d-8b84-1fca2930f8b6" executionId="5c9e75e0-67dc-410a-9bb1-4c9675e867c5" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="a593d7a2-87f2-4f02-3d1b-e95a56107547" executionId="5d915487-bf00-4860-8c8c-b0652373b871" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="cb865d98-e125-c0e4-957f-db6a4df0de0a" executionId="8a795947-532a-47e6-99e5-68608a184c9f" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="449fb532-789f-57cd-a0cf-e85db1ec5b30" executionId="2cd99465-25d2-498b-88bf-051ce1c7ddff" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="04082ff5-a100-4da9-10e2-1667816d4d3a" executionId="ed6a7d6f-b515-4d55-bbf8-4aecd41e1b5a" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="608c358b-f851-c50e-8bb6-5d2ec16a7b89" executionId="b83239ef-ba52-4ecb-97c8-655afadbf8bc" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="5a65b1bd-c6e8-b6a4-867b-7bcdfd306fc8" executionId="6af3d605-3dcf-4492-b80d-ce4708b68e57" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="fc36a845-0896-52e8-2c58-ca283bc65937" executionId="05f66bca-0ba5-4621-a475-b8c7490287f5" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="7f1adb12-f299-15ad-b08a-c0011a8e053a" executionId="3e0b8e1e-01e3-49ae-a906-cc2d19fcb3d3" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="5378196c-3531-c362-ac7a-42e819e5224c" executionId="594a7844-4982-4ba4-8aeb-1f53800b7b87" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="7fdb510b-c5a8-7dd3-5f70-4f114937c93e" executionId="37abc1e9-e636-4e4a-acac-a1ae30927372" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="3f7c38e8-e866-495b-d32e-9760198a39e7" executionId="97e69b32-bca5-436a-a8ea-e0599d61a8a2" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+  </TestEntries>
+  <TestLists>
+    <TestList name="Results Not in a List" id="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestList name="All Loaded Results" id="19431567-8539-422a-85d7-44ee4e166bda" />
+  </TestLists>
+  <ResultSummary outcome="Failed">
+    <Counters total="13" executed="13" passed="10" failed="3" error="0" timeout="0" aborted="0" inconclusive="0" passedButRunAborted="0" notRunnable="0" notExecuted="0" disconnected="0" warning="0" completed="0" inProgress="0" pending="0" />
+    <Output>
+      <StdOut>[xUnit.net 00:00:00.00] xUnit.net VSTest Adapter v3.1.5+1b188a7b0a (64-bit .NET 11.0.0)
+[xUnit.net 00:00:00.04]   Discovering: Xunit.Probe
+[xUnit.net 00:00:00.07]   Discovered:  Xunit.Probe
+[xUnit.net 00:00:00.09]   Starting:    Xunit.Probe
+console side
+console out from a failing test
+[xUnit.net 00:00:00.13]       Assert.Equal() Failure: Values differ
+[xUnit.net 00:00:00.13]       Expected: 1
+[xUnit.net 00:00:00.13]       Actual:   2
+[xUnit.net 00:00:00.13]       Stack Trace:
+[xUnit.net 00:00:00.13]         /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R5/work/output-probe/Xunit/Output.cs(20,0): at Probe.OutputTests.Theory_Helper(Int32 n)
+[xUnit.net 00:00:00.13]            at InvokeStub_OutputTests.Theory_Helper(Object, Span`1)
+[xUnit.net 00:00:00.13]            at System.Reflection.MethodBaseInvoker.InvokeWithOneArg(Object obj, BindingFlags invokeAttr, Binder binder, Object[] parameters, CultureInfo culture)
+[xUnit.net 00:00:00.13]       Output:
+[xUnit.net 00:00:00.13]         theory row 2
+[xUnit.net 00:00:00.13]       Assert.Equal() Failure: Values differ
+[xUnit.net 00:00:00.13]       Expected: 1
+[xUnit.net 00:00:00.13]       Actual:   2
+[xUnit.net 00:00:00.13]       Stack Trace:
+[xUnit.net 00:00:00.13]         /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R5/work/output-probe/Xunit/Output.cs(13,0): at Probe.OutputTests.Console_Out_Fails()
+[xUnit.net 00:00:00.13]            at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+[xUnit.net 00:00:00.13]            at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+console error from a passing test
+console out from a passing test
+[xUnit.net 00:00:00.22]       Assert.Equal() Failure: Values differ
+[xUnit.net 00:00:00.22]       Expected: 1
+[xUnit.net 00:00:00.22]       Actual:   2
+[xUnit.net 00:00:00.22]       Stack Trace:
+[xUnit.net 00:00:00.22]         /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R5/work/output-probe/Xunit/Output.cs(11,0): at Probe.OutputTests.Helper_Fails()
+[xUnit.net 00:00:00.22]            at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+[xUnit.net 00:00:00.22]            at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+[xUnit.net 00:00:00.22]       Output:
+[xUnit.net 00:00:00.22]         helper before failing
+[xUnit.net 00:00:00.42]   Finished:    Xunit.Probe
+</StdOut>
+    </Output>
+    <RunInfos>
+      <RunInfo computerName="Matheuss-MacBook-Pro-2" outcome="Error" timestamp="2026-11-20T23:47:45.2473440-03:00">
+        <Text>[xUnit.net 00:00:00.13]     Probe.OutputTests.Theory_Helper(n: 2) [FAIL]</Text>
+      </RunInfo>
+      <RunInfo computerName="Matheuss-MacBook-Pro-2" outcome="Error" timestamp="2026-11-20T23:47:45.2475290-03:00">
+        <Text>[xUnit.net 00:00:00.13]     Probe.OutputTests.Console_Out_Fails [FAIL]</Text>
+      </RunInfo>
+      <RunInfo computerName="Matheuss-MacBook-Pro-2" outcome="Error" timestamp="2026-11-20T23:47:45.3737300-03:00">
+        <Text>[xUnit.net 00:00:00.22]     Probe.OutputTests.Helper_Fails [FAIL]</Text>
+      </RunInfo>
+    </RunInfos>
+  </ResultSummary>
+</TestRun>

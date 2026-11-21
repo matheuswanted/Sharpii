@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use dotnet::{TestOrigin, TreeSource};
+use dotnet::{TestNode, TestOrigin, TreeSource};
 use futures::channel::mpsc::UnboundedReceiver;
 use language::{FakeLspAdapter, Language, LanguageConfig, LanguageMatcher};
 use lsp::FakeLanguageServer;

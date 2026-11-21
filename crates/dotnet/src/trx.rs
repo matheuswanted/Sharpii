@@ -22,7 +22,14 @@ pub struct TestResult {
     pub stderr: Option<String>,
     /// The `startTime` attribute as written (`2026-11-20T10:41:31.3642790-03:00`, local time).
     pub started: Option<String>,
+    /// Bytes of `stdout` and `stderr` that were cut because a field passed `MAX_CAPTURED_BYTES`; the
+    /// start of the text is what goes.
+    pub output_bytes_dropped: usize,
 }
+
+/// The most text kept of one result's `StdOut` or of its `StdErr`: the END of it, which is where a
+/// log says what went wrong.
+pub const MAX_CAPTURED_BYTES: usize = 1024 * 1024;
 
 impl TestResult {
     /// `10:41:31`, the time of day in `started`.
@@ -136,7 +143,13 @@ pub fn parse_trx(text: &str) -> Result<Vec<TestResult>> {
                             TextField::StdOut => &mut result.stdout,
                             TextField::StdErr => &mut result.stderr,
                         };
-                        *slot = Some(std::mem::take(&mut buffer));
+                        let text = std::mem::take(&mut buffer);
+                        let (kept, dropped) = match field {
+                            TextField::StdOut | TextField::StdErr => keep_tail(text),
+                            TextField::Message | TextField::StackTrace => (text, 0),
+                        };
+                        result.output_bytes_dropped += dropped;
+                        *slot = Some(kept);
                     }
                 }
                 if let Some((_, result_length)) = &current
@@ -178,7 +191,20 @@ fn read_result_start(attributes: &[(String, String)]) -> Result<TestResult> {
         stdout: None,
         stderr: None,
         started: attribute(attributes, "startTime").map(str::to_string),
+        output_bytes_dropped: 0,
     })
+}
+
+/// The last `MAX_CAPTURED_BYTES` of `text` (cut at a character boundary) and how many bytes went.
+fn keep_tail(text: String) -> (String, usize) {
+    if text.len() <= MAX_CAPTURED_BYTES {
+        return (text, 0);
+    }
+    let mut start = text.len() - MAX_CAPTURED_BYTES;
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    (text[start..].to_string(), start)
 }
 
 /// `[d.]hh:mm:ss[.fffffff]`, the fraction being up to seven digits of 100 ns ticks.
@@ -507,5 +533,99 @@ mod tests {
                 let _ = parse_trx(truncated);
             }
         }
+    }
+
+    // SYNTHETIC projects, real runs: design/fixtures/R5/SOURCES.txt (output-probe: xunit 2.9.3,
+    // NUnit 4.3.2, MSTest 3.8.3). The xunit file is the trimmed copy: `Big_Output` keeps 5 lines.
+    const OUTPUT_XUNIT: &str = include_str!("../fixtures/run.output-Xunit.trimmed.trx");
+    const OUTPUT_NUNIT: &str = include_str!("../fixtures/run.output-NUnit.full.trx");
+    const OUTPUT_MSTEST: &str = include_str!("../fixtures/run.output-MSTest.full.trx");
+
+    #[test]
+    fn parse_trx_reads_stdout_and_stderr_of_every_adapter() {
+        let xunit = parse_trx(OUTPUT_XUNIT).unwrap();
+        let stdout = |name: &str| {
+            find(&xunit, &format!("Probe.OutputTests.{name}"))
+                .stdout
+                .clone()
+        };
+        assert_eq!(
+            stdout("Helper_Passes").as_deref(),
+            Some("helper line 1\nhelper line 2")
+        );
+        assert_eq!(
+            stdout("Helper_Fails").as_deref(),
+            Some("helper before failing")
+        );
+        for silent in [
+            "Console_Out_Fails",
+            "Trace_And_Debug",
+            "No_Output",
+            "Console_Error_Passes",
+            "Console_Out_Passes",
+        ] {
+            let result = find(&xunit, &format!("Probe.OutputTests.{silent}"));
+            assert_eq!((&result.stdout, &result.stderr), (&None, &None), "{silent}");
+        }
+        assert_eq!(
+            stdout("Theory_Helper(n: 2)").as_deref(),
+            Some("theory row 2")
+        );
+        let ansi = stdout("Ansi_In_Helper").unwrap();
+        assert!(ansi.starts_with("\\x1b[31mred text"), "{ansi:?}");
+        assert!(!ansi.contains('\u{1b}'));
+
+        let nunit = parse_trx(OUTPUT_NUNIT).unwrap();
+        assert_eq!(
+            find(&nunit, "Console_Out_Passes").stdout.as_deref(),
+            Some("nunit console out")
+        );
+        assert_eq!(
+            find(&nunit, "Console_Error").stderr.as_deref(),
+            Some("nunit console error")
+        );
+        assert_eq!(find(&nunit, "Console_Error").stdout, None);
+        assert_eq!(
+            find(&nunit, "TestContext_Out").stdout.as_deref(),
+            Some("nunit testcontext out")
+        );
+        assert_eq!(find(&nunit, "No_Output").stdout, None);
+
+        let mstest = parse_trx(OUTPUT_MSTEST).unwrap();
+        assert_eq!(
+            find(&mstest, "Console_Error").stderr.as_deref(),
+            Some("mstest console error")
+        );
+        assert!(
+            find(&mstest, "TestContext_WriteLine")
+                .stdout
+                .as_deref()
+                .is_some_and(|text| text.starts_with("TestContext Messages:\n"))
+        );
+        assert_eq!(find(&mstest, "No_Output").stdout, None);
+        assert!(
+            xunit
+                .iter()
+                .chain(&nunit)
+                .chain(&mstest)
+                .all(|result| result.output_bytes_dropped == 0)
+        );
+    }
+
+    #[test]
+    fn parse_trx_keeps_the_tail_of_a_huge_output_and_counts_the_dropped_bytes() {
+        // SYNTHETIC: built here. 3 MiB of numbered lines, with a multi-byte character at the cut.
+        let line = "line xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx é\n";
+        let text = line.repeat(3 * 1024 * 1024 / line.len());
+        let trx = trx_with_results(&format!(
+            "<UnitTestResult testName=\"Huge\" outcome=\"Passed\" duration=\"00:00:00.1\">\
+             <Output><StdOut>{text}</StdOut></Output></UnitTestResult>"
+        ));
+        let results = parse_trx(&trx).unwrap();
+        let kept = results[0].stdout.as_deref().unwrap();
+        assert!(kept.len() <= MAX_CAPTURED_BYTES);
+        assert!(kept.len() > MAX_CAPTURED_BYTES - 8);
+        assert!(text.ends_with(kept));
+        assert_eq!(results[0].output_bytes_dropped, text.len() - kept.len());
     }
 }

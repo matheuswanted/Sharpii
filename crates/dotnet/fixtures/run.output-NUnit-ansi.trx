@@ -1,0 +1,39 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TestRun id="923502f7-c381-4157-a992-adc5bc83a29d" name="@Matheuss-MacBook-Pro-2 2026-11-20 23:54:39" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Times creation="2026-11-20T23:54:39.4368510-03:00" queuing="2026-11-20T23:54:39.4368510-03:00" start="2026-11-20T23:54:39.1693380-03:00" finish="2026-11-20T23:54:39.4387100-03:00" />
+  <TestSettings name="default" id="4949ae77-420f-4e44-bde7-f56abf6c1c13">
+    <Deployment runDeploymentRoot="_Matheuss-MacBook-Pro-2_2026-11-20_23_54_39" />
+  </TestSettings>
+  <Results>
+    <UnitTestResult executionId="9ea41b3b-bcfd-40b7-ad7f-752aadaf0022" testId="49a9ee83-ad58-32ae-81a1-3adb6ecf5836" testName="Ansi" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0009440" startTime="2026-11-20T23:54:39.3888340-03:00" endTime="2026-11-20T23:54:39.3897610-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="9ea41b3b-bcfd-40b7-ad7f-752aadaf0022">
+      <Output>
+        <StdOut>\u001b[31mnunit red\u001b[0m plain</StdOut>
+      </Output>
+    </UnitTestResult>
+  </Results>
+  <TestDefinitions>
+    <UnitTest name="Ansi" storage="/users/matheussantos/projects/zed-dotnet-plan/design/proof/r5/work/output-probe/nunit/bin/debug/net11.0/nunit.probe.dll" id="49a9ee83-ad58-32ae-81a1-3adb6ecf5836">
+      <Execution id="9ea41b3b-bcfd-40b7-ad7f-752aadaf0022" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R5/work/output-probe/NUnit/bin/Debug/net11.0/NUnit.Probe.dll" adapterTypeName="executor://nunit3testexecutor/" className="Probe.AnsiTests" name="Ansi" />
+    </UnitTest>
+  </TestDefinitions>
+  <TestEntries>
+    <TestEntry testId="49a9ee83-ad58-32ae-81a1-3adb6ecf5836" executionId="9ea41b3b-bcfd-40b7-ad7f-752aadaf0022" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+  </TestEntries>
+  <TestLists>
+    <TestList name="Results Not in a List" id="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestList name="All Loaded Results" id="19431567-8539-422a-85d7-44ee4e166bda" />
+  </TestLists>
+  <ResultSummary outcome="Completed">
+    <Counters total="1" executed="1" passed="1" failed="0" error="0" timeout="0" aborted="0" inconclusive="0" passedButRunAborted="0" notRunnable="0" notExecuted="0" disconnected="0" warning="0" completed="0" inProgress="0" pending="0" />
+    <Output>
+      <StdOut>NUnit Adapter 5.0.0.0: Test execution started
+Running selected tests in /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R5/work/output-probe/NUnit/bin/Debug/net11.0/NUnit.Probe.dll
+   NUnit3TestExecutor discovered 1 of 1 NUnit test cases using Current Discovery mode, Non-Explicit run
+\u001b[31mnunit red\u001b[0m plain
+
+NUnit Adapter 5.0.0.0: Test execution complete
+</StdOut>
+    </Output>
+  </ResultSummary>
+</TestRun>

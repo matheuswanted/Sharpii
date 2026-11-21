@@ -672,6 +672,7 @@ mod tests {
             stdout: None,
             stderr: None,
             started: None,
+            output_bytes_dropped: 0,
         };
         for (first, second, expected) in [
             (Outcome::Passed, Outcome::Failed, Outcome::Failed),

@@ -7,7 +7,7 @@ use crate::{
     selections_collection::SelectionsCollection,
 };
 // dotnet-fork:
-use crate::actions::SetNextStatement;
+use crate::actions::{RevealInTestsPanel, SetNextStatement};
 use gpui::prelude::FluentBuilder;
 use gpui::{Context, DismissEvent, Entity, Focusable as _, Pixels, Point, Subscription, Window};
 use project::DisableAiSettings;
@@ -18,6 +18,9 @@ use zed_actions::agent::AddSelectionToThread;
 use zed_actions::preview::{
     markdown::OpenPreview as OpenMarkdownPreview, svg::OpenPreview as OpenSvgPreview,
 };
+
+// dotnet-fork: the name the C# language is registered under; the Tests panel compares against the same constant.
+pub const CSHARP_LANGUAGE_NAME: &str = "CSharp";
 
 #[derive(Debug)]
 pub enum MenuPosition {
@@ -223,6 +226,14 @@ pub fn deploy_context_menu(
         let run_to_cursor = window.is_action_available(&RunToCursor, cx);
         // dotnet-fork:
         let set_next_statement = window.is_action_available(&SetNextStatement, cx);
+        // dotnet-fork: only for C# buffers; the handler is registered workspace-wide.
+        let reveal_in_tests = window.is_action_available(&RevealInTestsPanel, cx)
+            && editor
+                .buffer()
+                .read(cx)
+                .as_singleton()
+                .and_then(|buffer| buffer.read(cx).language())
+                .is_some_and(|language| language.name().as_ref() == CSHARP_LANGUAGE_NAME);
         let format_selections = window.is_action_available(&FormatSelections, cx);
         let disable_ai = DisableAiSettings::is_ai_disabled_for_buffer(
             editor.buffer.read(cx).as_singleton().as_ref(),
@@ -257,12 +268,19 @@ pub fn deploy_context_menu(
                 .when(set_next_statement, |builder| {
                     builder.action("Set Next Statement", Box::new(SetNextStatement))
                 })
+                // dotnet-fork:
+                .when(reveal_in_tests, |builder| {
+                    builder.action("Reveal in Tests Panel", Box::new(RevealInTestsPanel))
+                })
                 .when(evaluate_selection && has_selections, |builder| {
                     builder.action("Evaluate Selection", Box::new(EvaluateSelectedText))
                 })
                 .when(
                     // dotnet-fork:
-                    run_to_cursor || set_next_statement || (evaluate_selection && has_selections),
+                    run_to_cursor
+                        || set_next_statement
+                        || reveal_in_tests
+                        || (evaluate_selection && has_selections),
                     |builder| builder.separator(),
                 )
                 .action("Go to Definition", Box::new(GoToDefinition::default()))

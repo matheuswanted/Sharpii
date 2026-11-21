@@ -428,6 +428,9 @@ actions!(
 actions!(
     editor,
     [
+        // dotnet-fork:
+        /// Selects the test under the cursor in the Tests panel.
+        RevealInTestsPanel,
         /// Accepts the full edit prediction.
         AcceptEditPrediction,
         /// Amends the editor text with hint's edit (if sent).

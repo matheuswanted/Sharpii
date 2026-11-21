@@ -19,6 +19,7 @@ mod test_source;
 #[cfg(test)]
 mod test_support;
 mod test_target;
+mod test_transcript;
 mod test_tree;
 mod trx;
 mod xml;
@@ -75,7 +76,12 @@ pub use test_run::{
 pub use test_source::find_declaration_in_text;
 pub use test_target::{
     SourcePosition, SourceSymbol, SourceSymbolKind, TestTarget, nearest_project, process_ids,
-    test_arguments, test_target_at,
+    test_target_at, test_target_with_row,
+};
+pub use test_transcript::{
+    MAX_DETAILED_FAILURES, MAX_LISTED_ROWS, OUTPUT_TAIL_LINES, PathDisplay, TranscriptLeaf,
+    file_uri, group_transcript, leaf_transcript, osc8_link, restore_escapes,
+    restored_display_offset, run_output_header, sole_test_console_lines, to_crlf,
 };
 pub use test_tree::{ListedTest, NodeKind, TestNode, build_test_tree, parse_list_tests};
-pub use trx::{Outcome, TestResult, parse_trx};
+pub use trx::{MAX_CAPTURED_BYTES, Outcome, TestResult, parse_trx};

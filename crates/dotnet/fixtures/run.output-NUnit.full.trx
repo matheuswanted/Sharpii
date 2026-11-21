@@ -1,0 +1,95 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TestRun id="8c8ebcfb-a41f-45cf-9b21-06c5b262dfc8" name="@Matheuss-MacBook-Pro-2 2026-11-21 00:02:01" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Times creation="2026-11-21T00:02:01.2462400-03:00" queuing="2026-11-21T00:02:01.2462400-03:00" start="2026-11-21T00:02:01.0103850-03:00" finish="2026-11-21T00:02:01.2479220-03:00" />
+  <TestSettings name="default" id="c7abd596-e2fd-493f-9c19-70d03d3db4a5">
+    <Deployment runDeploymentRoot="_Matheuss-MacBook-Pro-2_2026-11-21_00_02_01" />
+  </TestSettings>
+  <Results>
+    <UnitTestResult executionId="8b04cef6-267c-47d9-bec6-1cda5ea9ed7f" testId="193b13d9-d7e6-a871-e29e-b381b4949355" testName="Console_Out_Fails" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0105180" startTime="2026-11-21T00:02:01.1989520-03:00" endTime="2026-11-21T00:02:01.2094700-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="8b04cef6-267c-47d9-bec6-1cda5ea9ed7f">
+      <Output>
+        <StdOut>nunit console before fail</StdOut>
+        <ErrorInfo>
+          <Message>  Assert.That(1, Is.EqualTo(2))
+  Expected: 2
+  But was:  1
+</Message>
+          <StackTrace>   at Probe.OutputTests.Console_Out_Fails() in /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R5/work/output-probe/NUnit/Output.cs:line 7
+
+1)    at Probe.OutputTests.Console_Out_Fails() in /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R5/work/output-probe/NUnit/Output.cs:line 7
+
+</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="c995fc58-5f8b-4c15-b241-b440033ba79f" testId="a0c4c99c-2443-c91a-82a5-2223692ec115" testName="TestContext_Out" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0000400" startTime="2026-11-21T00:02:01.2095820-03:00" endTime="2026-11-21T00:02:01.2096220-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="c995fc58-5f8b-4c15-b241-b440033ba79f">
+      <Output>
+        <StdOut>nunit testcontext out</StdOut>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="1b2ccc1b-6e97-4726-b431-27e1a10a2484" testId="53b462dc-4f12-fd29-0b81-dad466952ac4" testName="No_Output" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0000120" startTime="2026-11-21T00:02:01.2095670-03:00" endTime="2026-11-21T00:02:01.2095800-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="1b2ccc1b-6e97-4726-b431-27e1a10a2484" />
+    <UnitTestResult executionId="b01b95f8-da4e-401c-9be1-eb931bd48feb" testId="a7ccc802-705d-75da-e6dc-70847dbaf815" testName="Console_Out_Passes" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0000320" startTime="2026-11-21T00:02:01.2095330-03:00" endTime="2026-11-21T00:02:01.2095640-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="b01b95f8-da4e-401c-9be1-eb931bd48feb">
+      <Output>
+        <StdOut>nunit console out</StdOut>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="275f5e7f-77dc-466c-bfd3-4a67d197e7d2" testId="60324aaa-08c3-5a7f-30ed-d6572bc60eda" testName="Console_Error" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0011040" startTime="2026-11-21T00:02:01.1974530-03:00" endTime="2026-11-21T00:02:01.1985370-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="275f5e7f-77dc-466c-bfd3-4a67d197e7d2">
+      <Output>
+        <StdErr>nunit console error</StdErr>
+      </Output>
+    </UnitTestResult>
+  </Results>
+  <TestDefinitions>
+    <UnitTest name="Console_Out_Fails" storage="/users/matheussantos/projects/zed-dotnet-plan/design/proof/r5/work/output-probe/nunit/bin/debug/net11.0/nunit.probe.dll" id="193b13d9-d7e6-a871-e29e-b381b4949355">
+      <Execution id="8b04cef6-267c-47d9-bec6-1cda5ea9ed7f" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R5/work/output-probe/NUnit/bin/Debug/net11.0/NUnit.Probe.dll" adapterTypeName="executor://nunit3testexecutor/" className="Probe.OutputTests" name="Console_Out_Fails" />
+    </UnitTest>
+    <UnitTest name="Console_Error" storage="/users/matheussantos/projects/zed-dotnet-plan/design/proof/r5/work/output-probe/nunit/bin/debug/net11.0/nunit.probe.dll" id="60324aaa-08c3-5a7f-30ed-d6572bc60eda">
+      <Execution id="275f5e7f-77dc-466c-bfd3-4a67d197e7d2" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R5/work/output-probe/NUnit/bin/Debug/net11.0/NUnit.Probe.dll" adapterTypeName="executor://nunit3testexecutor/" className="Probe.OutputTests" name="Console_Error" />
+    </UnitTest>
+    <UnitTest name="TestContext_Out" storage="/users/matheussantos/projects/zed-dotnet-plan/design/proof/r5/work/output-probe/nunit/bin/debug/net11.0/nunit.probe.dll" id="a0c4c99c-2443-c91a-82a5-2223692ec115">
+      <Execution id="c995fc58-5f8b-4c15-b241-b440033ba79f" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R5/work/output-probe/NUnit/bin/Debug/net11.0/NUnit.Probe.dll" adapterTypeName="executor://nunit3testexecutor/" className="Probe.OutputTests" name="TestContext_Out" />
+    </UnitTest>
+    <UnitTest name="No_Output" storage="/users/matheussantos/projects/zed-dotnet-plan/design/proof/r5/work/output-probe/nunit/bin/debug/net11.0/nunit.probe.dll" id="53b462dc-4f12-fd29-0b81-dad466952ac4">
+      <Execution id="1b2ccc1b-6e97-4726-b431-27e1a10a2484" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R5/work/output-probe/NUnit/bin/Debug/net11.0/NUnit.Probe.dll" adapterTypeName="executor://nunit3testexecutor/" className="Probe.OutputTests" name="No_Output" />
+    </UnitTest>
+    <UnitTest name="Console_Out_Passes" storage="/users/matheussantos/projects/zed-dotnet-plan/design/proof/r5/work/output-probe/nunit/bin/debug/net11.0/nunit.probe.dll" id="a7ccc802-705d-75da-e6dc-70847dbaf815">
+      <Execution id="b01b95f8-da4e-401c-9be1-eb931bd48feb" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R5/work/output-probe/NUnit/bin/Debug/net11.0/NUnit.Probe.dll" adapterTypeName="executor://nunit3testexecutor/" className="Probe.OutputTests" name="Console_Out_Passes" />
+    </UnitTest>
+  </TestDefinitions>
+  <TestEntries>
+    <TestEntry testId="193b13d9-d7e6-a871-e29e-b381b4949355" executionId="8b04cef6-267c-47d9-bec6-1cda5ea9ed7f" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="a0c4c99c-2443-c91a-82a5-2223692ec115" executionId="c995fc58-5f8b-4c15-b241-b440033ba79f" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="53b462dc-4f12-fd29-0b81-dad466952ac4" executionId="1b2ccc1b-6e97-4726-b431-27e1a10a2484" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="a7ccc802-705d-75da-e6dc-70847dbaf815" executionId="b01b95f8-da4e-401c-9be1-eb931bd48feb" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="60324aaa-08c3-5a7f-30ed-d6572bc60eda" executionId="275f5e7f-77dc-466c-bfd3-4a67d197e7d2" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+  </TestEntries>
+  <TestLists>
+    <TestList name="Results Not in a List" id="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestList name="All Loaded Results" id="19431567-8539-422a-85d7-44ee4e166bda" />
+  </TestLists>
+  <ResultSummary outcome="Failed">
+    <Counters total="5" executed="5" passed="4" failed="1" error="0" timeout="0" aborted="0" inconclusive="0" passedButRunAborted="0" notRunnable="0" notExecuted="0" disconnected="0" warning="0" completed="0" inProgress="0" pending="0" />
+    <Output>
+      <StdOut>NUnit Adapter 5.0.0.0: Test execution started
+Running selected tests in /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R5/work/output-probe/NUnit/bin/Debug/net11.0/NUnit.Probe.dll
+   NUnit3TestExecutor discovered 5 of 5 NUnit test cases using Current Discovery mode, Non-Explicit run
+nunit console before fail
+
+nunit console out
+
+nunit testcontext out
+
+NUnit Adapter 5.0.0.0: Test execution complete
+</StdOut>
+    </Output>
+    <RunInfos>
+      <RunInfo computerName="Matheuss-MacBook-Pro-2" outcome="Warning" timestamp="2026-11-21T00:02:01.1999230-03:00">
+        <Text>nunit console error</Text>
+      </RunInfo>
+    </RunInfos>
+  </ResultSummary>
+</TestRun>

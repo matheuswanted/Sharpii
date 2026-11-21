@@ -4,7 +4,7 @@ use std::time::Duration;
 use crate::test_run::ProgressLine;
 use crate::{
     ListedTest, MergedTest, NodeKind, Outcome, TestLocation, TestNode, TestOrigin, TestResult,
-    build_filter, build_test_tree,
+    TestTarget, build_filter, build_test_tree,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -143,6 +143,10 @@ pub struct ProjectTests {
     /// Results of names no row has yet: a theory row that ran before the listing showed it, or an
     /// NUnit or MSTest test whose row is named by its qualified name until the listing renames it.
     pending_results: HashMap<String, TestResult>,
+    /// The results of a theory that the list shows as ONE test (xunit cannot serialize its data
+    /// rows): the TRX names them `Ns.C.M(value: ..)`, and they hang under the listed row `Ns.C.M`.
+    /// Replaced at each run of that row.
+    data_rows: HashMap<String, Vec<TestResult>>,
 }
 
 /// Where the rows of a project came from.
@@ -192,6 +196,7 @@ impl ProjectTests {
             locations,
             has_listing,
             pending_results: HashMap::new(),
+            data_rows: HashMap::new(),
         }
     }
 
@@ -201,8 +206,20 @@ impl ProjectTests {
     pub fn replaced_by_merged(&self, merged: Vec<MergedTest>, has_listing: bool) -> ProjectTests {
         let mut next = ProjectTests::from_merged(merged, has_listing);
         next.carry_over_from(self);
-        next.apply_results(&self.pending_results);
+        let waiting: HashMap<String, TestResult> = self
+            .pending_results
+            .iter()
+            .filter(|(name, _)| !next.holds_data_row(name))
+            .map(|(name, result)| (name.clone(), result.clone()))
+            .collect();
+        next.apply_results(&waiting);
         next
+    }
+
+    fn holds_data_row(&self, name: &str) -> bool {
+        data_row_base(name)
+            .and_then(|base| self.data_rows.get(base))
+            .is_some_and(|rows| rows.iter().any(|row| row.test_name == name))
     }
 
     /// Histories, states and results of the rows `previous` had under the same display name.
@@ -212,6 +229,12 @@ impl ProjectTests {
             .iter()
             .filter(|(name, _)| self.by_name.contains_key(*name))
             .map(|(name, history)| (name.clone(), history.clone()))
+            .collect();
+        self.data_rows = previous
+            .data_rows
+            .iter()
+            .filter(|(base, _)| self.by_name.contains_key(*base))
+            .map(|(base, rows)| (base.clone(), rows.clone()))
             .collect();
         for (index, test) in self.tests.iter().enumerate() {
             let Some(old_indices) = previous.by_name.get(&test.display_name) else {
@@ -369,9 +392,78 @@ impl ProjectTests {
         })
     }
 
+    /// The rows a `Target` request runs: a method is its own row and the rows of a theory or an
+    /// overload (`M(..)`, `M<T>(..)`), never a longer name (`MoreTests`); a class is every row
+    /// whose name starts with `Class.` or `Class+`.
+    pub fn target_indices(&self, target: &TestTarget) -> Vec<usize> {
+        let name = target.fully_qualified_name();
+        self.tests
+            .iter()
+            .enumerate()
+            .filter(|(_, test)| {
+                let row = test.display_name.as_str();
+                match target {
+                    TestTarget::Method { .. } => {
+                        row == name
+                            || row
+                                .strip_prefix(name)
+                                .is_some_and(|rest| rest.starts_with(['(', '<']))
+                    }
+                    TestTarget::Class { .. } => row
+                        .strip_prefix(name)
+                        .is_some_and(|rest| rest.starts_with(['.', '+'])),
+                }
+            })
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    /// One filter for one target (a filter is never split) and the rows it marks running.
+    pub fn plan_target(&self, target: &TestTarget) -> RunPlan {
+        RunPlan {
+            filters: vec![target.filter()],
+            running: self.target_indices(target),
+        }
+    }
+
+    /// The results held for a name that has no row: the name itself and, for a theory, its data
+    /// rows (`name(..)`). Sorted by name.
+    pub fn unmatched_for(&self, name: &str) -> Vec<&TestResult> {
+        self.unmatched_for_target(name, false)
+    }
+
+    /// The results held for a target that has no row: a method with its data rows / generic
+    /// instantiations, or every test of a class and its nested classes. Sorted by name.
+    pub fn unmatched_for_target(&self, name: &str, is_class: bool) -> Vec<&TestResult> {
+        let mut found: Vec<&TestResult> = self
+            .pending_results
+            .iter()
+            .filter(|(held, _)| match held.strip_prefix(name) {
+                Some(rest) if is_class => rest.starts_with(['.', '+']),
+                Some(rest) => rest.is_empty() || rest.starts_with(['(', '<']),
+                None => false,
+            })
+            .map(|(_, result)| result)
+            .collect();
+        found.sort_by(|left, right| left.test_name.cmp(&right.test_name));
+        found
+    }
+
+    /// The data rows under a listed row (see `data_rows`); empty for an ordinary test.
+    pub fn data_rows(&self, index: usize) -> &[TestResult] {
+        self.tests
+            .get(index)
+            .and_then(|test| self.data_rows.get(&test.display_name))
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
     pub fn start_run(&mut self, running: &[usize]) {
         self.pending_results.clear();
         for index in running {
+            if let Some(test) = self.tests.get(*index) {
+                self.data_rows.remove(&test.display_name);
+            }
             if let Some(state) = self.states.get_mut(*index) {
                 *state = TestState::Running;
             }
@@ -393,35 +485,73 @@ impl ProjectTests {
     }
 
     /// The TRX results, merged by name (`merge_results`). They replace whatever progress lines said.
+    /// A result named `Base(args)` for which no row exists attaches to the row `Base` as a data
+    /// row, when the list has one.
     pub fn apply_results(&mut self, results: &HashMap<String, TestResult>) {
+        let mut data_rows: HashMap<String, Vec<TestResult>> = HashMap::new();
         for (name, result) in results {
-            let state = match result.outcome {
-                Outcome::Passed => TestState::Passed,
-                Outcome::Failed => TestState::Failed,
-                Outcome::Skipped | Outcome::Other(_) => TestState::Skipped,
-            };
-            for index in self.by_name.get(name).into_iter().flatten() {
-                if let Some(slot) = self.states.get_mut(*index) {
-                    *slot = state;
-                }
-                if let Some(slot) = self.results.get_mut(*index) {
-                    *slot = Some(result.clone());
-                }
-            }
             if self.by_name.contains_key(name) {
-                let history = self.histories.entry(name.clone()).or_default();
-                if history.len() == HISTORY_LIMIT {
-                    history.pop_front();
+                let state = state_of(&result.outcome);
+                for index in self.by_name.get(name).into_iter().flatten() {
+                    if let Some(slot) = self.states.get_mut(*index) {
+                        *slot = state;
+                    }
+                    if let Some(slot) = self.results.get_mut(*index) {
+                        *slot = Some(result.clone());
+                    }
                 }
-                history.push_back(HistoryEntry {
-                    state,
-                    duration: result.duration,
-                    started: result.started_clock().map(str::to_string),
-                });
+                self.push_history(name, state, result);
+            } else if let Some(base) =
+                data_row_base(name).filter(|base| self.by_name.contains_key(*base))
+            {
+                data_rows
+                    .entry(base.to_string())
+                    .or_default()
+                    .push(result.clone());
+                self.pending_results.insert(name.clone(), result.clone());
             } else {
                 self.pending_results.insert(name.clone(), result.clone());
             }
         }
+        for (base, mut rows) in data_rows {
+            rows.sort_by(|left, right| left.test_name.cmp(&right.test_name));
+            let states: Vec<TestState> = rows.iter().map(|row| state_of(&row.outcome)).collect();
+            let state = [TestState::Failed, TestState::Passed, TestState::Skipped]
+                .into_iter()
+                .find(|candidate| states.contains(candidate))
+                .unwrap_or(TestState::Skipped);
+            let shown = rows
+                .iter()
+                .zip(&states)
+                .find(|(_, row_state)| **row_state == TestState::Failed)
+                .map(|(row, _)| row)
+                .or_else(|| rows.first())
+                .cloned();
+            for index in self.by_name.get(&base).into_iter().flatten() {
+                if let Some(slot) = self.states.get_mut(*index) {
+                    *slot = state;
+                }
+                if let Some(slot) = self.results.get_mut(*index) {
+                    slot.clone_from(&shown);
+                }
+            }
+            if let Some(shown) = &shown {
+                self.push_history(&base, state, shown);
+            }
+            self.data_rows.insert(base, rows);
+        }
+    }
+
+    fn push_history(&mut self, name: &str, state: TestState, result: &TestResult) {
+        let history = self.histories.entry(name.to_string()).or_default();
+        if history.len() == HISTORY_LIMIT {
+            history.pop_front();
+        }
+        history.push_back(HistoryEntry {
+            state,
+            duration: result.duration,
+            started: result.started_clock().map(str::to_string),
+        });
     }
 
     /// The run ended (or was cancelled, or crashed): a test still marked running never reported.
@@ -432,6 +562,20 @@ impl ProjectTests {
             }
         }
     }
+}
+
+pub(crate) fn state_of(outcome: &Outcome) -> TestState {
+    match outcome {
+        Outcome::Passed => TestState::Passed,
+        Outcome::Failed => TestState::Failed,
+        Outcome::Skipped | Outcome::Other(_) => TestState::Skipped,
+    }
+}
+
+/// `Ns.C.M` for `Ns.C.M(value: 1)`: the text before the first `(` of a name that ends in `)`.
+fn data_row_base(name: &str) -> Option<&str> {
+    let base = &name[..name.find('(')?];
+    (name.ends_with(')') && !base.is_empty()).then_some(base)
 }
 
 /// What a row of the tree is.
@@ -629,6 +773,12 @@ mod tests {
     // SYNTHETIC: design/fixtures/W0/synthetic-filter-project (a row that `--filter` cannot name).
     const FILTER_LIST: &str =
         include_str!("../fixtures/list-tests.synthetic-filter-project.stdout.txt");
+
+    // SYNTHETIC project (xunit 2.9.3, a MemberData theory whose rows xunit cannot serialize), real
+    // run: zed-dotnet-plan/design/fixtures/R5/{list-tests.DataRows.stdout.txt,run.datarows-Xunit.trx},
+    // SOURCES.txt has the commands.
+    const DATA_ROWS_LIST: &str = include_str!("../fixtures/list-tests.DataRows.stdout.txt");
+    const DATA_ROWS_TRX: &str = include_str!("../fixtures/run.datarows-Xunit.trx");
 
     fn listed_rows(tests: Vec<ListedTest>) -> Vec<MergedTest> {
         tests
@@ -1577,5 +1727,151 @@ mod tests {
         let empty = ProjectTests::from_merged(Vec::new(), false);
         assert_eq!(empty.tree_source(), TreeSource::Source);
         assert!(empty.tests().is_empty());
+    }
+
+    fn data_rows_project() -> ProjectTests {
+        project(DATA_ROWS_LIST)
+    }
+
+    fn method(name: &str) -> TestTarget {
+        TestTarget::Method {
+            fully_qualified_name: name.to_string(),
+        }
+    }
+
+    fn class(name: &str) -> TestTarget {
+        TestTarget::Class {
+            fully_qualified_name: name.to_string(),
+        }
+    }
+
+    #[test]
+    fn a_result_named_with_arguments_attaches_to_the_listed_row_as_a_data_row() {
+        let mut tests = data_rows_project();
+        tests.apply_results(&merge_results(parse_trx(DATA_ROWS_TRX).unwrap()));
+        let theory = index_of(&tests, "Probe.DataRowTests.Theory_NonSerializable");
+        assert_eq!(tests.state(theory), TestState::Failed);
+        let rows = tests.data_rows(theory);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            rows.iter()
+                .map(|row| row.outcome.clone())
+                .collect::<Vec<_>>(),
+            vec![Outcome::Passed, Outcome::Failed]
+        );
+        assert_eq!(
+            tests.result(theory).map(|result| result.test_name.as_str()),
+            Some("Probe.DataRowTests.Theory_NonSerializable(value: Opaque(2))"),
+            "the first failed data row"
+        );
+        assert_eq!(tests.history(theory).len(), 1);
+
+        let inline = index_of(&tests, "Probe.DataRowTests.Theory_Inline(n: 1)");
+        assert_eq!(tests.state(inline), TestState::Passed);
+        assert!(tests.data_rows(inline).is_empty());
+        assert_eq!(tests.history(inline).len(), 1);
+    }
+
+    #[test]
+    fn a_result_with_arguments_and_no_base_row_stays_pending() {
+        let mut tests = project(DEMO_LIST);
+        let mut results = merge_results(parse_trx(DATA_ROWS_TRX).unwrap());
+        results.retain(|name, _| name.contains("Opaque"));
+        tests.apply_results(&results);
+        assert_eq!(tests.summary(&tests.all_indices()).passed, 0);
+        assert_eq!(
+            tests
+                .unmatched_for("Probe.DataRowTests.Theory_NonSerializable")
+                .len(),
+            2
+        );
+        assert!(
+            tests
+                .unmatched_for("Probe.DataRowTests.Theory_Non")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn data_rows_follow_the_row_across_a_new_listing_and_become_rows_when_enumerated() {
+        let mut tests = data_rows_project();
+        tests.apply_results(&merge_results(parse_trx(DATA_ROWS_TRX).unwrap()));
+        let same = relisted(&tests, DATA_ROWS_LIST);
+        let theory = index_of(&same, "Probe.DataRowTests.Theory_NonSerializable");
+        assert_eq!(same.state(theory), TestState::Failed);
+        assert_eq!(same.data_rows(theory).len(), 2);
+        assert_eq!(same.history(theory).len(), 1);
+
+        let enumerated = "The following Tests are available:\n    Probe.DataRowTests.Theory_NonSerializable(value: Opaque(1))\n    Probe.DataRowTests.Theory_NonSerializable(value: Opaque(2))\n";
+        let next = relisted(&tests, enumerated);
+        let second = index_of(
+            &next,
+            "Probe.DataRowTests.Theory_NonSerializable(value: Opaque(2))",
+        );
+        assert_eq!(next.state(second), TestState::Failed);
+        assert_eq!(next.history(second).len(), 1);
+    }
+
+    #[test]
+    fn start_run_clears_the_data_rows_of_the_rows_it_marks() {
+        let mut tests = data_rows_project();
+        tests.apply_results(&merge_results(parse_trx(DATA_ROWS_TRX).unwrap()));
+        let theory = index_of(&tests, "Probe.DataRowTests.Theory_NonSerializable");
+        let other = index_of(&tests, "Probe.DataRowTests.Console_Only_Passes");
+        tests.start_run(&[other]);
+        assert_eq!(tests.data_rows(theory).len(), 2, "not marked: kept");
+        tests.start_run(&[theory]);
+        assert!(tests.data_rows(theory).is_empty());
+        assert_eq!(tests.state(theory), TestState::Running);
+        assert!(tests.result(theory).is_none());
+    }
+
+    #[test]
+    fn target_indices_of_a_method_include_theory_rows_and_overloads_and_not_a_longer_name() {
+        // SYNTHETIC names, the shapes `--list-tests` prints.
+        let list = "The following Tests are available:\n    N.C.M\n    N.C.M(a: 1)\n    N.C.M(a: 2)\n    N.C.M<Int32>(v: 1)\n    N.C.More\n    N.C.Mx(a: 1)\n    N.D.M\n";
+        let tests = project(list);
+        let names = |target: &TestTarget| -> Vec<String> {
+            tests
+                .target_indices(target)
+                .into_iter()
+                .map(|index| tests.tests()[index].display_name.clone())
+                .collect()
+        };
+        assert_eq!(
+            names(&method("N.C.M")),
+            vec!["N.C.M", "N.C.M(a: 1)", "N.C.M(a: 2)", "N.C.M<Int32>(v: 1)"]
+        );
+        assert!(tests.target_indices(&method("N.C.Missing")).is_empty());
+    }
+
+    #[test]
+    fn target_indices_of_a_class_include_nested_classes_and_not_a_prefix_class() {
+        let list = "The following Tests are available:\n    N.C.A\n    N.C+Inner.B\n    N.C.Theory(a: 1)\n    N.Cat.A\n    N.D.A\n";
+        let tests = project(list);
+        let names: Vec<String> = tests
+            .target_indices(&class("N.C"))
+            .into_iter()
+            .map(|index| tests.tests()[index].display_name.clone())
+            .collect();
+        assert_eq!(names, vec!["N.C.A", "N.C+Inner.B", "N.C.Theory(a: 1)"]);
+    }
+
+    #[test]
+    fn plan_target_gives_one_filter_and_the_indices_it_marks() {
+        let tests = data_rows_project();
+        let target = method("Probe.DataRowTests.Theory_Inline");
+        let plan = tests.plan_target(&target);
+        assert_eq!(plan.filters, vec![target.filter()]);
+        assert_eq!(
+            plan.running,
+            vec![
+                index_of(&tests, "Probe.DataRowTests.Theory_Inline(n: 1)"),
+                index_of(&tests, "Probe.DataRowTests.Theory_Inline(n: 2)")
+            ]
+        );
+        let empty = tests.plan_target(&method("Nope.Nothing"));
+        assert_eq!(empty.filters.len(), 1);
+        assert!(empty.running.is_empty());
     }
 }
