@@ -19,6 +19,8 @@ use crate::{
 mod bash;
 mod c;
 mod cpp;
+// dotnet-fork:
+mod csharp;
 mod css;
 mod eslint;
 mod go;
@@ -83,6 +85,13 @@ pub fn init(languages: Arc<LanguageRegistry>, fs: Arc<dyn Fs>, node: NodeRuntime
             name: "cpp",
             adapters: vec![c_lsp_adapter],
             semantic_token_rules: Some(cpp::semantic_token_rules()),
+            ..Default::default()
+        },
+        // dotnet-fork:
+        LanguageInfo {
+            name: "csharp",
+            adapters: vec![],
+            semantic_token_rules: Some(csharp::semantic_token_rules()),
             ..Default::default()
         },
         LanguageInfo {
