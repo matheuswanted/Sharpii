@@ -1022,6 +1022,11 @@
     // Default width of the test explorer.
     "default_width": 320,
   },
+  // dotnet-fork:
+  "dotnet": {
+    // Exclude EF Core migration *.Designer.cs files from Roslyn design-time builds until opened.
+    "exclude_migration_designers": true,
+  },
   "outline_panel": {
     // Whether to show the outline panel button in the status bar
     "button": true,

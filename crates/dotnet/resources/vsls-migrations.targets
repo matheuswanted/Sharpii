@@ -1,0 +1,47 @@
+<!--
+  Design-time-only exclusion of EF Core migration sources from the Roslyn language server's view of a project.
+  Injected from the SERVER's environment only (a real `dotnet build` never sees it):
+      CustomAfterMicrosoftCommonTargets=<this file>
+  Knobs, each readable from the environment or a project property:
+      VsLsKeepMigrations=true     opt-out (set in a csproj for one project, or in the env for all)
+      VsLsExcludeGlobs=<;-list>   default **/Migrations/**/*.Designer.cs
+      VsLsAutoDetect=true         also drop any <digits>_<Name>.Designer.cs whose sibling <digits>_<Name>.cs exists, in any folder
+      VsLsVerifyContent=true      with VsLsAutoDetect: also require the text 'Migration(' (the [Migration(...)] attribute) (reads each candidate file)
+      VsLsPinnedFile=<path>       text file, one absolute path per line; those files are kept even if matched (the editor's "open files")
+      VsLsLog=<path>              append what was removed/kept (diagnostics for experiments)
+  It works in a target (execution time), so it does not depend on where the SDK expands the default Compile glob.
+-->
+<Project>
+  <PropertyGroup>
+    <VsLsEnabled Condition="'$(DesignTimeBuild)' == 'true' and '$(VsLsKeepMigrations)' != 'true'">true</VsLsEnabled>
+    <VsLsExcludeGlobs Condition="'$(VsLsExcludeGlobs)' == ''">**/Migrations/**/*.Designer.cs</VsLsExcludeGlobs>
+  </PropertyGroup>
+
+  <Target Name="VsLsPruneMigrations" BeforeTargets="CoreCompile" Condition="'$(VsLsEnabled)' == 'true'">
+    <PropertyGroup>
+      <_VsLsPinned Condition="'$(VsLsPinnedFile)' != '' and Exists('$(VsLsPinnedFile)')">;$([System.IO.File]::ReadAllText('$(VsLsPinnedFile)').Replace('%0D','').Replace('%0A',';'));</_VsLsPinned>
+    </PropertyGroup>
+    <ItemGroup>
+      <_VsLsAll Include="@(Compile)" />
+      <Compile Remove="$(VsLsExcludeGlobs)" />
+    </ItemGroup>
+    <ItemGroup Condition="'$(VsLsAutoDetect)' == 'true'">
+      <_VsLsCand Include="@(Compile)" Condition="$([System.Text.RegularExpressions.Regex]::IsMatch('%(Filename)%(Extension)', '^\d{12,15}_.+\.Designer\.cs$'))">
+        <Sibling>%(RootDir)%(Directory)$([System.Text.RegularExpressions.Regex]::Replace('%(Filename)', '\.Designer$', '')).cs</Sibling>
+      </_VsLsCand>
+      <_VsLsSib Include="@(_VsLsCand)" Condition="Exists('%(Sibling)')" />
+      <_VsLsDsg Include="@(_VsLsSib)" Condition="'$(VsLsVerifyContent)' != 'true'" />
+      <_VsLsDsg Include="@(_VsLsSib)" Condition="'$(VsLsVerifyContent)' == 'true' and $([System.IO.File]::ReadAllText('%(FullPath)').IndexOf('Migration%28')) &gt;= 0" />
+    </ItemGroup>
+    <ItemGroup>
+      <Compile Remove="@(_VsLsDsg)" />
+      <_VsLsRemoved Include="@(_VsLsAll)" Exclude="@(Compile)" />
+      <_VsLsKept Include="@(_VsLsRemoved)" Condition="'$(_VsLsPinned)' != '' and $(_VsLsPinned.Contains(';%(FullPath);'))" />
+      <Compile Include="@(_VsLsKept)" />
+    </ItemGroup>
+    <PropertyGroup>
+      <_VsLsLine>$(MSBuildProjectName) removed=@(_VsLsRemoved->Count()) pinned_kept=@(_VsLsKept->Count()) compile_now=@(Compile->Count())</_VsLsLine>
+    </PropertyGroup>
+    <WriteLinesToFile Condition="'$(VsLsLog)' != ''" File="$(VsLsLog)" Lines="$(_VsLsLine)" Overwrite="false" />
+  </Target>
+</Project>

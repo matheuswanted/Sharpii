@@ -106,6 +106,8 @@ use lsp::{
 pub use lsp_command::EditPredictionDefinition;
 use lsp_command::*;
 use lsp_store::{CompletionDocumentation, LspFormatTarget, OpenLspBufferHandle};
+// dotnet-fork:
+pub use lsp_store::{LanguageServerEnvContext, register_language_server_env_hook};
 pub use manifest_tree::ManifestProvidersStore;
 use node_runtime::NodeRuntime;
 use parking_lot::Mutex;

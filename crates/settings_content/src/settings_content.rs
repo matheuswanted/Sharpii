@@ -279,6 +279,9 @@ pub struct SettingsContent {
     // dotnet-fork:
     pub test_explorer_panel: Option<TestExplorerPanelSettingsContent>,
 
+    // dotnet-fork:
+    pub dotnet: Option<DotnetSettingsContent>,
+
     pub project_panel: Option<ProjectPanelSettingsContent>,
 
     /// Configuration for Node-related features
@@ -419,6 +422,8 @@ fallible_options::flattened_deserialize!(SettingsContent {
         instrumentation,
         // dotnet-fork:
         test_explorer_panel,
+        // dotnet-fork:
+        dotnet,
     },
     defaults: {},
 });
@@ -1260,6 +1265,17 @@ pub struct TestExplorerPanelSettingsContent {
     ///
     /// Default: 320
     pub default_width: Option<PixelSetting>,
+}
+
+// dotnet-fork:
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct DotnetSettingsContent {
+    /// Whether to exclude Entity Framework Core migration `*.Designer.cs` files from the Roslyn
+    /// language server until they are opened in an editor tab.
+    ///
+    /// Default: true
+    pub exclude_migration_designers: Option<bool>,
 }
 
 #[with_fallible_options]

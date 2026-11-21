@@ -47,6 +47,13 @@ pub(crate) struct RestoreResult {
 /// `window/logMessage` text of Roslyn's project system: `... Project <path> has unresolved
 /// dependencies`. The result is the path.
 fn unresolved_project(message: &str) -> Option<&str> {
+    // Opening a migration designer while it is still excluded from MSBuild makes Roslyn load it
+    // momentarily under its miscellaneous file-based project system before the pin reload lands.
+    if message.contains("[FileBasedProgramsProjectSystem]")
+        || message.contains("roslyn-canonical-misc")
+    {
+        return None;
+    }
     let (_, after) = message.split_once("Project ")?;
     let (path, _) = after.split_once(" has unresolved dependencies")?;
     Some(path)
@@ -238,7 +245,7 @@ impl Restorer {
 }
 
 /// Every running server named `roslyn`.
-fn roslyn_servers(project: &Project, cx: &App) -> Vec<Arc<LanguageServer>> {
+pub(crate) fn roslyn_servers(project: &Project, cx: &App) -> Vec<Arc<LanguageServer>> {
     let store = project.lsp_store().read(cx);
     store
         .language_server_statuses()
@@ -380,6 +387,28 @@ mod tests {
         }
         assert_eq!(
             unresolved_project("Successfully completed load of /p/App.csproj"),
+            None
+        );
+    }
+
+    #[test]
+    fn unresolved_project_ignores_misc_file_based_programs() {
+        assert_eq!(
+            unresolved_project(
+                "[initialized] [FileBasedProgramsProjectSystem] Project /tmp/roslyn-canonical-misc/20240101_Init.Designer.cs has unresolved dependencies"
+            ),
+            None
+        );
+        assert_eq!(
+            unresolved_project(
+                "[initialized] [LanguageServerProjectSystem] Project /tmp/roslyn-canonical-misc/Misc.csproj has unresolved dependencies"
+            ),
+            None
+        );
+        assert_eq!(
+            unresolved_project(
+                "[initialized] [FileBasedProgramsProjectSystem] Project /repo/App/Migrations/20240101_Init.Designer.cs has unresolved dependencies"
+            ),
             None
         );
     }

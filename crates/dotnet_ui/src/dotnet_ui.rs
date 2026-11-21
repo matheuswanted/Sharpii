@@ -6,6 +6,9 @@ mod endpoint_picker;
 #[cfg(test)]
 mod endpoint_tests;
 mod launch_profiles;
+mod migrations;
+#[cfg(test)]
+mod migrations_tests;
 mod restore;
 #[cfg(test)]
 mod restore_tests;
@@ -30,6 +33,7 @@ pub fn init(cx: &mut App) {
     test_panel::init(cx);
     endpoint_picker::init(cx);
     build_problems::init(cx);
+    migrations::init(cx);
 }
 
 #[cfg(any(test, feature = "test-support"))]
