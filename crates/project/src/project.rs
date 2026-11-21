@@ -4763,6 +4763,46 @@ impl Project {
             .read(cx)
             .label()
             .unwrap_or_else(|| session.read(cx).adapter().0);
+
+        // dotnet-fork: Fast path — if the hovered expression is a plain identifier already
+        // present in the active stack frame's cached local/global variables, return it immediately
+        // without issuing a redundant DAP `evaluate` RPC.
+        let is_plain_ident = expression
+            .chars()
+            .next()
+            .is_some_and(|ch| ch.is_alphabetic() || ch == '_')
+            && expression
+                .chars()
+                .all(|ch| ch.is_alphanumeric() || ch == '_');
+        if is_plain_ident
+            && let Some(cached_var) = session
+                .read(cx)
+                .variables_by_stack_frame_id(active_stack_frame.stack_frame_id, true, true)
+                .into_iter()
+                .find(|var| {
+                    var.name == expression
+                        && !(var.type_.is_none()
+                            && var.variables_reference == 0
+                            && var
+                                .presentation_hint
+                                .as_ref()
+                                .and_then(|hint| hint.attributes.as_ref())
+                                .is_some_and(|attrs| {
+                                    attrs
+                                        .contains(&dap::VariablePresentationHintAttributes::Unknown)
+                                }))
+                })
+        {
+            return Task::ready(Some(DebuggerHover {
+                range,
+                data: DebuggerHoverData {
+                    session_id,
+                    session_name,
+                    root: DebuggerHoverVariable::from_dap_variable(cached_var),
+                },
+            }));
+        }
+
         let evaluate = session.update(cx, |session, cx| {
             session.evaluate_hover_expression(
                 active_stack_frame.stack_frame_id,
@@ -4773,6 +4813,12 @@ impl Project {
 
         cx.background_spawn(async move {
             let response = evaluate.await?;
+            // dotnet-fork: If evaluation failed (e.g. hovering a type or method name), return None
+            // so Zed falls back to the language server's hover tooltip instead of showing a debug
+            // error box.
+            if debugger::session::failed_evaluation(&response) {
+                return None;
+            }
             Some(DebuggerHover {
                 range,
                 data: DebuggerHoverData {
@@ -7327,9 +7373,28 @@ fn hovered_debug_expression(
     snapshot: &language::BufferSnapshot,
     position: PointUtf16,
 ) -> Option<(String, Range<Anchor>)> {
-    hovered_debug_variable_expression(snapshot, position)
-        .or_else(|| hovered_debug_member_expression(snapshot, position))
+    // dotnet-fork: Try member/variable expression up to the hovered token first so hovering `People`
+    // in `order.People.Add(...)` evaluates `order.People`, hovering `order` evaluates `order`, and
+    // hovering a method call target `Add` returns None (falling back to LSP hover).
+    if is_hovered_invocation_callee(snapshot, position) {
+        return None;
+    }
+    hovered_debug_member_expression(snapshot, position)
+        .or_else(|| hovered_debug_variable_expression(snapshot, position))
         .or_else(|| hovered_debug_identifier_expression(snapshot, position))
+}
+
+// dotnet-fork:
+fn is_hovered_invocation_callee(snapshot: &language::BufferSnapshot, position: PointUtf16) -> bool {
+    let offset = snapshot.point_utf16_to_offset(position);
+    let (word_range, _) = snapshot.surrounding_word(offset, None);
+    if word_range.is_empty() || !(word_range.start..=word_range.end).contains(&offset) {
+        return false;
+    }
+    snapshot
+        .chars_at(word_range.end)
+        .find(|ch| !ch.is_whitespace())
+        == Some('(')
 }
 
 fn hovered_debug_identifier_expression(
@@ -7390,12 +7455,25 @@ fn hovered_debug_member_expression(
     position: PointUtf16,
 ) -> Option<(String, Range<Anchor>)> {
     let offset = snapshot.point_utf16_to_offset(position);
+    // dotnet-fork: Stop climbing once a parent node extends past the end of the hovered identifier
+    // or bracket token, so hovering `order` or `People` in `order.People.Add(...)` evaluates only
+    // `order` or `order.People` rather than the enclosing method call.
+    let (word_range, _) = snapshot.surrounding_word(offset, None);
+    let max_end = if !word_range.is_empty() && (word_range.start..=word_range.end).contains(&offset)
+    {
+        Some(word_range.end)
+    } else {
+        None
+    };
     let mut node = snapshot.syntax_ancestor(offset..offset)?;
     let mut best_match = None;
 
     loop {
         let byte_range = node.byte_range();
         if byte_range.start > offset || offset > byte_range.end {
+            break;
+        }
+        if max_end.is_some_and(|end| byte_range.end > end) {
             break;
         }
 
@@ -7423,12 +7501,10 @@ fn looks_like_debug_hover_member_expression(expression: &str) -> bool {
         && expression.len() <= 128
         && !expression.contains(char::is_whitespace)
         && (expression.contains('.') || expression.contains('[') || expression.contains("->"))
+        // dotnet-fork: Exclude '(' and ')' so method invocations are never evaluated on hover.
         && expression.chars().all(|char| {
             char.is_alphanumeric()
-                || matches!(
-                    char,
-                    '_' | '.' | '[' | ']' | '(' | ')' | '"' | '\'' | '-' | '>'
-                )
+                || matches!(char, '_' | '.' | '[' | ']' | '"' | '\'' | '-' | '>')
         })
 }
 
@@ -7497,4 +7573,61 @@ fn provide_inline_values(
     }
 
     variables
+}
+
+// dotnet-fork:
+#[cfg(test)]
+mod debug_hover_expression_tests {
+    use super::*;
+    use gpui::TestAppContext;
+    use language::{Buffer, Language, LanguageConfig, LanguageMatcher};
+    use std::sync::Arc;
+
+    fn csharp_language() -> Arc<Language> {
+        Arc::new(Language::new(
+            LanguageConfig {
+                name: "C#".into(),
+                matcher: LanguageMatcher {
+                    path_suffixes: vec!["cs".into()],
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            },
+            Some(tree_sitter_c_sharp::LANGUAGE.into()),
+        ))
+    }
+
+    #[gpui::test]
+    fn test_hovered_debug_expression_method_chain(cx: &mut TestAppContext) {
+        let language = csharp_language();
+        let code = "class C { void M() { order.People.Add(item); } }";
+        let buffer = cx.new(|cx| Buffer::local(code, cx).with_language(language, cx));
+        let snapshot = buffer.read_with(cx, |buffer, _| buffer.snapshot());
+
+        let order_offset = code.find("order").expect("order offset") + 2;
+        let order_pos = order_offset.to_point_utf16(&snapshot);
+        assert_eq!(
+            hovered_debug_expression(&snapshot, order_pos).map(|(expr, _)| expr),
+            Some("order".to_string())
+        );
+
+        let people_offset = code.find("People").expect("People offset") + 2;
+        let people_pos = people_offset.to_point_utf16(&snapshot);
+        assert_eq!(
+            hovered_debug_expression(&snapshot, people_pos).map(|(expr, _)| expr),
+            Some("order.People".to_string())
+        );
+
+        let add_offset = code.find("Add").expect("Add offset") + 1;
+        let add_pos = add_offset.to_point_utf16(&snapshot);
+        assert_eq!(hovered_debug_expression(&snapshot, add_pos), None);
+
+        let item_offset = code.find("item").expect("item offset") + 2;
+        let item_pos = item_offset.to_point_utf16(&snapshot);
+        assert_eq!(
+            hovered_debug_expression(&snapshot, item_pos).map(|(expr, _)| expr),
+            Some("item".to_string())
+        );
+    }
 }

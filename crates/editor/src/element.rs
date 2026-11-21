@@ -4483,14 +4483,30 @@ impl EditorElement {
                 .max(MIN_POPOVER_LINE_HEIGHT * line_height), // Apply minimum height of 4 lines
         );
 
-        let (is_single_debugger_hover, stable_debugger_hover_origin) = {
+        let (
+            is_single_debugger_hover,
+            stable_debugger_hover_origin,
+            // dotnet-fork:
+            is_debugger_hover_loading_root,
+        ) = {
             let editor = self.editor.read(cx);
             (
                 editor.hover_state.is_single_debugger_hover(),
                 editor.hover_state.stable_debugger_hover_origin(),
+                editor.hover_state.is_debugger_hover_loading_root(cx),
             )
         };
         if is_single_debugger_hover {
+            // dotnet-fork: Give debugger inspection popovers a larger Rider-style budget so complex
+            // domain entities (e.g. Ticket with 26 properties) don't open in a cramped box.
+            max_size = size(
+                (160. * em_width)
+                    .min(hitbox.size.width * 0.7)
+                    .max(MIN_POPOVER_CHARACTER_WIDTH * em_width),
+                (28. * line_height)
+                    .min(hitbox.size.height * 0.75)
+                    .max(MIN_POPOVER_LINE_HEIGHT * line_height),
+            );
             let available_height = stable_debugger_hover_origin
                 .map(|origin| {
                     // Prefer scrolling below the existing origin to moving a row under the mouse.
@@ -4689,9 +4705,14 @@ impl EditorElement {
             );
 
             window.defer_draw(popover.element, popover_origin, 2, None);
-            self.editor.update(cx, |editor, _| {
-                editor.hover_state.stable_debugger_hover_origin = Some(popover_origin);
-            });
+            // dotnet-fork: Do not lock `stable_debugger_hover_origin` while the root node is still
+            // `Loading…` (2 rows tall), otherwise the expanded tree will be trapped in a tiny height
+            // near the bottom of the editor.
+            if !is_debugger_hover_loading_root {
+                self.editor.update(cx, |editor, _| {
+                    editor.hover_state.stable_debugger_hover_origin = Some(popover_origin);
+                });
+            }
             return;
         }
 

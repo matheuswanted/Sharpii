@@ -84,9 +84,14 @@ pub(crate) struct DebuggerHoverVariableColors {
     pub(crate) type_name: Option<Hsla>,
 }
 
+// dotnet-fork:
 pub(crate) const DEBUGGER_HOVER_MIN_WIDTH: Pixels = px(320.0);
 
 impl DebuggerHoverView {
+    // dotnet-fork:
+    pub(crate) fn is_root_loading(&self) -> bool {
+        matches!(self.root.children, DebuggerHoverChildren::Loading)
+    }
     pub(crate) fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let variable = self.root.variable.clone();
         let value = variable.value.clone();
