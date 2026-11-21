@@ -305,6 +305,11 @@ impl VariableList {
                 SessionEvent::Variables | SessionEvent::Watchers => {
                     this.build_entries(cx);
                 }
+                // dotnet-fork:
+                SessionEvent::WatchersChanged => {
+                    this.serialize_watches(cx);
+                    this.build_entries(cx);
+                }
                 _ => {}
             }),
             cx.on_focus_out(&focus_handle, window, |this, _, _, cx| {
@@ -530,9 +535,6 @@ impl VariableList {
             })
             .position_max_by(|left, right| left.total_cmp(right));
 
-        // dotnet-fork:
-        self.serialize_watches(cx);
-
         cx.notify();
     }
 
@@ -558,6 +560,9 @@ impl VariableList {
                         }
                     }
                 });
+                // dotnet-fork: Sync `saved_watches` after restoring pending watches so loading stored
+                // watches does not trigger a redundant write back to the store.
+                self.saved_watches = self.session.read(cx).watchers().keys().cloned().collect();
                 self.build_entries(cx);
             }
             StackFrameListEvent::BuiltEntries => {}
@@ -1172,6 +1177,8 @@ impl VariableList {
         self.session.update(cx, |session, _| {
             session.remove_watcher(watcher.expression.clone());
         });
+        // dotnet-fork:
+        self.serialize_watches(cx);
         self.build_entries(cx);
     }
 

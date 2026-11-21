@@ -10,7 +10,6 @@ use std::{
 
 use anyhow::{Context as _, Result, anyhow};
 use collections::HashMap;
-use dap::DapRegistry;
 use dotnet::{
     BuildDiagnostic, DiscoveryFailure, ExplorerRow, ListedTest, NodeKind, ProjectFile,
     ProjectTests, ProjectView, RunFailure, RunFailureKind, RunPlan, Solution, SourceTest, Summary,
@@ -1396,17 +1395,18 @@ impl TestPanel {
                 cx,
             );
         };
-        let adapter = debug_adapter(cx);
-        if debug && DapRegistry::global(cx).adapter(adapter).is_none() {
-            return self.set_banner(
-                Banner::new(
-                    BannerKind::Error,
-                    "Cannot debug",
-                    format!("The {adapter} debug adapter is not installed"),
-                ),
-                cx,
-            );
-        }
+        let adapter = match debug {
+            true => match crate::test_lens::installed_debug_adapter(cx) {
+                Ok(adapter) => adapter,
+                Err(error) => {
+                    return self.set_banner(
+                        Banner::new(BannerKind::Error, "Cannot debug", format!("{error:#}")),
+                        cx,
+                    );
+                }
+            },
+            false => debug_adapter(cx),
+        };
         let target = match &request {
             RunRequest::Target { target, .. } => Some(target.clone()),
             _ => None,
@@ -1509,23 +1509,22 @@ impl TestPanel {
         let sessions_before = self.live_debug_sessions(cx);
         let workspace = self.workspace.clone();
         let fs = self.fs.clone();
-        let environments: Vec<_> = steps
-            .iter()
-            .filter_map(|(path, _)| {
-                let absolute = self.absolute_project_path(path)?;
-                Some((
-                    path.clone(),
-                    absolute.clone(),
-                    self.environment(&absolute, cx),
-                ))
+        let steps_with_env: Vec<_> = steps
+            .into_iter()
+            .filter_map(|(path, filters)| {
+                let absolute = self.absolute_project_path(&path)?;
+                let environment = self.environment(&absolute, cx);
+                Some((path, filters, absolute, environment))
             })
             .collect();
         let label: SharedString = if debug { "Debugging" } else { "Running" }.into();
-        let projects_run: Vec<String> = steps.iter().map(|(path, _)| path.clone()).collect();
+        let projects_run: Vec<String> = steps_with_env
+            .iter()
+            .map(|(path, _, _, _)| path.clone())
+            .collect();
         let task = cx.spawn_in(window, async move |this, cx| {
             let mut result = Ok(true);
-            for ((path, filters), (_, absolute, environment)) in steps.into_iter().zip(environments)
-            {
+            for (path, filters, absolute, environment) in steps_with_env {
                 if this
                     .update(cx, |this, _| this.is_cancelled())
                     .unwrap_or(true)
@@ -1666,6 +1665,15 @@ impl TestPanel {
         log::warn!("dotnet test explorer: {}: {}", banner.title, banner.message);
         // The same failure again replaces the earlier banner, which may be about an older run.
         self.banners.retain(|shown| !shown.is_same_message(&banner));
+        if banner.kind == BannerKind::Error
+            && let Some(project) = banner.project.as_deref()
+        {
+            self.banners.retain(|shown| {
+                !(shown.kind == BannerKind::Warning
+                    && (shown.project.as_deref() == Some(project)
+                        || shown.build_to_discover.as_deref() == Some(project)))
+            });
+        }
         self.banners.push(banner);
         cx.notify();
     }
@@ -3957,7 +3965,7 @@ impl TestPanel {
             .iter()
             .flat_map(|solution| solution.projects.iter())
             .filter_map(|entry| match &entry.discovery {
-                Discovery::Ready(tests) => Some(tests.summary(&tests.all_indices())),
+                Discovery::Ready(tests) => Some(tests.total_summary()),
                 _ => None,
             })
             .peekable();
@@ -4147,7 +4155,13 @@ impl TestPanel {
                         },
                     ))
                     .start_slot(Icon::new(icon).size(IconSize::Small).color(color))
-                    .child(Label::new(row.label.clone()))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .overflow_hidden()
+                            .child(Label::new(row.label.clone()).single_line().truncate()),
+                    )
                     .end_slot(self.render_row_end(index, row, cx)),
             )
             .into_any_element()

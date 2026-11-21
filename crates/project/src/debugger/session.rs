@@ -864,6 +864,8 @@ pub enum SessionEvent {
     StackTrace,
     Variables,
     Watchers,
+    // dotnet-fork:
+    WatchersChanged,
     Threads,
     InvalidateInlineValue,
     CapabilitiesLoaded,
@@ -2889,6 +2891,7 @@ impl Session {
             self.watchers
                 .insert(expression.clone(), Watcher::pending(expression.clone()));
             cx.emit(SessionEvent::Watchers);
+            cx.emit(SessionEvent::WatchersChanged);
         }
 
         let request = self.state.request_dap(EvaluateCommand {
@@ -2936,12 +2939,14 @@ impl Session {
         if self.watchers.contains_key(&new) {
             self.watchers.shift_remove(old);
             cx.emit(SessionEvent::Watchers);
+            cx.emit(SessionEvent::WatchersChanged);
             return Task::ready(Ok(()));
         }
         if let Some(index) = self.watchers.get_index_of(old) {
             self.watchers.shift_remove_index(index);
             self.watchers
                 .shift_insert(index, new.clone(), Watcher::pending(new.clone()));
+            cx.emit(SessionEvent::WatchersChanged);
         }
         self.add_watcher(new, frame_id, cx)
     }

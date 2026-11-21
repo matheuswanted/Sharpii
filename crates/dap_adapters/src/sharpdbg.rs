@@ -9,11 +9,17 @@ use task::{DebugScenario, ZedDebugConfig};
 use crate::*;
 
 /// SharpDbg, built from the local fork. Runs as `dotnet SharpDbg.Cli.dll --interpreter=vscode`.
-pub(crate) struct SharpDbgDebugAdapter;
+pub struct SharpDbgDebugAdapter;
 
 impl SharpDbgDebugAdapter {
-    const ADAPTER_NAME: &'static str = "sharpdbg";
+    pub const ADAPTER_NAME: &'static str = "sharpdbg";
     const DEFAULT_DLL: &'static str = "Projects/sharpdbg-fork/dist/SharpDbg.Cli.dll";
+}
+
+/// Checks whether the configured (or default `~/Projects/sharpdbg-fork/dist/SharpDbg.Cli.dll`)
+/// SharpDbg binary exists on disk before a caller spawns a process with `VSTEST_HOST_DEBUG=1`.
+pub fn sharpdbg_available(user_installed_path: Option<PathBuf>) -> Result<()> {
+    locate_binary(user_installed_path, paths::home_dir()).map(|_| ())
 }
 
 /// Where `dotnet` is when it is not on `PATH`, as it is for an app started from the Dock.

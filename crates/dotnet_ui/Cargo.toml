@@ -19,6 +19,7 @@ doctest = false
 anyhow.workspace = true
 collections.workspace = true
 dap.workspace = true
+dap_adapters.workspace = true
 db.workspace = true
 diagnostics.workspace = true
 dotnet.workspace = true
