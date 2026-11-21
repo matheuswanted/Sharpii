@@ -183,6 +183,8 @@ pub struct ProjectPanel {
     solution_view: SolutionView,
     // dotnet-fork:
     launch_profiles: Entity<LaunchProfiles>,
+    // dotnet-fork:
+    has_dotnet_root: bool,
 }
 
 struct UpdateVisibleEntriesTask {
@@ -645,7 +647,11 @@ pub fn init(cx: &mut App) {
 
         // dotnet-fork:
         workspace.register_action_renderer(|div, workspace, _, cx| {
-            if !dotnet_ui::has_dotnet_root(workspace.project().read(cx), cx) {
+            let has_dotnet_root = workspace.panel::<ProjectPanel>(cx).map_or_else(
+                || dotnet_ui::has_dotnet_root(workspace.project().read(cx), cx),
+                |panel| panel.read(cx).has_dotnet_root,
+            );
+            if !has_dotnet_root {
                 return div;
             }
             div.on_action(cx.listener(|workspace, _: &RunProfile, window, cx| {
@@ -1019,6 +1025,8 @@ impl ProjectPanel {
                 solution_view: SolutionView::new(),
                 // dotnet-fork:
                 launch_profiles: cx.new(|_| LaunchProfiles::new(workspace.weak_handle())),
+                // dotnet-fork:
+                has_dotnet_root: false,
                 undo_manager: UndoManager::new(
                     workspace.weak_handle(),
                     weak_project_panel,
@@ -5293,7 +5301,9 @@ impl ProjectPanel {
         }
 
         // dotnet-fork:
+        let mut has_dotnet_root = false;
         for (worktree_id, snapshot, local_fs, launch_sources, chosen_solution) in launch_refreshes {
+            has_dotnet_root |= !launch_sources.is_empty();
             self.launch_profiles
                 .update(cx, |launch, cx| match local_fs {
                     Some(fs) if !launch_sources.is_empty() => launch.refresh(
@@ -5307,6 +5317,7 @@ impl ProjectPanel {
                     _ => launch.forget(worktree_id, cx),
                 });
         }
+        self.has_dotnet_root = has_dotnet_root;
 
         let visible_entries_task = cx.spawn_in(window, async move |this, cx| {
             let new_state = cx

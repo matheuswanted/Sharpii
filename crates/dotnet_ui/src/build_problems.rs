@@ -79,6 +79,8 @@ pub enum BuildTarget {
     },
 }
 
+const MAX_BUILD_OUTPUT_LINES: usize = 50_000;
+
 /// Not in the palette: the context menus of the project panel dispatch it.
 #[derive(Debug, Clone, PartialEq, gpui::Action)]
 #[action(namespace = dotnet, no_json, no_register)]
@@ -110,7 +112,7 @@ pub(crate) fn build_menu_group(menu: ContextMenu, target: &BuildTarget) -> Conte
             }),
         );
     }
-    menu.separator()
+    menu
 }
 
 /// Where the temporary solution filters of folder builds are written. Production uses the data
@@ -330,7 +332,8 @@ pub(crate) struct BuildProblems {
 struct FinishedBuild {
     command: BuildCommand,
     target: BuildTarget,
-    lines: Vec<String>,
+    current: Vec<BuildDiagnostic>,
+    outputs: Vec<dotnet::BuiltOutput>,
     exit_code: Option<i32>,
     /// Stat at the start, for the keys of `output_stamps` (an absent file has no entry).
     before: HashMap<PathBuf, MTime>,
@@ -471,10 +474,7 @@ impl BuildProblems {
 
     /// The event carries no buffer, so every open buffer with unsaved edits is looked at.
     fn on_buffer_edited(&mut self, cx: &mut Context<Self>) {
-        if self.published.is_empty()
-            && self.known.is_empty()
-            && matches!(self.state, BuildState::Idle)
-        {
+        if self.published.is_empty() && matches!(self.state, BuildState::Idle) {
             return;
         }
         let paths: Vec<PathBuf> = self
@@ -487,9 +487,15 @@ impl BuildProblems {
                 if !buffer.is_dirty() {
                     return None;
                 }
-                Some(buffer.file()?.as_local()?.abs_path(cx))
+                let path = buffer.file()?.as_local()?.abs_path(cx);
+                (self.published.contains_key(&path)
+                    || matches!(self.state, BuildState::Running { .. }))
+                .then_some(path)
             })
             .collect();
+        if paths.is_empty() {
+            return;
+        }
         // The file on disk is what `known` describes, and it did not change: the entries only go
         // from view, so an edit that is undone gets them back with the next build.
         self.hide_files(paths, cx);
@@ -648,7 +654,7 @@ impl BuildProblems {
             BuildCommand::Rebuild => format!("Rebuilding {label}..."),
             BuildCommand::Clean => format!("Cleaning {label}..."),
         };
-        let baseline = self.current_stamps(cx);
+        let initial_snapshots = self.snapshots(cx);
         let remembered: Vec<PathBuf> = self.output_stamps.keys().cloned().collect();
         let filesystem = self.project.read(cx).fs().clone();
         let weak_problems = cx.weak_entity();
@@ -668,6 +674,15 @@ impl BuildProblems {
             cx,
         );
         let task = cx.spawn(async move |this, cx| {
+            let baseline = cx
+                .background_spawn(async move { collect_stamps(&initial_snapshots) })
+                .await;
+            this.update(cx, |this, _| {
+                if let BuildState::Running { baseline: slot, .. } = &mut this.state {
+                    *slot = baseline;
+                }
+            })
+            .ok();
             let result = async {
                 if let (
                     Some(file),
@@ -704,26 +719,36 @@ impl BuildProblems {
                 let mut exit_code = None;
                 while let Some(event) = process.events.next().await {
                     match event {
-                        ProcessEvent::Line(line) => lines.push(line),
+                        ProcessEvent::Line(line) => {
+                            if lines.len() < MAX_BUILD_OUTPUT_LINES {
+                                lines.push(line);
+                            }
+                        }
                         ProcessEvent::Exited(code) => {
                             exit_code = code;
                             break;
                         }
                     }
                 }
-                let outputs: Vec<PathBuf> = parse_built_outputs(&lines)
-                    .into_iter()
-                    .map(|output| PathBuf::from(output.path))
-                    .collect();
-                let after = stat_paths(filesystem.as_ref(), outputs).await;
                 let snapshots = this.read_with(cx, |this, cx| this.snapshots(cx))?;
-                let project_files = cx
-                    .background_spawn(async move { project_files(&snapshots) })
+                let (current, outputs, project_files) = cx
+                    .background_spawn(async move {
+                        let current = parse_build_output(&lines);
+                        let outputs = parse_built_outputs(&lines);
+                        let project_files = project_files(&snapshots);
+                        (current, outputs, project_files)
+                    })
                     .await;
+                let output_paths: Vec<PathBuf> = outputs
+                    .iter()
+                    .map(|output| PathBuf::from(&output.path))
+                    .collect();
+                let after = stat_paths(filesystem.as_ref(), output_paths).await;
                 anyhow::Ok(Some(FinishedBuild {
                     command,
                     target,
-                    lines,
+                    current,
+                    outputs,
                     exit_code,
                     before,
                     after,
@@ -745,23 +770,9 @@ impl BuildProblems {
             kill: None,
             cancelled: false,
             changed: HashSet::default(),
-            baseline,
+            baseline: HashMap::default(),
             _task: task,
         };
-    }
-
-    /// The modification time of every listed file, which is what the build is about to read.
-    fn current_stamps(&self, cx: &App) -> HashMap<PathBuf, MTime> {
-        let mut stamps = HashMap::default();
-        for worktree in self.project.read(cx).visible_worktrees(cx) {
-            let snapshot = worktree.read(cx).snapshot();
-            for entry in snapshot.files(false, 0) {
-                if let Some(mtime) = entry.mtime {
-                    stamps.insert(snapshot.absolutize(&entry.path), mtime);
-                }
-            }
-        }
-        stamps
     }
 
     fn is_cancelled(&self) -> bool {
@@ -834,7 +845,8 @@ impl BuildProblems {
         let Some(FinishedBuild {
             command,
             target,
-            lines,
+            current,
+            outputs,
             exit_code,
             before,
             after,
@@ -855,7 +867,6 @@ impl BuildProblems {
         }
         let directory = build_directory(&target);
         let directory = directory.to_string_lossy();
-        let current = parse_build_output(&lines);
         let current_report = build_report(current.clone(), &directory);
         let kept_previous = exit_code != Some(0)
             && current_report.files.is_empty()
@@ -871,7 +882,6 @@ impl BuildProblems {
                 ..BuildOutcome::default()
             }
         } else {
-            let outputs = parse_built_outputs(&lines);
             let states = outputs
                 .iter()
                 .map(|output| {
@@ -1260,6 +1270,19 @@ fn write_solution_filter(file: &Path, solution: &Path, projects: &[String]) -> R
     });
     std::fs::write(file, serde_json::to_vec(&filter)?)?;
     Ok(())
+}
+
+/// The modification time of every listed file, which is what the build is about to read.
+fn collect_stamps(snapshots: &[worktree::Snapshot]) -> HashMap<PathBuf, MTime> {
+    let mut stamps = HashMap::default();
+    for snapshot in snapshots {
+        for entry in snapshot.files(false, 0) {
+            if let Some(mtime) = entry.mtime {
+                stamps.insert(snapshot.absolutize(&entry.path), mtime);
+            }
+        }
+    }
+    stamps
 }
 
 /// The absolute project files of the worktrees.

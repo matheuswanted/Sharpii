@@ -576,15 +576,20 @@ impl LayoutRequest {
         );
         sort(&mut candidates);
 
+        let by_path: HashMap<String, Arc<RelPath>> = candidates
+            .iter()
+            .filter(|candidate| candidate.is_file())
+            .map(|candidate| {
+                (
+                    lowercase(candidate.path.as_unix_str()),
+                    candidate.path.clone(),
+                )
+            })
+            .collect();
         let mut project_files = Vec::new();
         for project in solution.projects() {
             let wanted = lowercase(&normalized(&project.path));
-            let entry = candidates
-                .iter()
-                .find(|candidate| {
-                    candidate.is_file() && lowercase(candidate.path.as_unix_str()) == wanted
-                })
-                .map(|candidate| candidate.path.clone());
+            let entry = by_path.get(&wanted).cloned();
             let loaded = match entry {
                 Some(path) => {
                     let absolute = self.snapshot.abs_path().join(path.as_std_path());
@@ -1418,10 +1423,10 @@ pub fn extend_row_menu(
 ) -> ContextMenu {
     match (&row.role, &row.target) {
         (RowRole::Root { .. }, Some(target @ BuildTarget::Solution(_))) => {
-            build_menu_group(menu, target)
+            build_menu_group(menu, target).separator()
         }
         (RowRole::Project { .. }, Some(target @ BuildTarget::Project(project_file))) => {
-            let menu = build_menu_group(menu, target);
+            let menu = build_menu_group(menu, target).separator();
             let menu = test_entries(menu, &row.test_projects, true, &workspace);
             let project_file = project_file.clone();
             menu.entry("Open Project File", None, move |window, cx| {
@@ -1483,10 +1488,14 @@ pub fn virtual_row_menu(
     match (&row.role, &row.target) {
         (RowRole::Folder, Some(target)) => {
             let menu = build_menu_group(menu, target);
-            test_entries(menu, &row.test_projects, false, &workspace)
+            if row.test_projects.is_empty() {
+                menu
+            } else {
+                test_entries(menu.separator(), &row.test_projects, false, &workspace)
+            }
         }
         (RowRole::Project { .. }, Some(target @ BuildTarget::Project(project_file))) => {
-            let menu = build_menu_group(menu, target);
+            let menu = build_menu_group(menu, target).separator();
             let menu = test_entries(menu, &row.test_projects, true, &workspace);
             let open = project_file.clone();
             let reveal = project_file.clone();

@@ -346,6 +346,29 @@ impl ProjectTests {
         summary
     }
 
+    pub fn total_summary(&self) -> Summary {
+        let mut summary = Summary {
+            total: self.tests.len(),
+            ..Summary::default()
+        };
+        for state in &self.states {
+            match state {
+                TestState::Passed => summary.passed += 1,
+                TestState::Failed => summary.failed += 1,
+                TestState::Skipped => summary.skipped += 1,
+                TestState::Running => summary.running += 1,
+                TestState::NotRun => {}
+            }
+        }
+        summary
+    }
+
+    pub fn has_failed(&self, indices: &[usize]) -> bool {
+        indices
+            .iter()
+            .any(|index| self.state(*index) == TestState::Failed)
+    }
+
     pub fn all_indices(&self) -> Vec<usize> {
         (0..self.tests.len()).collect()
     }
@@ -638,7 +661,7 @@ pub fn visible_rows(
         let key = TestRowKey::Project(project.path.to_string());
         let summary = project
             .tests
-            .map(|tests| tests.summary(&tests.all_indices()))
+            .map(ProjectTests::total_summary)
             .unwrap_or_default();
         let has_children = project.tests.is_some_and(|tests| !tests.tree().is_empty());
         let open = has_children
@@ -684,13 +707,15 @@ pub fn short_test_name(qualified_name: &str) -> String {
 }
 
 fn matches(node: &TestNode, tests: &ProjectTests, filter: &str, failed_only: bool) -> bool {
-    let shown_itself = (filter.is_empty() || node.qualified_name.to_lowercase().contains(filter))
-        && (!failed_only || tests.summary(&node.test_indices).failed > 0);
-    shown_itself
-        || node
-            .children
-            .iter()
-            .any(|child| matches(child, tests, filter, failed_only))
+    if failed_only && !tests.has_failed(&node.test_indices) {
+        return false;
+    }
+    if filter.is_empty() || node.lowercase_qualified_name.contains(filter) {
+        return true;
+    }
+    node.children
+        .iter()
+        .any(|child| matches(child, tests, filter, failed_only))
 }
 
 fn push_nodes(
