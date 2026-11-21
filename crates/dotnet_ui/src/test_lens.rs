@@ -28,11 +28,24 @@ pub(crate) fn debug_adapter(cx: &App) -> &'static str {
         DotnetDebugAdapter::Netcoredbg => "netcoredbg",
     }
 }
-/// `debug_adapter`, if the debug adapter registry has it.
-fn installed_debug_adapter(cx: &mut App) -> Result<&'static str> {
+/// `debug_adapter`, if the debug adapter registry has it and its binary is available on disk.
+pub(crate) fn installed_debug_adapter(cx: &mut App) -> Result<&'static str> {
     let adapter = debug_adapter(cx);
-    if DapRegistry::global(cx).adapter(adapter).is_none() {
+    let Some(registered) = DapRegistry::global(cx).adapter(adapter) else {
         return Err(anyhow!("The {adapter} debug adapter is not installed"));
+    };
+    if adapter == dap_adapters::SharpDbgDebugAdapter::ADAPTER_NAME
+        && std::any::Any::type_id(&*registered)
+            == std::any::TypeId::of::<dap_adapters::SharpDbgDebugAdapter>()
+    {
+        let user_binary = project::project_settings::ProjectSettings::get_global(cx)
+            .dap
+            .get(adapter)
+            .and_then(|settings| match &settings.binary {
+                project::project_settings::DapBinary::Custom(path) => Some(PathBuf::from(path)),
+                project::project_settings::DapBinary::Default => None,
+            });
+        dap_adapters::sharpdbg_available(user_binary)?;
     }
     Ok(adapter)
 }

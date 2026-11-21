@@ -8,7 +8,7 @@ use std::{
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use collections::HashMap;
-use dap::{DapRegistry, client::SessionId};
+use dap::client::SessionId;
 use db::kvp::KeyValueStore;
 use dotnet::{
     LaunchEntry, LaunchSelection, ProjectFile, RunnableProject, Solution, parse_launch_settings,
@@ -33,7 +33,9 @@ use util::{ResultExt as _, rel_path::RelPath};
 use workspace::{Toast, Workspace, notifications::NotificationId};
 use worktree::Snapshot;
 
-use crate::test_lens::{debug_adapter, quote_arguments, task_is_running, task_shell_kind};
+use crate::test_lens::{
+    debug_adapter, installed_debug_adapter, quote_arguments, task_is_running, task_shell_kind,
+};
 
 actions!(
     dotnet,
@@ -428,9 +430,8 @@ impl LaunchProfiles {
     }
 
     pub fn debug(&mut self, worktree_id: WorktreeId, window: &mut Window, cx: &mut Context<Self>) {
-        let adapter = debug_adapter(cx);
-        if DapRegistry::global(cx).adapter(adapter).is_none() {
-            self.show_error(format!("The {adapter} debug adapter is not installed"), cx);
+        if let Err(error) = installed_debug_adapter(cx) {
+            self.show_error(format!("{error:#}"), cx);
             return;
         }
         let eligible = self

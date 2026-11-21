@@ -27,7 +27,7 @@ use javascript::JsDebugAdapter;
 use python::PythonDebugAdapter;
 use serde_json::json;
 // dotnet-fork:
-use sharpdbg::SharpDbgDebugAdapter;
+pub use sharpdbg::{SharpDbgDebugAdapter, sharpdbg_available};
 use task::{DebugScenario, ZedDebugConfig};
 
 pub fn init(cx: &mut App) {
