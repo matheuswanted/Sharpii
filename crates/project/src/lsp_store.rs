@@ -190,6 +190,35 @@ fn next_wire_refresh_request_id() -> u64 {
     NEXT_WIRE_REFRESH_REQUEST_ID.fetch_add(1, atomic::Ordering::Relaxed) as u64
 }
 
+// dotnet-fork:
+pub struct LanguageServerEnvContext<'a> {
+    pub server_id: LanguageServerId,
+    pub server_name: &'a LanguageServerName,
+    pub worktree_abs_path: &'a Path,
+    pub lsp_store_id: gpui::EntityId,
+    pub existing_env: Option<&'a HashMap<String, String>>,
+}
+
+// dotnet-fork:
+type LanguageServerEnvHook = Rc<dyn Fn(&LanguageServerEnvContext, &App) -> HashMap<String, String>>;
+
+// dotnet-fork:
+#[derive(Default)]
+struct LanguageServerEnvHooks(Vec<LanguageServerEnvHook>);
+
+// dotnet-fork:
+impl gpui::Global for LanguageServerEnvHooks {}
+
+// dotnet-fork:
+pub fn register_language_server_env_hook(
+    hook: impl Fn(&LanguageServerEnvContext, &App) -> HashMap<String, String> + 'static,
+    cx: &mut App,
+) {
+    cx.default_global::<LanguageServerEnvHooks>()
+        .0
+        .push(Rc::new(hook));
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 pub enum ProgressToken {
     Number(i32),
@@ -578,11 +607,41 @@ impl LocalLspStore {
             let adapter = adapter.clone();
             let server_name = adapter.name.clone();
             let stderr_capture = stderr_capture.clone();
+            // dotnet-fork:
+            let lsp_store_id = self.weak.entity_id();
             #[cfg(any(test, feature = "test-support"))]
             let lsp_store = self.weak.clone();
             let pending_workspace_folders = pending_workspace_folders.clone();
             async move |cx| {
-                let binary = binary.await?;
+                // dotnet-fork:
+                let mut binary = binary.await?;
+                // dotnet-fork:
+                let extra_env = cx.update(|cx| {
+                    let Some(hooks) = cx.try_global::<LanguageServerEnvHooks>() else {
+                        return HashMap::default();
+                    };
+                    let context = LanguageServerEnvContext {
+                        server_id,
+                        server_name: &server_name,
+                        worktree_abs_path: &worktree_abs_path,
+                        lsp_store_id,
+                        existing_env: binary.env.as_ref(),
+                    };
+                    let mut merged = HashMap::default();
+                    for hook in &hooks.0 {
+                        for (key, value) in hook(&context, cx) {
+                            merged.entry(key).or_insert(value);
+                        }
+                    }
+                    merged
+                });
+                // dotnet-fork:
+                if !extra_env.is_empty() {
+                    let env = binary.env.get_or_insert_default();
+                    for (key, value) in extra_env {
+                        env.entry(key).or_insert(value);
+                    }
+                }
                 #[cfg(any(test, feature = "test-support"))]
                 if let Some(server) = lsp_store
                     .update(&mut cx.clone(), |this, cx| {

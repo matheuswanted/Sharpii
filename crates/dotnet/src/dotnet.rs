@@ -6,6 +6,7 @@ mod endpoints;
 mod launch;
 mod launch_settings;
 mod leave_try;
+mod migrations;
 mod project;
 mod route_template;
 mod solution;
@@ -44,6 +45,10 @@ pub use launch::{
 };
 pub use launch_settings::{LaunchProfile, parse_launch_settings};
 pub use leave_try::leaves_try_with_finally;
+pub use migrations::{
+    MigrationDesignerKind, VSLS_MIGRATIONS_TARGETS, VSLS_MIGRATIONS_TARGETS_FILE_NAME,
+    classify_migration_designer, ensure_targets_file, format_pinned_file, write_pinned_file_atomic,
+};
 pub use project::{
     ItemAction, ItemKind, PackageReference, ProjectFile, ProjectItem, nested_project_directories,
 };
