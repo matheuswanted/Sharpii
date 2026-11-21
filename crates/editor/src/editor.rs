@@ -125,6 +125,10 @@ pub(crate) use git::{DiffHunkKey, StoredReviewComment};
 use git::{DiffReviewDragState, DiffReviewOverlay, InlineBlamePopover};
 pub(crate) use git::{DisplayDiffHunk, PhantomDiffReviewIndicator};
 pub use hover_popover::hover_markdown_style;
+// dotnet-fork:
+pub use hover_links::{
+    CustomLinkRequest, CustomLinkResult, CustomLinkTarget, register_custom_link_provider,
+};
 pub use inlays::Inlay;
 pub use inline_input::InlineInputState;
 pub(crate) use inline_input::{InlineInputHistoryDirection, InlineInputPreview};

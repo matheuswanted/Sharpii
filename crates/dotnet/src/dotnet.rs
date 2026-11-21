@@ -3,6 +3,7 @@ mod build_output;
 mod debug_variables;
 mod endpoint_search;
 mod endpoints;
+mod http_client_urls;
 mod launch;
 mod launch_settings;
 mod leave_try;
@@ -34,9 +35,15 @@ pub use build_output::{
 pub use debug_variables::{Pins, is_bare_type_name, is_pinnable_member, type_suffix};
 pub use endpoint_search::{
     Alignment, EndpointQuery, IndexedEndpoint, MAX_SOURCE_BYTES, MatchRank, UrlMatch, browse,
-    is_dotnet_directory, is_endpoint_source, is_project_file, match_urls, scan_source,
+    is_dotnet_directory, is_endpoint_source, is_project_file, match_client_url, match_urls,
+    scan_source,
 };
-pub use endpoints::{Endpoint, extract_endpoints};
+pub use endpoints::{
+    Endpoint, FileEndpointScan, GroupHelperCall, UnresolvedKind, UnresolvedSite,
+    combine_route_parts, extract_constant_initializer, extract_endpoints,
+    extract_endpoints_detailed, parse_constant_from_hover,
+};
+pub use http_client_urls::{HttpClientUrl, extract_http_client_urls};
 pub use launch::{
     DebugLaunch, LaunchEntry, LaunchSelection, RunnableProject, browser_url, build_arguments,
     debug_blocker, debug_launch, effective_solution, is_root_project_file_name, launch_sources,
@@ -52,7 +59,7 @@ pub use migrations::{
 pub use project::{
     ItemAction, ItemKind, PackageReference, ProjectFile, ProjectItem, nested_project_directories,
 };
-pub use route_template::RouteTemplate;
+pub use route_template::{InterpolatedSegment, RouteTemplate};
 pub use solution::{
     Solution, SolutionFile, SolutionFolder, SolutionItem, SolutionProject, entry_line,
     find_solution_files,

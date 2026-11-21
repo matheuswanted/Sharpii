@@ -2,6 +2,14 @@ use std::collections::HashSet;
 
 use anyhow::{Result, bail, ensure};
 
+/// A URL path segment extracted from an HTTP client string literal, where an interpolated hole
+/// (`{ticket.Uuid}`) becomes `Wildcard`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InterpolatedSegment {
+    Literal(String),
+    Wildcard,
+}
+
 /// An ASP.NET route template such as `api/vendors/{vendorId:long}/documents`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RouteTemplate {
@@ -117,6 +125,107 @@ impl RouteTemplate {
             }
         }
         constraints_hold(&checks)
+    }
+
+    /// Matches a pre-split URL path whose segments may be literals or interpolated `Wildcard`s.
+    ///
+    /// - A `Wildcard` always matches a pure parameter segment (even with `:guid`/`:int`
+    ///   constraints).
+    /// - A `Wildcard` matches a literal or complex segment only when `allow_wildcard_for_literal`
+    ///   is true.
+    /// - Parameter constraints on `Literal` segments are enforced only when `check_constraints` is
+    ///   true.
+    pub fn matches_interpolated(
+        &self,
+        segments: &[InterpolatedSegment],
+        check_constraints: bool,
+        allow_wildcard_for_literal: bool,
+    ) -> bool {
+        let mut checks: Vec<(&Parameter, &str)> = Vec::new();
+        for (position, url_segment) in segments.iter().enumerate() {
+            let segment = self.segments.get(position);
+            if let Some([Part::Parameter(parameter)]) = segment.map(Vec::as_slice)
+                && parameter.catch_all
+            {
+                let remaining = segments.get(position..).unwrap_or_default();
+                if check_constraints {
+                    let all_literal = remaining
+                        .iter()
+                        .all(|item| matches!(item, InterpolatedSegment::Literal(_)));
+                    if all_literal {
+                        let remainder = remaining
+                            .iter()
+                            .filter_map(|item| match item {
+                                InterpolatedSegment::Literal(text) => Some(text.as_str()),
+                                InterpolatedSegment::Wildcard => None,
+                            })
+                            .collect::<Vec<_>>()
+                            .join("/");
+                        if !constraints_accept(&parameter.constraints, &remainder) {
+                            return false;
+                        }
+                    }
+                    return constraints_hold(&checks);
+                }
+                return true;
+            }
+            let Some(segment) = segment else {
+                return false;
+            };
+            match (segment.as_slice(), url_segment) {
+                ([Part::Literal(literal)], InterpolatedSegment::Literal(token)) => {
+                    if !equals_ignoring_case(literal, token) {
+                        return false;
+                    }
+                }
+                ([Part::Literal(_)], InterpolatedSegment::Wildcard) => {
+                    if !allow_wildcard_for_literal {
+                        return false;
+                    }
+                }
+                ([Part::Parameter(parameter)], InterpolatedSegment::Literal(token)) => {
+                    if !token.is_empty() {
+                        checks.push((parameter, token.as_str()));
+                    } else if check_constraints && !accepts_missing(parameter) {
+                        return false;
+                    } else if !check_constraints
+                        && !(parameter.optional
+                            || parameter.default.is_some()
+                            || parameter.catch_all)
+                    {
+                        return false;
+                    }
+                }
+                ([Part::Parameter(_)], InterpolatedSegment::Wildcard) => {}
+                (parts, InterpolatedSegment::Literal(token)) => {
+                    if !match_complex_segment(parts, token, &mut checks) {
+                        return false;
+                    }
+                }
+                (_, InterpolatedSegment::Wildcard) => {
+                    if !allow_wildcard_for_literal {
+                        return false;
+                    }
+                }
+            }
+        }
+        for segment in self.segments.iter().skip(segments.len()) {
+            match segment.as_slice() {
+                [Part::Parameter(parameter)] if check_constraints && accepts_missing(parameter) => {
+                }
+                [Part::Parameter(parameter)]
+                    if !check_constraints
+                        && (parameter.optional
+                            || parameter.default.is_some()
+                            || parameter.catch_all) => {}
+                _ => return false,
+            }
+        }
+        if check_constraints {
+            constraints_hold(&checks)
+        } else {
+            true
+        }
     }
 
     /// Number of segments (0 for the empty template).
@@ -1201,5 +1310,150 @@ mod tests {
         assert!(!template("").has_literal());
         assert!(template("f.{ext}").has_literal());
         assert!(template("{a}/list").has_literal());
+    }
+
+    #[test]
+    fn matches_interpolated_handles_wildcards_constraints_catch_all_and_complex_segments() {
+        let lit = |value: &str| InterpolatedSegment::Literal(value.to_string());
+        let wild = InterpolatedSegment::Wildcard;
+
+        // Wildcard matches constrained parameter even with check_constraints = true.
+        let ticket_route = template("api/v1/tickets/{ticketUuid:guid}/assignment");
+        assert!(ticket_route.matches_interpolated(
+            &[
+                lit("api"),
+                lit("v1"),
+                lit("tickets"),
+                wild.clone(),
+                lit("assignment")
+            ],
+            true,
+            false,
+        ));
+        // Wrong literal constraint rejected when check_constraints = true, accepted when false.
+        assert!(!ticket_route.matches_interpolated(
+            &[
+                lit("api"),
+                lit("v1"),
+                lit("tickets"),
+                lit("not-a-guid"),
+                lit("assignment")
+            ],
+            true,
+            false,
+        ));
+        assert!(ticket_route.matches_interpolated(
+            &[
+                lit("api"),
+                lit("v1"),
+                lit("tickets"),
+                lit("not-a-guid"),
+                lit("assignment")
+            ],
+            false,
+            false,
+        ));
+        // Valid guid literal accepted with check_constraints = true.
+        assert!(ticket_route.matches_interpolated(
+            &[
+                lit("API"),
+                lit("v1"),
+                lit("Tickets"),
+                lit("6f9619ff-8b86-d011-b42d-00c04fc964ff"),
+                lit("assignment"),
+            ],
+            true,
+            false,
+        ));
+
+        // Wildcard matches literal segment only when allow_wildcard_for_literal = true.
+        let literal_route = template("api/v1/users/profile");
+        assert!(!literal_route.matches_interpolated(
+            &[lit("api"), wild.clone(), lit("users"), lit("profile")],
+            true,
+            false,
+        ));
+        assert!(literal_route.matches_interpolated(
+            &[lit("api"), wild.clone(), lit("users"), lit("profile")],
+            true,
+            true,
+        ));
+
+        // Catch-all segments (*path / **path) consume remaining segments.
+        let catch_all = template("api/v1/c3-proxy/{clientUuid:guid}/{*c3Path}");
+        assert!(catch_all.matches_interpolated(
+            &[
+                lit("api"),
+                lit("v1"),
+                lit("c3-proxy"),
+                wild.clone(),
+                lit("foo"),
+                lit("bar")
+            ],
+            true,
+            false,
+        ));
+        assert!(catch_all.matches_interpolated(
+            &[
+                lit("api"),
+                lit("v1"),
+                lit("c3-proxy"),
+                wild.clone(),
+                wild.clone()
+            ],
+            true,
+            false,
+        ));
+        let double_star = template("files/{**slug}");
+        assert!(double_star.matches_interpolated(
+            &[lit("files"), lit("a"), lit("b"), lit("c")],
+            true,
+            false,
+        ));
+        // Constrained catch-all rejects non-matching literal remainder when checked.
+        let alpha_catch_all = template("tags/{*name:alpha}");
+        assert!(!alpha_catch_all.matches_interpolated(
+            &[lit("tags"), lit("a"), lit("b")],
+            true,
+            false,
+        ));
+        assert!(alpha_catch_all.matches_interpolated(
+            &[lit("tags"), lit("a"), lit("b")],
+            false,
+            false,
+        ));
+        assert!(alpha_catch_all.matches_interpolated(&[lit("tags"), wild.clone()], true, false,));
+
+        // Optional trailing parameters and defaults.
+        let optional_route = template("api/items/{id:int?}");
+        assert!(optional_route.matches_interpolated(&[lit("api"), lit("items")], true, false));
+        assert!(optional_route.matches_interpolated(
+            &[lit("api"), lit("items"), lit("42")],
+            true,
+            false,
+        ));
+        assert!(optional_route.matches_interpolated(
+            &[lit("api"), lit("items"), wild.clone()],
+            true,
+            false,
+        ));
+        assert!(!optional_route.matches_interpolated(
+            &[lit("api"), lit("items"), lit("abc")],
+            true,
+            false,
+        ));
+        assert!(optional_route.matches_interpolated(
+            &[lit("api"), lit("items"), lit("abc")],
+            false,
+            false,
+        ));
+
+        // Complex segments (`v{ver}-{id}` and `{name}.{ext?}`).
+        let complex = template("api/v{ver:int}-{id:int}");
+        assert!(complex.matches_interpolated(&[lit("api"), lit("v2-99")], true, false));
+        assert!(!complex.matches_interpolated(&[lit("api"), lit("v2-abc")], true, false));
+        assert!(complex.matches_interpolated(&[lit("api"), lit("v2-abc")], false, false));
+        assert!(!complex.matches_interpolated(&[lit("api"), wild.clone()], true, false));
+        assert!(complex.matches_interpolated(&[lit("api"), wild], true, true));
     }
 }

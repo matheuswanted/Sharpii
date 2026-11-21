@@ -1,7 +1,8 @@
 use std::cmp::Ordering;
 
 use crate::endpoints::{Endpoint, extract_endpoints};
-use crate::route_template::RouteTemplate;
+use crate::http_client_urls::HttpClientUrl;
+use crate::route_template::{InterpolatedSegment, RouteTemplate};
 use crate::solution::find_solution_files;
 
 /// Files bigger than this are not read.
@@ -9,7 +10,7 @@ pub const MAX_SOURCE_BYTES: u64 = 1_048_576;
 
 /// Attribute and method names `extract_endpoints` looks for. A file with none of them has no
 /// endpoints, and checking the text first is cheaper than lexing it.
-const ROUTING_WORDS: [&str; 14] = [
+const ROUTING_WORDS: [&str; 16] = [
     "Route",
     "HttpGet",
     "HttpPost",
@@ -24,6 +25,8 @@ const ROUTING_WORDS: [&str; 14] = [
     "MapPut",
     "MapDelete",
     "MapPatch",
+    "MapMethods",
+    "MapGroup",
 ];
 
 const VERBS: [&str; 7] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
@@ -380,6 +383,144 @@ pub fn browse(query: &EndpointQuery, endpoints: &[IndexedEndpoint]) -> Vec<usize
     });
     resolved.extend(unresolved);
     resolved
+}
+
+/// Strictly matches an extracted HTTP client URL against indexed endpoints in four tiers:
+/// 1. Exact template match with parameter constraints checked.
+/// 2. Exact template match ignoring parameter constraints (e.g. negative tests with invalid IDs).
+/// 3. (`is_client_call` only) Exact match allowing wildcards to match literal segments.
+/// 4. (`is_client_call` only) Skipped leading URL segments `1..=3` (path base) where the remaining
+///    tail still has at least one literal segment and the template has a literal segment.
+///
+/// Non-client-call literals (`!url.is_client_call`) require `segments.len() >= 2` and only run
+/// Tiers 1 and 2. Fuzzy overlap matching is never performed.
+pub fn match_client_url(url: &HttpClientUrl, endpoints: &[IndexedEndpoint]) -> Vec<usize> {
+    if url.segments.is_empty() {
+        return Vec::new();
+    }
+    if !url.is_client_call && url.segments.len() < 2 {
+        return Vec::new();
+    }
+    if !url
+        .segments
+        .iter()
+        .any(|segment| matches!(segment, InterpolatedSegment::Literal(_)))
+    {
+        return Vec::new();
+    }
+
+    let candidates: Vec<(usize, &IndexedEndpoint, &RouteTemplate)> = endpoints
+        .iter()
+        .enumerate()
+        .filter_map(|(index, indexed)| {
+            if indexed.endpoint.unresolved {
+                return None;
+            }
+            let verb_ok = match &url.verb {
+                None => true,
+                Some(verb) => {
+                    indexed.endpoint.verb == "ANY"
+                        || indexed.endpoint.verb.eq_ignore_ascii_case(verb)
+                }
+            };
+            if !verb_ok {
+                return None;
+            }
+            let whole = &indexed.checked.as_ref()?.whole;
+            Some((index, indexed, whole))
+        })
+        .collect();
+
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+
+    let sort_matches = |mut matches: Vec<(usize, usize)>| -> Vec<usize> {
+        matches.sort_by(|(left_index, left_params), (right_index, right_params)| {
+            left_params
+                .cmp(right_params)
+                .then_with(|| order(&endpoints[*left_index], &endpoints[*right_index]))
+        });
+        matches.into_iter().map(|(index, _)| index).collect()
+    };
+
+    // Tier 1: Exact with constraints.
+    let tier1: Vec<(usize, usize)> = candidates
+        .iter()
+        .filter(|(_, _, whole)| whole.matches_interpolated(&url.segments, true, false))
+        .map(|(index, _, whole)| (*index, whole.parameter_count()))
+        .collect();
+    if !tier1.is_empty() {
+        return sort_matches(tier1);
+    }
+
+    // Tier 2: Exact ignoring constraints.
+    let tier2: Vec<(usize, usize)> = candidates
+        .iter()
+        .filter(|(_, _, whole)| whole.matches_interpolated(&url.segments, false, false))
+        .map(|(index, _, whole)| (*index, whole.parameter_count()))
+        .collect();
+    if !tier2.is_empty() {
+        return sort_matches(tier2);
+    }
+
+    if !url.is_client_call {
+        return Vec::new();
+    }
+
+    // Tier 3: Allow wildcards to match literal segments (checked first, then unconstrained).
+    let tier3_checked: Vec<(usize, usize)> = candidates
+        .iter()
+        .filter(|(_, _, whole)| whole.matches_interpolated(&url.segments, true, true))
+        .map(|(index, _, whole)| (*index, whole.parameter_count()))
+        .collect();
+    if !tier3_checked.is_empty() {
+        return sort_matches(tier3_checked);
+    }
+    let tier3_unconstrained: Vec<(usize, usize)> = candidates
+        .iter()
+        .filter(|(_, _, whole)| whole.matches_interpolated(&url.segments, false, true))
+        .map(|(index, _, whole)| (*index, whole.parameter_count()))
+        .collect();
+    if !tier3_unconstrained.is_empty() {
+        return sort_matches(tier3_unconstrained);
+    }
+
+    // Tier 4: Skipped leading URL segments `1..=3` (requiring at least one Literal segment in tail).
+    for skipped in 1..=3 {
+        let Some(tail) = url.segments.get(skipped..) else {
+            break;
+        };
+        if tail.is_empty()
+            || !tail
+                .iter()
+                .any(|segment| matches!(segment, InterpolatedSegment::Literal(_)))
+        {
+            break;
+        }
+        let tier4_checked: Vec<(usize, usize)> = candidates
+            .iter()
+            .filter(|(_, _, whole)| {
+                whole.has_literal() && whole.matches_interpolated(tail, true, false)
+            })
+            .map(|(index, _, whole)| (*index, whole.parameter_count()))
+            .collect();
+        if !tier4_checked.is_empty() {
+            return sort_matches(tier4_checked);
+        }
+        let tier4_unconstrained: Vec<(usize, usize)> = candidates
+            .iter()
+            .filter(|(_, _, whole)| {
+                whole.has_literal() && whole.matches_interpolated(tail, false, false)
+            })
+            .map(|(index, _, whole)| (*index, whole.parameter_count()))
+            .collect();
+        if !tier4_unconstrained.is_empty() {
+            return sort_matches(tier4_unconstrained);
+        }
+    }
+
+    Vec::new()
 }
 
 #[cfg(test)]
@@ -1157,5 +1298,103 @@ mod tests {
         ] {
             assert!(!is_dotnet_directory(&names), "{names:?}");
         }
+    }
+
+    #[test]
+    fn match_client_url_four_strict_tiers_and_no_fuzzy_overlap() {
+        use crate::http_client_urls::extract_http_client_urls;
+
+        let endpoints = vec![
+            synthetic("PUT", "api/v1/tickets/{ticketUuid:guid}/assignment"),
+            synthetic("GET", "api/v1/tickets/{ticketUuid:guid}"),
+            synthetic("PATCH", "api/v1/events/attendees/{uuid:guid}/hidden"),
+            synthetic("POST", "api/v1/auth/login"),
+            synthetic("GET", "api/v1/admin/users"),
+            synthetic("ANY", "api/v1/ping"),
+            unresolved("Broken.cs", 10),
+        ];
+
+        // Tier 1: exact match with wildcard + verb filter
+        let urls = extract_http_client_urls(
+            r#"await client.PutAsJsonAsync($"api/v1/tickets/{ticket.Uuid}/assignment", req);"#,
+        );
+        assert_eq!(match_client_url(&urls[0], &endpoints), vec![0]);
+
+        // Verb mismatch rejects endpoint
+        let wrong_verb = extract_http_client_urls(
+            r#"await client.DeleteAsync($"api/v1/tickets/{ticket.Uuid}/assignment");"#,
+        );
+        assert_eq!(
+            match_client_url(&wrong_verb[0], &endpoints),
+            Vec::<usize>::new()
+        );
+
+        // Tier 2: negative test with invalid guid literal falls back to ignoring constraints
+        let invalid_guid =
+            extract_http_client_urls(r#"await client.GetAsync("api/v1/tickets/not-a-guid");"#);
+        assert_eq!(match_client_url(&invalid_guid[0], &endpoints), vec![1]);
+
+        // Tier 3: wildcard matches literal segment (client call only)
+        let wildcard_literal =
+            extract_http_client_urls(r#"await client.GetAsync($"api/v1/{section}/users");"#);
+        assert_eq!(match_client_url(&wildcard_literal[0], &endpoints), vec![4]);
+
+        // Non-client-call constant does NOT use Tier 3 or Tier 4, only Tier 1/2
+        let const_wildcard = HttpClientUrl {
+            byte_range: 0..1,
+            hole_ranges: Vec::new(),
+            verb: None,
+            segments: vec![
+                InterpolatedSegment::Literal("api".to_string()),
+                InterpolatedSegment::Literal("v1".to_string()),
+                InterpolatedSegment::Wildcard,
+                InterpolatedSegment::Literal("users".to_string()),
+            ],
+            is_client_call: false,
+        };
+        assert_eq!(
+            match_client_url(&const_wildcard, &endpoints),
+            Vec::<usize>::new()
+        );
+
+        // Tier 4: skipped leading URL segments (1..=3) for path-base prefix (client call only)
+        let path_base = extract_http_client_urls(
+            r#"await client.PostAsync("/gateway/v2/api/v1/auth/login", content);"#,
+        );
+        assert_eq!(match_client_url(&path_base[0], &endpoints), vec![3]);
+
+        // More than 3 skipped leading segments does NOT match
+        let too_deep = extract_http_client_urls(
+            r#"await client.PostAsync("/a/b/c/d/api/v1/auth/login", content);"#,
+        );
+        assert_eq!(
+            match_client_url(&too_deep[0], &endpoints),
+            Vec::<usize>::new()
+        );
+
+        // Never fuzzy overlap (different prefix `/api/v2/auth/login` must NOT match `api/v1/auth/login`)
+        let overlap_only =
+            extract_http_client_urls(r#"await client.PostAsync("/api/v2/auth/login", content);"#);
+        assert_eq!(
+            match_client_url(&overlap_only[0], &endpoints),
+            Vec::<usize>::new()
+        );
+
+        // ANY verb matches any client verb
+        let any_verb = extract_http_client_urls(r#"await client.GetAsync("api/v1/ping");"#);
+        assert_eq!(match_client_url(&any_verb[0], &endpoints), vec![5]);
+
+        // Non-client-call with < 2 segments never matches
+        let single_segment_const = HttpClientUrl {
+            byte_range: 0..1,
+            hole_ranges: Vec::new(),
+            verb: None,
+            segments: vec![InterpolatedSegment::Literal("ping".to_string())],
+            is_client_call: false,
+        };
+        assert_eq!(
+            match_client_url(&single_segment_const, &[synthetic("GET", "ping")]),
+            Vec::<usize>::new()
+        );
     }
 }

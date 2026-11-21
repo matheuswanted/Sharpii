@@ -165,6 +165,8 @@ pub enum HighlightKey {
     ConsoleAnsiHighlight(usize),
     DocumentHighlightRead,
     DocumentHighlightWrite,
+    // dotnet-fork:
+    DotnetEndpointLink,
     EditPredictionHighlight,
     Editor,
     HighlightOnYank,
