@@ -7136,6 +7136,12 @@ impl ProjectPanel {
 
         div()
             .id(id.clone())
+            // dotnet-fork:
+            .when(is_sticky, |this| {
+                this.debug_selector(move || {
+                    format!("project_panel_sticky_item_{}", entry_id.to_usize())
+                })
+            })
             .relative()
             .group(GROUP_NAME)
             .when_some(
@@ -7479,17 +7485,6 @@ impl ProjectPanel {
                         }
                     } else if kind.is_dir() {
                         project_panel.marked_entries.clear();
-                        // dotnet-fork:
-                        if let Some(project_file) = project_row.filter(|_| !event.modifiers().alt) {
-                            project_panel.open_project_row(
-                                selection,
-                                project_file,
-                                event.click_count(),
-                                window,
-                                cx,
-                            );
-                            return;
-                        }
                         if is_sticky
                             && let Some((_, _, index)) =
                                 project_panel.index_for_entry(entry_id, worktree_id)
@@ -7512,6 +7507,17 @@ impl ProjectPanel {
                                     cx.notify();
                                 });
                             });
+                            return;
+                        }
+                        // dotnet-fork:
+                        if let Some(project_file) = project_row.filter(|_| !event.modifiers().alt) {
+                            project_panel.open_project_row(
+                                selection,
+                                project_file,
+                                event.click_count(),
+                                window,
+                                cx,
+                            );
                             return;
                         }
                         if event.modifiers().alt {
@@ -8460,6 +8466,78 @@ impl ProjectPanel {
         None
     }
 
+    // dotnet-fork:
+    fn visible_entry_location(&self, index: usize) -> Option<(&VisibleEntriesForWorktree, usize)> {
+        let mut offset = 0;
+        for visible in &self.state.visible_entries {
+            let current_len = visible.entries.len();
+            if index < offset + current_len {
+                return Some((visible, index - offset));
+            }
+            offset += current_len;
+        }
+        None
+    }
+
+    // dotnet-fork:
+    fn sticky_parent_entries(
+        &self,
+        child: &StickyProjectPanelCandidate,
+        worktree: &worktree::Snapshot,
+        visible: &VisibleEntriesForWorktree,
+        local_index: usize,
+        paths: &HashSet<Arc<RelPath>>,
+    ) -> Vec<Entry> {
+        let mut sticky_parents = Vec::new();
+        if self
+            .state
+            .solution
+            .active_solutions()
+            .any(|(id, _)| id == visible.worktree_id)
+        {
+            let mut target_depth = child.depth;
+            if target_depth > 0 {
+                for entry in visible
+                    .entries
+                    .get(..local_index)
+                    .unwrap_or_default()
+                    .iter()
+                    .rev()
+                {
+                    let (entry_depth, _) = self.depth_and_difference(entry, paths);
+                    if entry_depth < target_depth {
+                        sticky_parents.push(entry.entry.clone());
+                        target_depth = entry_depth;
+                        if target_depth == 0 {
+                            break;
+                        }
+                    }
+                }
+            }
+        } else if let Some(entry_ref) = visible.entries.get(local_index).map(|entry| entry.to_ref())
+        {
+            let mut current_path = entry_ref.path.clone();
+
+            'outer: loop {
+                if let Some(parent_path) = current_path.parent() {
+                    for ancestor_path in parent_path.ancestors() {
+                        if paths.contains(ancestor_path)
+                            && let Some(parent_entry) = worktree.entry_for_path(ancestor_path)
+                        {
+                            sticky_parents.push(parent_entry.clone());
+                            current_path = parent_entry.path.clone();
+                            continue 'outer;
+                        }
+                    }
+                }
+                break 'outer;
+            }
+        }
+
+        sticky_parents.reverse();
+        sticky_parents
+    }
+
     fn render_sticky_entries(
         &self,
         child: StickyProjectPanelCandidate,
@@ -8468,18 +8546,11 @@ impl ProjectPanel {
     ) -> SmallVec<[AnyElement; 8]> {
         let project = self.project.read(cx);
 
-        let Some((worktree_id, entry_ref)) = self.entry_at_index(child.index) else {
+        // dotnet-fork:
+        let Some((visible, local_index)) = self.visible_entry_location(child.index) else {
             return SmallVec::new();
         };
-
-        let Some(visible) = self
-            .state
-            .visible_entries
-            .iter()
-            .find(|worktree| worktree.worktree_id == worktree_id)
-        else {
-            return SmallVec::new();
-        };
+        let worktree_id = visible.worktree_id;
 
         let Some(worktree) = project.worktree_for_id(worktree_id, cx) else {
             return SmallVec::new();
@@ -8490,29 +8561,13 @@ impl ProjectPanel {
             .index
             .get_or_init(|| visible.entries.iter().map(|e| e.path.clone()).collect());
 
-        let mut sticky_parents = Vec::new();
-        let mut current_path = entry_ref.path.clone();
-
-        'outer: loop {
-            if let Some(parent_path) = current_path.parent() {
-                for ancestor_path in parent_path.ancestors() {
-                    if paths.contains(ancestor_path)
-                        && let Some(parent_entry) = worktree.entry_for_path(ancestor_path)
-                    {
-                        sticky_parents.push(parent_entry.clone());
-                        current_path = parent_entry.path.clone();
-                        continue 'outer;
-                    }
-                }
-            }
-            break 'outer;
-        }
+        // dotnet-fork:
+        let sticky_parents =
+            self.sticky_parent_entries(&child, &worktree, visible, local_index, paths);
 
         if sticky_parents.is_empty() {
             return SmallVec::new();
         }
-
-        sticky_parents.reverse();
 
         let panel_settings = ProjectPanelSettings::get_global(cx);
         let git_status_enabled = panel_settings.git_status;
@@ -8623,8 +8678,7 @@ impl Render for ProjectPanel {
         let show_indent_guides = panel_settings.indent_guides.show == ShowIndentGuides::Always;
         let horizontal_scroll = panel_settings.scrollbar.horizontal_scroll;
         let show_sticky_entries = {
-            // dotnet-fork:
-            if panel_settings.sticky_scroll && !self.state.solution.any_active() {
+            if panel_settings.sticky_scroll {
                 let is_scrollable = self.scroll_handle.is_scrollable();
                 let is_scrolled = self.scroll_handle.offset().y < px(0.);
                 is_scrollable && is_scrolled

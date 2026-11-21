@@ -2549,3 +2549,406 @@ async fn toggle_solution_view_picks_the_first_solution_when_there_are_several(
         Some("A.sln")
     );
 }
+
+fn sticky_parent_ids(
+    panel: &Entity<ProjectPanel>,
+    target_id: ProjectEntryId,
+    cx: &mut VisualTestContext,
+) -> Vec<ProjectEntryId> {
+    panel.read_with(cx, |panel, cx| {
+        let mut global_index = 0;
+        let mut found = None;
+        for visible in &panel.state.visible_entries {
+            let paths = visible.index.get_or_init(|| {
+                visible
+                    .entries
+                    .iter()
+                    .map(|entry| entry.path.clone())
+                    .collect()
+            });
+            for (local_index, entry) in visible.entries.iter().enumerate() {
+                if entry.id == target_id {
+                    let (depth, _) = panel.depth_and_difference(entry, paths);
+                    found = Some((
+                        StickyProjectPanelCandidate {
+                            index: global_index + local_index,
+                            depth,
+                        },
+                        visible.worktree_id,
+                    ));
+                    break;
+                }
+            }
+            if found.is_some() {
+                break;
+            }
+            global_index += visible.entries.len();
+        }
+        let (candidate, worktree_id) = found.expect("target row is visible");
+        let (visible, local_index) = panel
+            .visible_entry_location(candidate.index)
+            .expect("candidate index is valid");
+        assert_eq!(visible.worktree_id, worktree_id);
+        let worktree = panel
+            .project
+            .read(cx)
+            .worktree_for_id(worktree_id, cx)
+            .expect("worktree exists")
+            .read(cx)
+            .snapshot();
+        let paths = visible.index.get_or_init(|| {
+            visible
+                .entries
+                .iter()
+                .map(|entry| entry.path.clone())
+                .collect()
+        });
+        panel
+            .sticky_parent_entries(&candidate, &worktree, visible, local_index, paths)
+            .into_iter()
+            .map(|entry| entry.id)
+            .collect()
+    })
+}
+
+fn worktree_entry_id(
+    panel: &Entity<ProjectPanel>,
+    worktree_id: WorktreeId,
+    path: &str,
+    cx: &mut VisualTestContext,
+) -> ProjectEntryId {
+    panel.read_with(cx, |panel, cx| {
+        panel
+            .project
+            .read(cx)
+            .worktree_for_id(worktree_id, cx)
+            .and_then(|worktree| {
+                worktree
+                    .read(cx)
+                    .entry_for_path(rel_path(path))
+                    .map(|entry| entry.id)
+            })
+            .unwrap_or_else(|| panic!("no entry for {path} in {worktree_id:?}"))
+    })
+}
+
+fn worktree_id_by_name(
+    panel: &Entity<ProjectPanel>,
+    name: &str,
+    cx: &mut VisualTestContext,
+) -> WorktreeId {
+    panel.read_with(cx, |panel, cx| {
+        panel
+            .project
+            .read(cx)
+            .visible_worktrees(cx)
+            .find(|worktree| worktree.read(cx).root_name().as_unix_str() == name)
+            .unwrap_or_else(|| panic!("no worktree named {name}"))
+            .read(cx)
+            .id()
+    })
+}
+
+#[gpui::test]
+async fn solution_mode_sticky_parent_chain_for_nested_and_direct_files(cx: &mut TestAppContext) {
+    let (setup, window) = open_panel(cx, &[(path!("/root"), solution_tree())]).await;
+    let cx = &mut VisualTestContext::from_window(window, cx);
+    choose(&setup, project_files("Sln.slnx"), cx);
+
+    let root = entry_id(&setup, "", cx);
+    let apps = row_id(&setup.panel, "Apps", cx);
+    let app = entry_id(&setup, "src/App", cx);
+    let solution_items = row_id(&setup.panel, "Solution Items", cx);
+    let readme = entry_id(&setup, "README.md", cx);
+    let library = entry_id(&setup, "src/Lib", cx);
+
+    toggle(&setup, app, cx);
+    let core = entry_id(&setup, "src/App/Core", cx);
+    toggle(&setup, core, cx);
+    toggle(&setup, library, cx);
+
+    let nested_file = entry_id(&setup, "src/App/Core/A.cs", cx);
+    let project_direct_file = entry_id(&setup, "src/App/Program.cs", cx);
+    let top_project_direct_file = entry_id(&setup, "src/Lib/B.cs", cx);
+
+    assert_eq!(
+        sticky_parent_ids(&setup.panel, nested_file, cx),
+        vec![root, apps, app, core],
+        "nested file should pin Solution -> Solution Folder -> Project -> Subfolder"
+    );
+    assert_eq!(
+        sticky_parent_ids(&setup.panel, project_direct_file, cx),
+        vec![root, apps, app],
+        "file directly under a project in a solution folder should pin Solution -> Folder -> Project"
+    );
+    assert_eq!(
+        sticky_parent_ids(&setup.panel, top_project_direct_file, cx),
+        vec![root, library],
+        "file directly under a top-level project should pin Solution -> Project"
+    );
+    assert_eq!(
+        sticky_parent_ids(&setup.panel, readme, cx),
+        vec![root, solution_items],
+        "solution item should pin Solution -> Solution Items folder"
+    );
+    assert_eq!(
+        sticky_parent_ids(&setup.panel, root, cx),
+        Vec::<ProjectEntryId>::new(),
+        "solution root has no sticky parents"
+    );
+}
+
+#[gpui::test]
+async fn clicking_sticky_project_row_scrolls_without_opening_csproj(cx: &mut TestAppContext) {
+    let mut app_files = serde_json::Map::new();
+    app_files.insert(
+        "App.csproj".into(),
+        serde_json::Value::String(APP_CSPROJ.into()),
+    );
+    for index in 1..=40 {
+        app_files.insert(
+            format!("AppFile{index:02}.cs"),
+            serde_json::Value::String(format!("class AppFile{index:02} {{}}")),
+        );
+    }
+    let mut library_files = serde_json::Map::new();
+    library_files.insert(
+        "Lib.csproj".into(),
+        serde_json::Value::String(LIB_CSPROJ.into()),
+    );
+    for index in 1..=45 {
+        library_files.insert(
+            format!("LibFile{index:02}.cs"),
+            serde_json::Value::String(format!("class LibFile{index:02} {{}}")),
+        );
+    }
+    let scrollable_tree = json!({
+        "Sln.slnx": SLN,
+        "README.md": "readme",
+        "src": {
+            "App": serde_json::Value::Object(app_files),
+            "Lib": serde_json::Value::Object(library_files),
+        },
+    });
+
+    let (setup, window) = open_panel(cx, &[(path!("/root"), scrollable_tree)]).await;
+    let cx = &mut VisualTestContext::from_window(window, cx);
+    set_setting(cx, |panel| panel.sticky_scroll = Some(true));
+    choose(&setup, project_files("Sln.slnx"), cx);
+
+    let root = entry_id(&setup, "", cx);
+    let app = entry_id(&setup, "src/App", cx);
+    let library = entry_id(&setup, "src/Lib", cx);
+    toggle(&setup, app, cx);
+    toggle(&setup, library, cx);
+
+    // Draw once so the uniform_list has measured item height and scroll bounds.
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    let target_file = entry_id(&setup, "src/Lib/LibFile15.cs", cx);
+    let (_, _, target_index) = setup
+        .panel
+        .read_with(cx, |panel, _| {
+            panel.index_for_entry(target_file, setup.worktree_id)
+        })
+        .expect("LibFile15.cs is visible");
+
+    setup.panel.update(cx, |panel, cx| {
+        panel
+            .scroll_handle
+            .scroll_to_item(target_index, ScrollStrategy::Top);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    // First draw applies scroll_to_item; notify so render sees offset.y < 0, then draw sticky entries.
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    setup.panel.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    let (sticky_count, offset_before) = setup.panel.read_with(cx, |panel, _| {
+        (panel.sticky_items_count, panel.scroll_handle.offset().y)
+    });
+    assert_eq!(
+        sticky_count, 2,
+        "expected sticky Solution root and Lib project"
+    );
+    assert!(offset_before < px(0.), "panel must be scrolled down");
+
+    let sticky_root_selector: &'static str =
+        Box::leak(format!("project_panel_sticky_item_{}", root.to_usize()).into_boxed_str());
+    let sticky_library_selector: &'static str =
+        Box::leak(format!("project_panel_sticky_item_{}", library.to_usize()).into_boxed_str());
+    assert!(
+        cx.debug_bounds(sticky_root_selector).is_some(),
+        "sticky Solution root should be rendered"
+    );
+    let sticky_library_bounds = cx
+        .debug_bounds(sticky_library_selector)
+        .expect("sticky Lib project header should be rendered");
+
+    cx.simulate_click(sticky_library_bounds.center(), Modifiers::none());
+    cx.run_until_parked();
+    for _ in 0..3 {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+    }
+
+    assert_eq!(
+        active_path(&setup, cx),
+        None,
+        "clicking a sticky project row must scroll instead of opening its .csproj"
+    );
+    assert!(
+        is_expanded(&setup, library, cx),
+        "clicking a sticky project row must not collapse it"
+    );
+    let offset_after = setup
+        .panel
+        .read_with(cx, |panel, _| panel.scroll_handle.offset().y);
+    assert!(
+        offset_after > offset_before,
+        "clicking sticky Lib should scroll back up toward Lib (before={offset_before:?}, after={offset_after:?})"
+    );
+    assert!(
+        offset_after < px(0.),
+        "scrolling to Lib should stay below the expanded App project (after={offset_after:?})"
+    );
+}
+
+#[gpui::test]
+async fn stock_file_explorer_sticky_parent_chain_unchanged(cx: &mut TestAppContext) {
+    {
+        let (setup, window) = open_panel(
+            cx,
+            &[(
+                path!("/plain"),
+                json!({
+                    "a": {
+                        "b": {
+                            "c": { "file.txt": "hello" }
+                        },
+                        "sibling.txt": "world"
+                    }
+                }),
+            )],
+        )
+        .await;
+        let cx = &mut VisualTestContext::from_window(window, cx);
+
+        let root = entry_id(&setup, "", cx);
+        let dir_a = entry_id(&setup, "a", cx);
+        toggle(&setup, dir_a, cx);
+        let dir_b = entry_id(&setup, "a/b", cx);
+        toggle(&setup, dir_b, cx);
+        let dir_c = entry_id(&setup, "a/b/c", cx);
+        toggle(&setup, dir_c, cx);
+
+        let deep_file = entry_id(&setup, "a/b/c/file.txt", cx);
+        let sibling_file = entry_id(&setup, "a/sibling.txt", cx);
+
+        assert_eq!(
+            sticky_parent_ids(&setup.panel, deep_file, cx),
+            vec![root, dir_a, dir_b, dir_c]
+        );
+        assert_eq!(
+            sticky_parent_ids(&setup.panel, sibling_file, cx),
+            vec![root, dir_a]
+        );
+        assert_eq!(
+            sticky_parent_ids(&setup.panel, root, cx),
+            Vec::<ProjectEntryId>::new()
+        );
+    }
+
+    // A workspace with a .slnx file in stock File Explorer mode also keeps filesystem ancestors.
+    {
+        let (setup, window) = open_panel(cx, &[(path!("/root"), solution_tree())]).await;
+        let cx = &mut VisualTestContext::from_window(window, cx);
+        let root = entry_id(&setup, "", cx);
+        let src = entry_id(&setup, "src", cx);
+        toggle(&setup, src, cx);
+        let app = entry_id(&setup, "src/App", cx);
+        toggle(&setup, app, cx);
+        let core = entry_id(&setup, "src/App/Core", cx);
+        toggle(&setup, core, cx);
+        let nested_file = entry_id(&setup, "src/App/Core/A.cs", cx);
+
+        assert_eq!(
+            sticky_parent_ids(&setup.panel, nested_file, cx),
+            vec![root, src, app, core]
+        );
+    }
+}
+
+#[gpui::test]
+async fn multi_root_sticky_parents_for_solution_and_stock_roots(cx: &mut TestAppContext) {
+    let plain_tree = json!({
+        "x": {
+            "y": { "z.txt": "z" }
+        },
+        "top.txt": "top"
+    });
+
+    for solution_first in [false, true] {
+        let roots = if solution_first {
+            vec![
+                (path!("/root"), solution_tree()),
+                (path!("/other"), plain_tree.clone()),
+            ]
+        } else {
+            vec![
+                (path!("/other"), plain_tree.clone()),
+                (path!("/root"), solution_tree()),
+            ]
+        };
+
+        let (setup, window) = open_panel(cx, &roots).await;
+        let cx = &mut VisualTestContext::from_window(window, cx);
+
+        let solution_worktree_id = worktree_id_by_name(&setup.panel, "root", cx);
+        let stock_worktree_id = worktree_id_by_name(&setup.panel, "other", cx);
+
+        setup.panel.update_in(cx, |panel, window, cx| {
+            panel.set_solution_choice(solution_worktree_id, project_files("Sln.slnx"), window, cx)
+        });
+        cx.run_until_parked();
+
+        // Expand nested folders in the stock root.
+        let other_root = worktree_entry_id(&setup.panel, stock_worktree_id, "", cx);
+        let dir_x = worktree_entry_id(&setup.panel, stock_worktree_id, "x", cx);
+        toggle(&setup, dir_x, cx);
+        let dir_y = worktree_entry_id(&setup.panel, stock_worktree_id, "x/y", cx);
+        toggle(&setup, dir_y, cx);
+        let stock_file = worktree_entry_id(&setup.panel, stock_worktree_id, "x/y/z.txt", cx);
+
+        // Expand nested projects and folders in the solution root.
+        let solution_root = worktree_entry_id(&setup.panel, solution_worktree_id, "", cx);
+        let apps = row_id(&setup.panel, "Apps", cx);
+        let app = worktree_entry_id(&setup.panel, solution_worktree_id, "src/App", cx);
+        toggle(&setup, app, cx);
+        let core = worktree_entry_id(&setup.panel, solution_worktree_id, "src/App/Core", cx);
+        toggle(&setup, core, cx);
+        let nested_cs =
+            worktree_entry_id(&setup.panel, solution_worktree_id, "src/App/Core/A.cs", cx);
+        let library = worktree_entry_id(&setup.panel, solution_worktree_id, "src/Lib", cx);
+        toggle(&setup, library, cx);
+        let library_cs = worktree_entry_id(&setup.panel, solution_worktree_id, "src/Lib/B.cs", cx);
+
+        assert_eq!(
+            sticky_parent_ids(&setup.panel, stock_file, cx),
+            vec![other_root, dir_x, dir_y],
+            "stock root sticky parents failed (solution_first={solution_first})"
+        );
+        assert_eq!(
+            sticky_parent_ids(&setup.panel, nested_cs, cx),
+            vec![solution_root, apps, app, core],
+            "solution root nested sticky parents failed (solution_first={solution_first})"
+        );
+        assert_eq!(
+            sticky_parent_ids(&setup.panel, library_cs, cx),
+            vec![solution_root, library],
+            "solution root direct project sticky parents failed (solution_first={solution_first})"
+        );
+    }
+}
