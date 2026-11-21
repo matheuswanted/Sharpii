@@ -13,22 +13,22 @@ use collections::HashMap;
 use dap::DapRegistry;
 use dotnet::{
     BuildDiagnostic, DiscoveryFailure, ExplorerRow, ListedTest, NodeKind, ProjectFile,
-    ProjectTests, ProjectView, RunFailure, RunFailureKind, Solution, SourceLocation, SourceTest,
-    Summary, TestLocation, TestNode, TestResult, TestRowKey, TestState, TreeSource, command_line,
-    compiler_errors, effective_solution, find_declaration_in_text, find_solution_files,
-    fold_frames, format_duration, is_host_abort, is_test_run_start, merge_results,
-    no_tests_ran_message, parse_discovery, parse_expected_actual, parse_progress_line, parse_trx,
-    process_ids, run_failure, short_test_name, stack_frames, test_list_arguments,
-    test_run_arguments, visible_rows,
+    ProjectTests, ProjectView, RunFailure, RunFailureKind, RunPlan, Solution, SourceTest, Summary,
+    TestLocation, TestResult, TestRowKey, TestState, TestTarget, TranscriptLeaf, TreeSource,
+    command_line, compiler_errors, effective_solution, find_declaration_in_text,
+    find_solution_files, format_duration, group_transcript, is_host_abort, is_test_run_start,
+    leaf_transcript, merge_results, no_tests_ran_message, parse_discovery, parse_progress_line,
+    parse_trx, process_ids, run_failure, run_output_header, short_test_name,
+    sole_test_console_lines, test_list_arguments, test_run_arguments, visible_rows,
 };
 use editor::{Editor, EditorEvent};
 use fs::Fs;
 use futures::StreamExt as _;
 use gpui::{
     Action, AnyElement, AnyWindowHandle, App, AppContext as _, AsyncWindowContext, ClipboardItem,
-    Context, DismissEvent, DragMoveEvent, Entity, EventEmitter, FocusHandle, Focusable,
-    MouseDownEvent, Pixels, Point, Render, SharedString, Subscription, Task,
-    UniformListScrollHandle, WeakEntity, Window, actions, anchored, deferred, px, uniform_list,
+    Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, MouseDownEvent, Pixels,
+    Point, Render, SharedString, Subscription, Task, UniformListScrollHandle, WeakEntity, Window,
+    actions, anchored, deferred, px, uniform_list,
 };
 use project::{Project, WorktreeId};
 use settings::{DockSide, IntoGpui, RegisterSetting, Settings, SettingsContent};
@@ -52,12 +52,11 @@ use source_discovery::{
 use crate::{
     build_problems::show_toast,
     launch_profiles::{FileStamp, fingerprint},
+    result_pane::{CopyKind, DetailsTarget, ResultPane},
     solution_view::{root_file_names, stored_solution_file},
-    test_details::{
-        CopyKind, DetailRow, DetailsData, DetailsTarget, DraggedDetailsHandle, MAX_DETAIL_ROWS,
-        TestDetailsView, drag_details_height, render_splitter,
-    },
     test_lens::{attach_scenario, debug_adapter},
+    test_marks::{self, MarkInput},
+    test_problems::{Failure, TestProblems},
     test_runner::{DotnetInvocation, ProcessEvent, TestLauncher, project_environment},
 };
 
@@ -82,20 +81,28 @@ actions!(
         ShowOutput,
         /// Dismisses every message the panel shows.
         DismissBanner,
-        /// Opens the details of the selected row in a centre tab.
-        OpenDetailsInTab,
-        /// Runs the test the details show again.
+        /// Runs the test the result pane shows again.
         RerunTest,
-        /// Debugs the test the details show.
+        /// Debugs the test the result pane shows.
         DebugTest,
-        /// Opens the source of the test the details show.
+        /// Opens the source of the test the result pane shows.
         GoToTestSource,
-        /// Copies the failure message of the test the details show.
+        /// Copies the failure message of the test the result pane shows.
         CopyFailureMessage,
-        /// Copies the stack trace of the test the details show.
+        /// Copies the stack trace of the test the result pane shows.
         CopyStackTrace,
-        /// Copies the output of the test (or of the run) the details show.
+        /// Copies the output of the test (or of the run) the result pane shows.
         CopyOutput,
+        /// Runs the last request that started a run again, debugging included.
+        RerunLast,
+        /// Keeps the result pane on its test while the Tests panel selection moves, or lets it follow again.
+        TogglePinResult,
+        /// Shows the result pane in the terminal panel and focuses it.
+        FocusResultPane,
+        /// Runs the test under the cursor.
+        RunTestAtCursor,
+        /// Debugs the test under the cursor.
+        DebugTestAtCursor,
     ]
 );
 
@@ -107,8 +114,10 @@ const OUTPUT_LINES: usize = 5_000;
 const BANNER_TAIL_LINES: usize = 10;
 /// Compiler errors a banner lists.
 const BANNER_ERRORS: usize = 5;
-/// Height of the details area until the splitter is dragged.
-const DEFAULT_DETAILS_HEIGHT: f32 = 280.;
+/// Output lines are written to the result pane and the panel redrawn at most this often while a run goes.
+const OUTPUT_FLUSH_INTERVAL: Duration = Duration::from_millis(50);
+/// How long a debug run waits for the debugger to attach to the test host it printed the id of.
+pub(crate) const ATTACH_TIMEOUT: Duration = Duration::from_secs(15);
 const PANEL_KEY: &str = "TestExplorer";
 const NOT_SET_UP: &str = "the test explorer is not set up";
 
@@ -133,8 +142,33 @@ impl Settings for TestExplorerSettings {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RunRequest {
     Row(TestRowKey),
+    /// A test or class named by a code lens or by the cursor: it needs no test list, its filter
+    /// comes from the target.
+    Target {
+        project: String,
+        target: TestTarget,
+    },
     All,
     Failed,
+}
+
+impl RunRequest {
+    /// The row whose result the result pane shows when the run ends. A `Target` names its row
+    /// whether or not the tree has it yet. `All` and `Failed` show the first project they ran.
+    pub(crate) fn result_key(&self) -> Option<TestRowKey> {
+        match self {
+            RunRequest::Row(key) => Some(key.clone()),
+            RunRequest::Target { project, target } => Some(TestRowKey::Node {
+                project: project.clone(),
+                kind: match target {
+                    TestTarget::Method { .. } => NodeKind::Method,
+                    TestTarget::Class { .. } => NodeKind::Class,
+                },
+                qualified_name: target.fully_qualified_name().to_string(),
+            }),
+            RunRequest::All | RunRequest::Failed => None,
+        }
+    }
 }
 
 struct PendingRun {
@@ -196,6 +230,11 @@ pub(crate) struct ProcessLog {
     /// Exit of the last process: `None` while it runs, `Some(None)` when a signal ended it.
     pub(crate) exit_code: Option<Option<i32>>,
     pub(crate) lines: VecDeque<String>,
+    /// Lines dropped from the front by the `OUTPUT_LINES` limit.
+    pub(crate) cut: usize,
+    /// The one test the run ran, when it ran exactly one: every console line of the output is
+    /// that test's.
+    pub(crate) sole_test: Option<String>,
 }
 
 enum Discovery {
@@ -219,6 +258,9 @@ struct ProjectEntry {
     /// Source tests that were deleted or renamed after the listing was made: the assembly still
     /// has them, the source does not, so the merge gives them no row. A new listing clears it.
     removed: Vec<SourceTest>,
+    /// Results of tests that ran before the project had rows (a run asked for from a code lens
+    /// while the panel never listed it). They are applied when its rows are first built.
+    held_results: std::collections::HashMap<String, TestResult>,
 }
 
 /// The command a listing runs and where, as the log and the output view show them.
@@ -269,12 +311,19 @@ enum RunPhase {
 
 struct ActiveRun {
     label: SharedString,
+    request: RunRequest,
     project: String,
     /// Per project, the tests the run marked running: the progress shown is how many of them have finished.
     planned: Vec<(String, Vec<usize>)>,
+    /// Row selected when the run began: at run end selection moves only if the user has not moved it.
+    selection_at_start: Option<TestRowKey>,
     phase: RunPhase,
     cancelled: bool,
+    timed_out: bool,
     kill: Option<futures::channel::mpsc::UnboundedSender<()>>,
+    /// Debug sessions that were live when the run started: one that is not among them is the
+    /// attach this run asked for.
+    sessions_before: HashSet<u32>,
     _task: Task<()>,
 }
 
@@ -309,10 +358,24 @@ pub struct TestPanel {
     failed_only: bool,
     /// The first project of the last run that was launched: the Output button's fallback.
     last_run_project: Option<String>,
-    /// The details shown below the list; its target follows `details_target`.
-    details: Entity<TestDetailsView>,
-    details_target: Option<DetailsTarget>,
-    details_height: Pixels,
+    /// The last request that started a run and whether it debugged.
+    last_request: Option<(RunRequest, bool)>,
+    /// The tab of the terminal panel that shows a result or a run output.
+    result: Option<ResultPane>,
+    /// What the tab follows: the selected row, or the live output of the run that goes.
+    result_focus: Option<DetailsTarget>,
+    /// Set by the Pin button: the tab stays on this target whatever the selection does.
+    pinned: Option<DetailsTarget>,
+    result_refresh_scheduled: bool,
+    /// Where a lens run was asked: (file, row of the test's name) to the row it stands for. It
+    /// marks the lens before the tree has a row with a location.
+    anchors: HashMap<(PathBuf, u32), (TestRowKey, Option<fs::MTime>)>,
+    problems: TestProblems,
+    output_dirty: bool,
+    flush_task: Option<Task<()>>,
+    rows_dirty: bool,
+    /// How many times the rows were rebuilt.
+    rows_built: usize,
     source: SourceDiscovery,
     _subscriptions: Vec<Subscription>,
 }
@@ -322,8 +385,53 @@ pub fn init(cx: &mut App) {
         workspace.register_action(|workspace, _: &ToggleFocus, window, cx| {
             workspace.toggle_panel_focus::<TestPanel>(window, cx);
         });
+        workspace.register_action(|workspace, _: &RunTestAtCursor, window, cx| {
+            crate::test_lens::run_test_at_cursor(workspace, false, window, cx);
+        });
+        workspace.register_action(|workspace, _: &DebugTestAtCursor, window, cx| {
+            crate::test_lens::run_test_at_cursor(workspace, true, window, cx);
+        });
+        workspace.register_action(|workspace, _: &RerunLast, window, cx| {
+            with_panel(workspace, cx, |panel, cx| panel.rerun_last(window, cx));
+        });
+        workspace.register_action(|workspace, _: &RunFailed, window, cx| {
+            with_panel(workspace, cx, |panel, cx| {
+                panel.start_run(RunRequest::Failed, false, window, cx)
+            });
+        });
+        workspace.register_action(|workspace, _: &FocusResultPane, window, cx| {
+            with_panel(workspace, cx, |panel, cx| {
+                panel.open_result(true, window, cx)
+            });
+        });
+        workspace.register_action(|workspace, _: &TogglePinResult, window, cx| {
+            with_panel(workspace, cx, |panel, cx| panel.toggle_pin(window, cx));
+        });
+        workspace.register_action(
+            |workspace, _: &editor::actions::RevealInTestsPanel, window, cx| {
+                crate::test_lens::reveal_in_tests_panel(workspace, window, cx);
+            },
+        );
     })
     .detach();
+}
+
+fn with_panel(
+    workspace: &mut Workspace,
+    cx: &mut Context<Workspace>,
+    act: impl FnOnce(&mut TestPanel, &mut Context<TestPanel>),
+) {
+    match workspace.panel::<TestPanel>(cx) {
+        Some(panel) => panel.update(cx, act),
+        None => show_toast(
+            &workspace.weak_handle(),
+            NotificationId::unique::<TestExplorerMissing>(),
+            "The test explorer is not set up.",
+            true,
+            None,
+            cx,
+        ),
+    }
 }
 
 pub(crate) struct TestExplorerMissing;
@@ -385,11 +493,15 @@ impl TestPanel {
                 editor
             });
             let subscriptions = vec![
-                cx.subscribe_in(&filter_editor, window, |_: &mut Self, _, event, _, cx| {
-                    if let EditorEvent::BufferEdited = event {
-                        cx.notify();
-                    }
-                }),
+                cx.subscribe_in(
+                    &filter_editor,
+                    window,
+                    |this: &mut Self, _, event, _, cx| {
+                        if let EditorEvent::BufferEdited = event {
+                            this.changed(cx);
+                        }
+                    },
+                ),
                 cx.subscribe(&project, |this, _, event, cx| match event {
                     project::Event::WorktreeAdded(_) | project::Event::WorktreeRemoved(_) => {
                         this.refresh_solution(false, cx)
@@ -397,7 +509,9 @@ impl TestPanel {
                     project::Event::WorktreeUpdatedEntries(worktree_id, updates) => {
                         this.refresh_solution(false, cx);
                         this.on_worktree_entries_updated(*worktree_id, updates, cx);
+                        this.on_files_changed(*worktree_id, updates, cx);
                     }
+                    project::Event::BufferEdited { .. } => this.on_buffer_edited(cx),
                     project::Event::LanguageServerAdded(_, name, worktree) => {
                         this.on_language_server_added(name.0.as_ref(), *worktree, cx)
                     }
@@ -407,15 +521,6 @@ impl TestPanel {
                     _ => {}
                 }),
             ];
-            let panel_entity = cx.entity();
-            let details = cx.new(|cx| {
-                TestDetailsView::new(
-                    panel_entity,
-                    DetailsTarget::Row(TestRowKey::Project(String::new())),
-                    false,
-                    cx,
-                )
-            });
             let mut panel = Self {
                 workspace: weak_workspace,
                 fs: project.read(cx).fs().clone(),
@@ -440,9 +545,17 @@ impl TestPanel {
                 run: None,
                 failed_only: false,
                 last_run_project: None,
-                details,
-                details_target: None,
-                details_height: px(DEFAULT_DETAILS_HEIGHT),
+                last_request: None,
+                result: None,
+                result_focus: None,
+                pinned: None,
+                result_refresh_scheduled: false,
+                anchors: HashMap::default(),
+                problems: TestProblems::default(),
+                output_dirty: false,
+                flush_task: None,
+                rows_dirty: true,
+                rows_built: 0,
                 source: SourceDiscovery::default(),
                 _subscriptions: subscriptions,
             };
@@ -492,6 +605,17 @@ impl TestPanel {
             | RunRequest::Row(TestRowKey::Node { project: path, .. }) => self
                 .discovery_of(path)
                 .is_some_and(|entry| self.is_loading(entry)),
+            // A panel that was never opened has projects that are loading but no listing queued:
+            // nothing waits for it, the run needs no list. When a listing is queued for another
+            // project, this project's lens run is not held back behind it.
+            RunRequest::Target { project, .. } => {
+                self.discovery_queue
+                    .iter()
+                    .any(|(queued, _)| queued == project)
+                    && self
+                        .discovery_of(project)
+                        .is_some_and(|entry| matches!(entry.discovery, Discovery::Loading))
+            }
             RunRequest::All | RunRequest::Failed => {
                 let mut entries = self
                     .solution
@@ -583,7 +707,9 @@ impl TestPanel {
             });
             self.expanded.clear();
             self.selected = None;
-            self.details_target = None;
+            self.result_focus = None;
+            self.pinned = None;
+            self.anchors.clear();
             self.last_run_project = None;
             self.discovery_queue.clear();
             self.discovery_task = None;
@@ -617,10 +743,12 @@ impl TestPanel {
         if self.solution.take().is_some() {
             self.reset_source_discovery();
             self.selected = None;
-            self.details_target = None;
+            self.result_focus = None;
+            self.pinned = None;
+            self.anchors.clear();
             self.last_run_project = None;
             self.drop_queued_runs(cx);
-            cx.notify();
+            self.changed(cx);
         }
     }
 
@@ -674,6 +802,7 @@ impl TestPanel {
                         source: None,
                         listing: None,
                         removed: Vec::new(),
+                        held_results: std::collections::HashMap::new(),
                     });
                 }
             }
@@ -687,7 +816,7 @@ impl TestPanel {
                 self.start_source_discovery(cx);
             }
         }
-        cx.notify();
+        self.changed(cx);
     }
 
     fn project_mut(&mut self, path: &str) -> Option<&mut ProjectEntry> {
@@ -714,7 +843,7 @@ impl TestPanel {
         self.discovery_queue.retain(|(queued, _)| queued != path);
         self.discovery_queue.push_back((path.to_string(), build));
         self.next_discovery(cx);
-        cx.notify();
+        self.changed(cx);
     }
 
     /// Starts the next queued listing. A listing waits while a run is going (both read the DLL that
@@ -807,7 +936,7 @@ impl TestPanel {
                     this.finish_discovery(&path, build, result, &listing, cx);
                 }
                 this.next_discovery(cx);
-                cx.notify();
+                this.changed(cx);
             })
             .log_err();
             Self::start_queued_in_window(&this, cx);
@@ -838,7 +967,7 @@ impl TestPanel {
                 kill.unbounded_send(()).ok();
             }
         }
-        cx.notify();
+        self.changed(cx);
     }
 
     fn stop_loading(&mut self, path: &str) {
@@ -917,7 +1046,7 @@ impl TestPanel {
                 .is_some_and(|source| !source.is_empty());
         if source_only && matches!(failure, DiscoveryFailure::NeedsBuild) {
             // The listing is just not available yet: the rows from source stand.
-            return cx.notify();
+            return self.changed(cx);
         }
         if matches!(entry.discovery, Discovery::Ready(_)) {
             let reason = match &failure {
@@ -940,6 +1069,8 @@ impl TestPanel {
             directory: listing.directory.clone(),
             exit_code: output.exit_code,
             lines: output_tail(output.lines.clone()),
+            cut: output.lines.len().saturating_sub(OUTPUT_LINES),
+            sole_test: None,
         });
         let message = match &failure {
             DiscoveryFailure::NeedsBuild => None,
@@ -962,7 +1093,7 @@ impl TestPanel {
             banner.tail = tail_of(&output.lines);
             self.set_banner(banner, cx);
         }
-        cx.notify();
+        self.changed(cx);
     }
 
     fn environment(
@@ -984,10 +1115,14 @@ impl TestPanel {
 
     fn collapse_all(&mut self, _: &CollapseAll, _: &mut Window, cx: &mut Context<Self>) {
         self.expanded.clear();
-        cx.notify();
+        self.changed(cx);
     }
 
     fn stop(&mut self, _: &Stop, _: &mut Window, cx: &mut Context<Self>) {
+        self.stop_run(cx);
+    }
+
+    fn stop_run(&mut self, cx: &mut Context<Self>) {
         self.pending.clear();
         if let Some(run) = self.run.as_mut() {
             run.cancelled = true;
@@ -1072,6 +1207,7 @@ impl TestPanel {
                 .any(|queued| queued.request == request && queued.debug == debug)
             {
                 self.pending.push_back(PendingRun { request, debug });
+                self.schedule_result_refresh(cx);
             }
             cx.notify();
             return;
@@ -1101,14 +1237,27 @@ impl TestPanel {
     fn resolve(&self, request: &RunRequest) -> (Vec<(String, Vec<usize>)>, Vec<String>) {
         let selections = match request {
             RunRequest::Row(key) => self.selection_of(key),
+            RunRequest::Target { project, .. } => self
+                .discovery_of(project)
+                .map(|entry| vec![(entry.path.clone(), Vec::new())])
+                .unwrap_or_default(),
             RunRequest::All => self.selections_where(ProjectTests::all_indices),
             RunRequest::Failed => self.selections_where(ProjectTests::failed_indices),
         };
+        if let RunRequest::Target { project, .. } = request {
+            let reasons = if self.discovery_of(project).is_none() {
+                vec![format!("{project} is not in the solution this panel shows")]
+            } else {
+                Vec::new()
+            };
+            return (selections, reasons);
+        }
         let wanted: Vec<&ProjectEntry> = match request {
             RunRequest::Row(TestRowKey::Project(path))
             | RunRequest::Row(TestRowKey::Node { project: path, .. }) => {
                 self.discovery_of(path).into_iter().collect()
             }
+            RunRequest::Target { .. } => Vec::new(),
             RunRequest::All | RunRequest::Failed => self
                 .solution
                 .iter()
@@ -1158,6 +1307,7 @@ impl TestPanel {
         };
         let build_to_discover = self.project_needing_build(&request);
         self.launch_run(
+            request,
             selections,
             skipped,
             nothing_to_run,
@@ -1183,7 +1333,7 @@ impl TestPanel {
                 .flat_map(|solution| solution.projects.iter())
                 .find(needs_build)
                 .map(|entry| entry.path.clone()),
-            RunRequest::Failed => None,
+            RunRequest::Target { .. } | RunRequest::Failed => None,
         }
     }
 
@@ -1201,6 +1351,10 @@ impl TestPanel {
             RunRequest::Row(TestRowKey::Node { qualified_name, .. }) => {
                 short_test_name(qualified_name)
             }
+            RunRequest::Target { target, .. } if qualified => {
+                target.fully_qualified_name().to_string()
+            }
+            RunRequest::Target { target, .. } => target.short_name(),
             RunRequest::All => "all tests".to_string(),
             RunRequest::Failed => "failed tests".to_string(),
         };
@@ -1213,6 +1367,7 @@ impl TestPanel {
     /// project can.
     fn launch_run(
         &mut self,
+        request: RunRequest,
         selections: Vec<(String, Vec<usize>)>,
         skipped: Vec<String>,
         nothing_to_run: String,
@@ -1252,21 +1407,45 @@ impl TestPanel {
                 cx,
             );
         }
+        let target = match &request {
+            RunRequest::Target { target, .. } => Some(target.clone()),
+            _ => None,
+        };
         let mut steps = Vec::new();
         let mut planned = Vec::new();
         let mut replaced_logs = Vec::new();
+        let mut started_names: Vec<String> = Vec::new();
         for (path, selected) in selections {
             let Some(entry) = self.project_mut(&path) else {
                 continue;
             };
-            let Discovery::Ready(tests) = &mut entry.discovery else {
-                continue;
+            let plan = match (&mut entry.discovery, &target) {
+                (Discovery::Ready(tests), Some(target)) => {
+                    let plan = tests.plan_target(target);
+                    tests.start_run(&plan.running);
+                    plan
+                }
+                (_, Some(target)) => RunPlan {
+                    filters: vec![target.filter()],
+                    running: Vec::new(),
+                },
+                (Discovery::Ready(tests), None) => {
+                    let Some(plan) = tests.plan(&selected, MAX_FILTER_LENGTH) else {
+                        continue;
+                    };
+                    tests.start_run(&plan.running);
+                    plan
+                }
+                (_, None) => continue,
             };
-            let Some(plan) = tests.plan(&selected, MAX_FILTER_LENGTH) else {
-                continue;
-            };
-            tests.start_run(&plan.running);
-            entry.log = None;
+            if let Discovery::Ready(tests) = &entry.discovery {
+                started_names.extend(
+                    plan.running
+                        .iter()
+                        .filter_map(|index| tests.tests().get(*index))
+                        .map(|test| test.display_name.clone()),
+                );
+            }
             replaced_logs.push(path.clone());
             let running = plan.running;
             let filters: Vec<Option<String>> = if plan.filters.is_empty() {
@@ -1305,6 +1484,29 @@ impl TestPanel {
             return;
         };
         self.last_run_project = Some(first_project.clone());
+        self.last_request = Some((request.clone(), debug));
+        let project = self.project.clone();
+        match &target {
+            Some(target) => {
+                let name = target.fully_qualified_name().to_string();
+                let is_class = matches!(target, TestTarget::Class { .. });
+                self.problems.clear_where(
+                    &project,
+                    move |test| belongs_to_target(test, &name, is_class),
+                    cx,
+                );
+            }
+            None => self.problems.clear_where(
+                &project,
+                |test| {
+                    started_names
+                        .iter()
+                        .any(|name| test == name || is_data_row_of(test, name))
+                },
+                cx,
+            ),
+        }
+        let sessions_before = self.live_debug_sessions(cx);
         let workspace = self.workspace.clone();
         let fs = self.fs.clone();
         let environments: Vec<_> = steps
@@ -1352,10 +1554,12 @@ impl TestPanel {
             }
             this.update_in(cx, |this, window, cx| {
                 let cancelled = this.is_cancelled();
-                if cancelled {
+                let timed_out = this.run.as_ref().is_some_and(|run| run.timed_out);
+                if cancelled && !timed_out {
                     this.set_banner_for_stop(cx);
                 }
-                this.run = None;
+                let finished = this.run.take();
+                this.flush_output(window, cx);
                 for entry in this
                     .solution
                     .iter_mut()
@@ -1378,24 +1582,84 @@ impl TestPanel {
                     }
                     Ok(_) => {}
                 }
+                if let Some(finished) = finished {
+                    this.show_result_of_finished_run(&finished, cx);
+                }
+                this.refresh_marks(cx);
                 // A queued run that can start goes first: `next_discovery` does nothing while one
                 // is queued, so the listings (the re-list of this run's projects too) wait behind it.
                 this.next_discovery(cx);
                 this.start_queued(window, cx);
-                cx.notify();
+                this.changed(cx);
             })
             .log_err();
         });
         self.run = Some(ActiveRun {
             label,
-            project: first_project,
+            request,
+            project: first_project.clone(),
             planned,
+            selection_at_start: self.selected.clone(),
             phase: RunPhase::Building,
             cancelled: false,
+            timed_out: false,
             kill: None,
+            sessions_before,
             _task: task,
         });
-        cx.notify();
+        self.result_focus = Some(DetailsTarget::Output(first_project));
+        self.open_result(false, window, cx);
+        self.refresh_marks(cx);
+        self.changed(cx);
+    }
+
+    /// Ids of the debug sessions of the project that have not terminated.
+    fn live_debug_sessions(&self, cx: &App) -> HashSet<u32> {
+        self.project
+            .read(cx)
+            .dap_store()
+            .read(cx)
+            .sessions()
+            .map(|session| session.read(cx))
+            .filter(|session| !session.is_terminated())
+            .map(|session| session.session_id().0)
+            .collect()
+    }
+
+    /// The run asked for a debugger and the test host printed its id, but no session attached in
+    /// `ATTACH_TIMEOUT`: the host is waiting for ever, so the run is stopped.
+    fn attach_timed_out(
+        &mut self,
+        path: &str,
+        process_id: u32,
+        adapter: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let live = self.live_debug_sessions(cx);
+        let Some(run) = self.run.as_ref() else {
+            return;
+        };
+        if run.cancelled
+            || run.project != path
+            || live
+                .iter()
+                .any(|session| !run.sessions_before.contains(session))
+        {
+            return;
+        }
+        let mut banner = Banner::new(
+            BannerKind::Error,
+            "The debugger did not attach",
+            format!(
+                "The test host (process {process_id}) was waiting for the {adapter} debug adapter. Check that it is installed (Debug panel)."
+            ),
+        );
+        banner.project = Some(path.to_string());
+        if let Some(run) = self.run.as_mut() {
+            run.timed_out = true;
+        }
+        self.stop_run(cx);
+        self.set_banner(banner, cx);
     }
 
     fn set_banner(&mut self, banner: Banner, cx: &mut Context<Self>) {
@@ -1452,21 +1716,17 @@ impl TestPanel {
         }
     }
 
-    /// The title of a details view or tab.
+    /// The title of the result tab.
     pub(crate) fn target_title(&self, target: &DetailsTarget) -> String {
         match target {
             DetailsTarget::Row(key) => self.row_title(key),
-            DetailsTarget::Output(project) => format!("Output: {}", self.project_name(project)),
+            DetailsTarget::Output(project) => format!("Run: {}", self.project_name(project)),
         }
     }
 
     fn project_name<'a>(&'a self, path: &'a str) -> &'a str {
         self.discovery_of(path)
             .map_or(path, |entry| entry.name.as_str())
-    }
-
-    pub(crate) fn workspace(&self) -> &WeakEntity<Workspace> {
-        &self.workspace
     }
 
     pub(crate) fn has_project(&self, path: &str) -> bool {
@@ -1502,74 +1762,153 @@ impl TestPanel {
             .cloned()
     }
 
-    /// Opens the raw output of `project` in the details area.
-    fn show_output_of(&mut self, project: String, cx: &mut Context<Self>) {
-        self.set_details_target(Some(DetailsTarget::Output(project)), cx);
+    /// Shows the raw output of `project` in the result pane.
+    fn show_output_of(&mut self, project: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.result_focus = Some(DetailsTarget::Output(project));
+        self.open_result(false, window, cx);
     }
 
-    fn show_output(&mut self, _: &ShowOutput, _: &mut Window, cx: &mut Context<Self>) {
+    fn show_output(&mut self, _: &ShowOutput, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(project) = self.output_project() {
-            self.show_output_of(project, cx);
+            self.show_output_of(project, window, cx);
         }
     }
 
-    fn set_details_target(&mut self, target: Option<DetailsTarget>, cx: &mut Context<Self>) {
-        if let Some(target) = target.clone() {
-            self.details
-                .update(cx, |details, cx| details.set_target(target, cx));
-        }
-        self.details_target = target;
-        cx.notify();
+    /// What the result pane shows: the pinned target, else the one it follows.
+    pub(crate) fn result_target(&self) -> Option<DetailsTarget> {
+        self.pinned.clone().or_else(|| self.result_focus.clone())
     }
 
-    pub(crate) fn reset_details_height(&mut self, cx: &mut Context<Self>) {
-        self.details_height = px(DEFAULT_DETAILS_HEIGHT);
-        cx.notify();
+    /// Makes sure the result tab exists and shows the current target, and shows the tab (the
+    /// terminal panel's dock opens when it is closed; with `focus` the tab takes focus). The work
+    /// is deferred: the panel may be called from inside an update of the workspace, which the tab
+    /// must update too.
+    pub(crate) fn open_result(&mut self, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
+        cx.defer_in(window, move |this, window, cx| {
+            let existing = this.result.take();
+            let opened = this.workspace.update(cx, |workspace, workspace_cx| {
+                let existing = existing.filter(|pane| pane.is_in_a_pane(workspace, workspace_cx));
+                let pane = match existing {
+                    Some(pane) => Some(pane),
+                    None => ResultPane::open(workspace, window, workspace_cx),
+                };
+                if let Some(pane) = &pane {
+                    pane.reveal(workspace, focus, window, workspace_cx);
+                }
+                pane
+            });
+            if let Ok(pane) = opened {
+                this.result = pane;
+            }
+            this.refresh_result(window, cx);
+        });
     }
 
-    /// Opens what the details area shows in a centre tab.
-    fn open_details_in_tab(
-        &mut self,
-        _: &OpenDetailsInTab,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(target) = self.details_target.clone() else {
+    /// Updates the tab with the text of the current target; does nothing when there is no tab.
+    pub(crate) fn refresh_result(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = self.result_target() else {
             return;
         };
-        let panel = cx.entity();
-        self.workspace
-            .update(cx, |workspace, cx| {
-                crate::test_details::open_in_tab(workspace, panel, target, window, cx)
-            })
-            .log_err();
+        if !self.result.as_ref().is_some_and(|pane| pane.is_open(cx)) {
+            return;
+        }
+        let Some((title, text, appended)) = self.transcript_of(&target, cx) else {
+            return;
+        };
+        let title = if self.pinned.is_some() {
+            format!("{title} (pinned)")
+        } else {
+            title
+        };
+        if let Some(pane) = self.result.as_mut() {
+            pane.show(&target, &title, &text, appended, window, cx);
+        }
     }
 
-    /// Everything one details view draws about one row. `None` when the row is not in the list (a
-    /// new list or another solution removed it) or the target is a raw output.
-    pub(crate) fn details_data(&self, target: &DetailsTarget) -> Option<DetailsData> {
-        let DetailsTarget::Row(key) = target else {
-            return None;
+    /// `refresh_result` at the end of the current update cycle, once however often it is asked.
+    fn schedule_result_refresh(&mut self, cx: &mut Context<Self>) {
+        if self.result_refresh_scheduled || self.result.is_none() {
+            return;
+        }
+        self.result_refresh_scheduled = true;
+        cx.spawn(async move |this, cx| {
+            Self::update_in_window(&this, cx, |this, window, cx| {
+                this.result_refresh_scheduled = false;
+                this.refresh_result(window, cx);
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn toggle_pin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pinned = match self.pinned {
+            Some(_) => None,
+            None => self.result_target(),
         };
+        self.refresh_result(window, cx);
+        cx.notify();
+    }
+
+    /// The text of what the result pane shows for `target`, its tab title and, for a run output, how
+    /// many lines of the log it holds. `None` when there is nothing to say (no solution).
+    pub(crate) fn transcript_of(
+        &self,
+        target: &DetailsTarget,
+        cx: &App,
+    ) -> Option<(String, String, usize)> {
+        let title = self.target_title(target);
+        match target {
+            DetailsTarget::Output(project) => {
+                let (text, lines) = self.output_text(project);
+                Some((title, text, lines))
+            }
+            DetailsTarget::Row(key) => Some((title, self.row_transcript(key, cx)?, 0)),
+        }
+    }
+
+    /// The command, directory and exit code of a project's last run, and its lines. The second
+    /// value counts the lines of the log from its first line (the cut ones too).
+    fn output_text(&self, project: &str) -> (String, usize) {
+        if !self.has_project(project) {
+            return ("This project is no longer listed.\n".to_string(), 0);
+        }
+        let Some(log) = self.log_of(project) else {
+            return ("This project has not run anything yet.\n".to_string(), 0);
+        };
+        let mut text = run_output_header(&log.command, &log.directory, log.exit_code);
+        for line in &log.lines {
+            text.push_str(line);
+            text.push('\n');
+        }
+        (text, log.cut + log.lines.len())
+    }
+
+    /// The transcript of a row: a test, a group, a project, or a test the tree does not have yet.
+    fn row_transcript(&self, key: &TestRowKey, cx: &App) -> Option<String> {
+        let paths = self.path_display(cx);
+        let paths: &dyn Fn(&str) -> Option<String> = &paths;
         let title = self.row_title(key);
+        let title = title
+            .split_once(": ")
+            .map_or(title.as_str(), |(_, name)| name);
         match key {
             TestRowKey::Project(path) => {
                 let entry = self.discovery_of(path)?;
-                let mut data = DetailsData::empty(title, entry.path.clone());
-                data.is_group = true;
-                data.has_source = true;
-                match &entry.discovery {
+                let text = match &entry.discovery {
                     Discovery::Ready(tests) => {
-                        let all = tests.all_indices();
-                        data.summary = tests.summary(&all);
-                        data.can_run = !all.is_empty();
-                        (data.rows, data.hidden_rows) =
-                            detail_rows(&entry.path, tests, tests.tree());
+                        let leaves = self.leaves_of(entry, tests, &tests.all_indices());
+                        group_transcript(&entry.name, &leaves, paths)
                     }
-                    Discovery::Failed(message) => data.message = Some(message.to_string()),
-                    Discovery::Loading | Discovery::NeedsBuild => {}
-                }
-                Some(data)
+                    Discovery::Failed(message) => format!("{message}\n"),
+                    Discovery::Loading => {
+                        format!("The tests of {} are being listed.\n", entry.name)
+                    }
+                    Discovery::NeedsBuild => format!(
+                        "{} has no test list yet: use Build to discover.\n",
+                        entry.name
+                    ),
+                };
+                Some(text)
             }
             TestRowKey::Node {
                 project,
@@ -1577,36 +1916,291 @@ impl TestPanel {
                 qualified_name,
             } => {
                 let entry = self.discovery_of(project)?;
-                let Discovery::Ready(tests) = &entry.discovery else {
-                    return None;
-                };
-                let node = tests.find_node(*kind, qualified_name)?;
-                let mut data = DetailsData::empty(title, qualified_name.clone());
-                data.summary = tests.summary(&node.test_indices);
-                data.can_run = !node.test_indices.is_empty();
-                data.has_source = *kind != NodeKind::Namespace;
-                if node.children.is_empty() {
-                    let index = *node.test_indices.first()?;
-                    if let Some(result) = tests.result(index) {
-                        data.duration = Some(result.duration);
-                        data.started = result.started_clock().map(str::to_string);
-                        data.message = result.message.clone();
-                        data.expected_actual =
-                            result.message.as_deref().and_then(parse_expected_actual);
-                        data.frames = fold_frames(stack_frames(
-                            result.stack_trace.as_deref().unwrap_or_default(),
-                        ));
-                        data.stdout = result.stdout.clone();
-                        data.stderr = result.stderr.clone();
+                if let Discovery::Ready(tests) = &entry.discovery
+                    && let Some(node) = tests.find_node(*kind, qualified_name)
+                {
+                    if let ([], Some(index)) = (node.children.as_slice(), node.test_indices.first())
+                    {
+                        let mut leaf = self.leaf_of(entry, tests, *index);
+                        let console = sole_console(entry, leaf.name);
+                        leaf.run_output = console.as_deref();
+                        return Some(leaf_transcript(&leaf, paths));
                     }
-                    data.history = tests.history(index).into_iter().rev().cloned().collect();
-                } else {
-                    data.is_group = true;
-                    (data.rows, data.hidden_rows) = detail_rows(project, tests, &node.children);
+                    let leaves = self.leaves_of(entry, tests, &node.test_indices);
+                    return Some(group_transcript(title, &leaves, paths));
                 }
-                Some(data)
+                Some(self.missing_row_transcript(entry, key, qualified_name, paths))
             }
         }
+    }
+
+    /// A test the tree has no row for: what its run reported, else what it waits for.
+    fn missing_row_transcript(
+        &self,
+        entry: &ProjectEntry,
+        key: &TestRowKey,
+        name: &str,
+        paths: &dyn Fn(&str) -> Option<String>,
+    ) -> String {
+        let is_class = matches!(
+            key,
+            TestRowKey::Node {
+                kind: NodeKind::Class,
+                ..
+            }
+        );
+        let held: Vec<TestResult> = match &entry.discovery {
+            Discovery::Ready(tests) => tests
+                .unmatched_for_target(name, is_class)
+                .into_iter()
+                .cloned()
+                .collect(),
+            _ => {
+                let mut held: Vec<TestResult> = entry
+                    .held_results
+                    .iter()
+                    .filter(|(held_name, _)| belongs_to_target(held_name, name, is_class))
+                    .map(|(_, result)| result.clone())
+                    .collect();
+                held.sort_by(|left, right| left.test_name.cmp(&right.test_name));
+                held
+            }
+        };
+        if is_class && !held.is_empty() {
+            let leaves: Vec<TranscriptLeaf<'_>> = held
+                .iter()
+                .map(|result| {
+                    let mut leaf = TranscriptLeaf::new(&result.test_name, result_state(result));
+                    leaf.result = Some(result);
+                    leaf
+                })
+                .collect();
+            return group_transcript(name, &leaves, paths);
+        }
+        let anchor = self.anchor_of(key);
+        let location = anchor.as_ref().map(|(path, line)| (path.as_str(), *line));
+        let exact = held.iter().find(|result| result.test_name == name);
+        let mut leaf = TranscriptLeaf::new(name, TestState::NotRun);
+        leaf.location = location;
+        leaf.queued = self.is_queued_key(key);
+        let console = sole_console(entry, name);
+        leaf.run_output = console.as_deref();
+        match (exact, held.is_empty()) {
+            (Some(result), _) => {
+                leaf.state = result_state(result);
+                leaf.result = Some(result);
+            }
+            (None, false) => {
+                leaf.data_rows = &held;
+                leaf.state = worst_state(&held);
+                leaf.result = held
+                    .iter()
+                    .find(|result| result.outcome == dotnet::Outcome::Failed)
+                    .or(held.first());
+            }
+            (None, true) => {
+                if self.runs_key(key) {
+                    leaf.state = TestState::Running;
+                } else if !leaf.queued && !matches!(entry.discovery, Discovery::Ready(_)) {
+                    leaf.awaiting_list = Some(entry.name.as_str());
+                }
+            }
+        }
+        leaf_transcript(&leaf, paths)
+    }
+
+    /// The absolute path and row a lens run of `key` was asked at.
+    fn anchor_of(&self, key: &TestRowKey) -> Option<(String, u32)> {
+        self.anchors
+            .iter()
+            .find(|(_, (anchored, _))| anchored == key)
+            .map(|((path, line), _)| (path.to_string_lossy().into_owned(), *line))
+    }
+
+    /// Borrowed anchor path and row for a leaf test when source discovery has not recorded one.
+    fn anchor_location(&self, project: &str, test_name: &str) -> Option<(&str, u32)> {
+        self.anchors
+            .iter()
+            .find_map(|((path, line), (anchored, _))| {
+                let TestRowKey::Node {
+                    project: anchored_project,
+                    kind: NodeKind::Method,
+                    qualified_name,
+                } = anchored
+                else {
+                    return None;
+                };
+                if anchored_project == project
+                    && belongs_to_target(test_name, qualified_name, false)
+                {
+                    Some((path.to_str()?, *line))
+                } else {
+                    None
+                }
+            })
+    }
+
+    /// The request that is going runs the test `key` names.
+    fn runs_key(&self, key: &TestRowKey) -> bool {
+        self.run
+            .as_ref()
+            .and_then(|run| run.request.result_key())
+            .is_some_and(|running| &running == key)
+    }
+
+    /// A request in `pending` will run the test `key` names.
+    fn is_queued_key(&self, key: &TestRowKey) -> bool {
+        self.pending.iter().any(|queued| {
+            queued
+                .request
+                .result_key()
+                .is_some_and(|queued_key| &queued_key == key)
+        })
+    }
+
+    fn is_queued_index(&self, project: &str, index: usize) -> bool {
+        self.pending.iter().any(|queued| {
+            self.resolve(&queued.request).0.iter().any(|(path, indices)| {
+                path == project
+                    && (indices.contains(&index)
+                        || matches!(&queued.request, RunRequest::Target { target, .. }
+                            if matches!(self.discovery_of(project).map(|entry| &entry.discovery),
+                                Some(Discovery::Ready(tests)) if tests.target_indices(target).contains(&index))))
+            })
+        })
+    }
+
+    fn leaf_of<'a>(
+        &'a self,
+        entry: &'a ProjectEntry,
+        tests: &'a ProjectTests,
+        index: usize,
+    ) -> TranscriptLeaf<'a> {
+        let test = &tests.tests()[index];
+        let name = test.display_name.as_str();
+        let mut leaf = TranscriptLeaf::new(name, tests.state(index));
+        leaf.result = tests.result(index);
+        leaf.data_rows = tests.data_rows(index);
+        leaf.location = tests
+            .location(index)
+            .map(|location| (location.path.as_str(), location.line))
+            .or_else(|| self.anchor_location(&entry.path, name));
+        leaf.history = tests.history(index);
+        leaf.queued = leaf.result.is_none() && self.is_queued_index(&entry.path, index);
+        leaf.run_output = None;
+        leaf
+    }
+
+    fn leaves_of<'a>(
+        &'a self,
+        entry: &'a ProjectEntry,
+        tests: &'a ProjectTests,
+        indices: &[usize],
+    ) -> Vec<TranscriptLeaf<'a>> {
+        indices
+            .iter()
+            .map(|index| self.leaf_of(entry, tests, *index))
+            .collect()
+    }
+
+    /// Absolute path to the path the project shows for it (relative to its worktree), `None` for a
+    /// file the project cannot open.
+    fn path_display(&self, cx: &App) -> impl Fn(&str) -> Option<String> {
+        let project = self.project.clone();
+        let project = project.read(cx);
+        let found: Vec<(PathBuf, WorktreeId)> = project
+            .visible_worktrees(cx)
+            .map(|worktree| {
+                (
+                    worktree.read(cx).abs_path().to_path_buf(),
+                    worktree.read(cx).id(),
+                )
+            })
+            .collect();
+        let snapshots: Vec<(PathBuf, Snapshot)> = found
+            .iter()
+            .filter_map(|(root, id)| {
+                Some((
+                    root.clone(),
+                    project.worktree_for_id(*id, cx)?.read(cx).snapshot(),
+                ))
+            })
+            .collect();
+        move |absolute: &str| {
+            let absolute = Path::new(absolute);
+            snapshots.iter().find_map(|(root, snapshot)| {
+                let relative = absolute.strip_prefix(root).ok()?;
+                let relative =
+                    util::rel_path::RelPath::new(relative, util::paths::PathStyle::local()).ok()?;
+                snapshot.entry_for_path(&relative)?;
+                Some(relative.as_unix_str().to_string())
+            })
+        }
+    }
+
+    /// The row's result pane text after a run ended with this request, unless the user chose
+    /// something else to read meanwhile or the run failed (its output explains why).
+    fn show_result_of_finished_run(&mut self, finished: &ActiveRun, cx: &mut Context<Self>) {
+        if !matches!(self.result_focus, Some(DetailsTarget::Output(_))) {
+            return;
+        }
+        let failed = self.banners.iter().any(|banner| {
+            banner.kind != BannerKind::Info
+                && banner.project.as_deref().is_some_and(|project| {
+                    project == finished.project
+                        || finished
+                            .planned
+                            .iter()
+                            .any(|(planned, _)| planned == project)
+                })
+        });
+        if failed {
+            return;
+        }
+        let key = finished.request.result_key().or_else(|| {
+            finished
+                .planned
+                .first()
+                .map(|(path, _)| TestRowKey::Project(path.clone()))
+        });
+        let Some(key) = key else {
+            return;
+        };
+        if self.row_exists(&key) && self.selected == finished.selection_at_start {
+            self.selected = Some(key.clone());
+        }
+        self.result_focus = Some(DetailsTarget::Row(key));
+        self.schedule_result_refresh(cx);
+    }
+
+    fn row_exists(&self, key: &TestRowKey) -> bool {
+        match key {
+            TestRowKey::Project(path) => self.discovery_of(path).is_some(),
+            TestRowKey::Node {
+                project,
+                kind,
+                qualified_name,
+            } => matches!(
+                self.discovery_of(project).map(|entry| &entry.discovery),
+                Some(Discovery::Ready(tests)) if tests.find_node(*kind, qualified_name).is_some()
+            ),
+        }
+    }
+
+    /// Runs `update` on the panel in its own window, from a task that has no window of its own.
+    fn update_in_window(
+        this: &WeakEntity<Self>,
+        cx: &mut gpui::AsyncApp,
+        update: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>),
+    ) {
+        let Ok(window_handle) = this.read_with(cx, |this, _| this.window_handle) else {
+            return;
+        };
+        cx.update_window(window_handle, |_, window, cx| {
+            this.update(cx, |this, cx| update(this, window, cx))
+                .log_err();
+        })
+        .log_err();
     }
 
     fn log_start(
@@ -1629,16 +2223,28 @@ impl TestPanel {
                         directory: directory.to_string(),
                         exit_code: None,
                         lines: VecDeque::new(),
+                        cut: 0,
+                        sole_test: None,
                     })
                 }
             }
         }
+        self.schedule_result_refresh(cx);
         cx.notify();
     }
 
-    fn log_exit(&mut self, path: &str, exit_code: Option<i32>) {
+    fn log_exit(&mut self, path: &str, exit_code: Option<i32>, cx: &mut Context<Self>) {
         if let Some(log) = self.project_mut(path).and_then(|entry| entry.log.as_mut()) {
             log.exit_code = Some(exit_code);
+            self.schedule_result_refresh(cx);
+        }
+    }
+
+    /// The run of `path` ran exactly one test: its console lines are that test's.
+    fn set_sole_test(&mut self, path: &str, name: String, cx: &mut Context<Self>) {
+        if let Some(log) = self.project_mut(path).and_then(|entry| entry.log.as_mut()) {
+            log.sole_test = Some(name);
+            self.schedule_result_refresh(cx);
         }
     }
 
@@ -1707,6 +2313,8 @@ impl TestPanel {
         banner
     }
 
+    /// A line of the run's output. It is kept and counted at once; the panel is redrawn and the
+    /// result pane written by `flush_output`, at most every `OUTPUT_FLUSH_INTERVAL`.
     fn on_output(&mut self, path: &str, line: String, cx: &mut Context<Self>) {
         let progress = parse_progress_line(&line);
         if (progress.is_some() || is_test_run_start(&line))
@@ -1714,6 +2322,7 @@ impl TestPanel {
         {
             run.phase = RunPhase::Testing;
         }
+        let has_progress = progress.is_some();
         if let Some(entry) = self.project_mut(path) {
             if let (Some(progress), Discovery::Ready(tests)) = (progress, &mut entry.discovery) {
                 tests.apply_progress(&progress);
@@ -1721,21 +2330,252 @@ impl TestPanel {
             if let Some(log) = entry.log.as_mut() {
                 if log.lines.len() == OUTPUT_LINES {
                     log.lines.pop_front();
+                    log.cut += 1;
                 }
                 log.lines.push_back(line);
             }
         }
+        self.output_dirty = true;
+        if has_progress {
+            self.rows_dirty = true;
+        }
+        if self.flush_task.is_none() {
+            self.flush_task = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(OUTPUT_FLUSH_INTERVAL).await;
+                Self::update_in_window(&this, cx, |this, window, cx| this.flush_output(window, cx));
+            }));
+        }
+    }
+
+    /// Redraws the panel once for the lines that arrived since the last flush and writes them to
+    /// the result pane with one write.
+    fn flush_output(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.flush_task = None;
+        if !std::mem::take(&mut self.output_dirty) {
+            return;
+        }
         cx.notify();
+        let Some(DetailsTarget::Output(project)) = self.result_target() else {
+            return;
+        };
+        let Some(pane) = self.result.as_ref().filter(|pane| pane.is_open(cx)) else {
+            return;
+        };
+        let Some(written) = pane.appended_lines() else {
+            return;
+        };
+        let Some(log) = self.log_of(&project) else {
+            return;
+        };
+        if pane.current_target() != Some(&DetailsTarget::Output(project.clone()))
+            || written < log.cut
+            || written > log.cut + log.lines.len()
+        {
+            return self.refresh_result(window, cx);
+        }
+        let new_lines: Vec<String> = log.lines.iter().skip(written - log.cut).cloned().collect();
+        if let Some(pane) = self.result.as_mut() {
+            pane.append_run_lines(&new_lines, cx);
+        }
     }
 
     fn apply_results(&mut self, path: &str, results: Vec<TestResult>, cx: &mut Context<Self>) {
+        let failures: Vec<Failure> = results.iter().filter_map(Failure::of).collect();
         let merged = merge_results(results);
-        if let Some(entry) = self.project_mut(path)
-            && let Discovery::Ready(tests) = &mut entry.discovery
-        {
-            tests.apply_results(&merged);
+        if let Some(entry) = self.project_mut(path) {
+            match &mut entry.discovery {
+                Discovery::Ready(tests) => tests.apply_results(&merged),
+                _ => entry.held_results.extend(merged),
+            }
         }
+        let project = self.project.clone();
+        self.problems.publish_failures(&project, &failures, cx);
+        self.refresh_marks(cx);
+        self.schedule_result_refresh(cx);
+        self.changed(cx);
+    }
+
+    /// Where a lens run was asked: `row` is the row of the test's name in `path`, the row the lens
+    /// sits on. The lens shows the outcome of `key` before the tree has a row with a location.
+    pub(crate) fn note_anchor(&mut self, path: PathBuf, row: u32, key: TestRowKey, cx: &App) {
+        let stamp = crate::test_problems::file_stamp(&self.project, &path, cx);
+        self.anchors.insert((path, row), (key, stamp));
+    }
+
+    /// The outcome of each test on a row of a file, for the lenses: from the rows that know where
+    /// they are declared, and from the places a lens run was asked.
+    fn mark_inputs(&self) -> HashMap<PathBuf, Vec<MarkInput>> {
+        let mut states: HashMap<(PathBuf, u32), Vec<TestState>> = HashMap::default();
+        for entry in self
+            .solution
+            .iter()
+            .flat_map(|solution| solution.projects.iter())
+        {
+            let Discovery::Ready(tests) = &entry.discovery else {
+                continue;
+            };
+            for index in 0..tests.tests().len() {
+                if let Some(location) = tests.location(index) {
+                    states
+                        .entry((PathBuf::from(&location.path), location.line))
+                        .or_default()
+                        .push(tests.state(index));
+                }
+            }
+        }
+        for ((path, line), (key, _)) in &self.anchors {
+            let state = self.state_of_key(key);
+            let slot = states.entry((path.clone(), *line)).or_default();
+            // The row's own tests, when the tree has them, are what the lens shows.
+            if slot.is_empty() {
+                slot.extend(state);
+            }
+        }
+        let mut inputs: HashMap<PathBuf, Vec<MarkInput>> = HashMap::default();
+        for ((path, line), states) in states {
+            if let Some(state) = test_marks::lens_state(&states) {
+                inputs
+                    .entry(path)
+                    .or_default()
+                    .push(MarkInput { line, state });
+            }
+        }
+        inputs
+    }
+
+    /// The state a row has, else what its held result says, else running while its request runs.
+    fn state_of_key(&self, key: &TestRowKey) -> Option<TestState> {
+        let (project, kind, name) = match key {
+            TestRowKey::Project(_) => return None,
+            TestRowKey::Node {
+                project,
+                kind,
+                qualified_name,
+            } => (project, *kind, qualified_name),
+        };
+        let entry = self.discovery_of(project)?;
+        let is_class = kind == NodeKind::Class;
+        if let Discovery::Ready(tests) = &entry.discovery {
+            if let Some(node) = tests.find_node(kind, name) {
+                let states: Vec<TestState> = node
+                    .test_indices
+                    .iter()
+                    .map(|index| tests.state(*index))
+                    .collect();
+                return test_marks::lens_state(&states);
+            }
+            let held: Vec<TestResult> = tests
+                .unmatched_for_target(name, is_class)
+                .into_iter()
+                .cloned()
+                .collect();
+            if !held.is_empty() {
+                return Some(worst_state(&held));
+            }
+        } else {
+            let held: Vec<TestResult> = entry
+                .held_results
+                .values()
+                .filter(|result| belongs_to_target(&result.test_name, name, is_class))
+                .cloned()
+                .collect();
+            if !held.is_empty() {
+                return Some(worst_state(&held));
+            }
+        }
+        self.runs_key(key).then_some(TestState::Running)
+    }
+
+    fn refresh_marks(&self, cx: &mut Context<Self>) {
+        let inputs = self.mark_inputs();
+        test_marks::publish(
+            cx.entity_id(),
+            inputs,
+            &self.project,
+            self.workspace.clone(),
+            cx,
+        );
+    }
+
+    /// An unsaved edit ends what a test said about its file, and where a lens was clicked.
+    fn on_buffer_edited(&mut self, cx: &mut Context<Self>) {
+        let project = self.project.clone();
+        self.problems.clear_edited(&project, cx);
+        let edited: Vec<PathBuf> = project
+            .read(cx)
+            .opened_buffers(cx)
+            .into_iter()
+            .filter_map(|buffer| {
+                let buffer = buffer.read(cx);
+                if !buffer.is_dirty() {
+                    return None;
+                }
+                Some(buffer.file()?.as_local()?.abs_path(cx))
+            })
+            .collect();
+        if !self.anchors.is_empty() {
+            self.anchors.retain(|(path, _), _| !edited.contains(path));
+        }
+        if !edited.is_empty() {
+            let workspace = self.workspace.clone();
+            cx.defer(move |cx| test_marks::refresh_editors(&workspace, cx));
+        }
+    }
+
+    /// Files changed on disk: what a test said about them, and where a lens was clicked, is dropped
+    /// unless the file is as it was (a rescan reports files that did not change).
+    fn on_files_changed(
+        &mut self,
+        worktree_id: WorktreeId,
+        changes: &worktree::UpdatedEntriesSet,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(worktree) = self.project.read(cx).worktree_for_id(worktree_id, cx) else {
+            return;
+        };
+        let changed: Vec<PathBuf> = changes
+            .iter()
+            .filter(|(_, _, change)| !matches!(change, worktree::PathChange::Loaded))
+            .map(|(path, _, _)| worktree.read(cx).absolutize(path))
+            .collect();
+        if changed.is_empty() {
+            return;
+        }
+        let project = self.project.clone();
+        if !self.problems.is_empty() {
+            self.problems.clear_changed(&project, changed.clone(), cx);
+        }
+        if !self.anchors.is_empty() {
+            let stale: Vec<(PathBuf, u32)> = self
+                .anchors
+                .iter()
+                .filter(|((path, _), (_, stamp))| {
+                    changed.contains(path)
+                        && crate::test_problems::file_stamp(&project, path, cx) != *stamp
+                })
+                .map(|(place, _)| place.clone())
+                .collect();
+            for place in stale {
+                self.anchors.remove(&place);
+            }
+        }
+        let workspace = self.workspace.clone();
+        cx.defer(move |cx| test_marks::refresh_editors(&workspace, cx));
+    }
+
+    /// The tree changed (rows, states, expansion, filter): the cached rows are built again at the
+    /// next draw.
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        self.rows_dirty = true;
         cx.notify();
+    }
+
+    fn ensure_rows(&mut self, cx: &App) {
+        if self.rows_dirty {
+            self.rows = self.visible_rows(cx);
+            self.rows_dirty = false;
+            self.rows_built += 1;
+        }
     }
 
     fn visible_rows(&self, cx: &App) -> Vec<ExplorerRow> {
@@ -1766,12 +2606,16 @@ impl TestPanel {
         if !self.expanded.remove(key) {
             self.expanded.insert(key.clone());
         }
-        cx.notify();
+        self.changed(cx);
     }
 
-    pub(crate) fn select(&mut self, key: TestRowKey, cx: &mut Context<Self>) {
+    /// Selecting a row makes the result pane follow it, unless the pane is pinned. It never opens
+    /// the pane or the dock.
+    pub(crate) fn select(&mut self, key: TestRowKey, window: &mut Window, cx: &mut Context<Self>) {
         self.selected = Some(key.clone());
-        self.set_details_target(Some(DetailsTarget::Row(key)), cx);
+        self.result_focus = Some(DetailsTarget::Row(key));
+        self.refresh_result(window, cx);
+        cx.notify();
     }
 
     fn deploy_context_menu(
@@ -1781,7 +2625,7 @@ impl TestPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.select(key.clone(), cx);
+        self.select(key.clone(), window, cx);
         let panel = cx.entity().downgrade();
         let project_path = match &key {
             TestRowKey::Project(path) => path.clone(),
@@ -1907,6 +2751,15 @@ impl TestPanel {
             self.open_file(
                 PathBuf::from(&location.path),
                 Some(text::PointUtf16::new(location.line, location.character)),
+                window,
+                cx,
+            );
+            return;
+        }
+        if let Some((path, line)) = self.anchor_of(key) {
+            self.open_file(
+                PathBuf::from(path),
+                Some(text::PointUtf16::new(line, 0)),
                 window,
                 cx,
             );
@@ -2209,7 +3062,9 @@ impl ProjectRun {
         ));
         self.fs.create_dir(&results_directory).await?;
         let mut attached: Vec<u32> = Vec::new();
+        let mut watchdogs: Vec<Task<()>> = Vec::new();
         let result = async {
+            let filter_count = filters.len();
             for (step, filter) in filters.into_iter().enumerate() {
                 if self.panel.update(cx, |panel, _| panel.is_cancelled())? {
                     break;
@@ -2277,6 +3132,14 @@ impl ProjectRun {
                                 continue;
                             }
                             attached.push(process_id);
+                            self.panel
+                                .update(cx, |panel, cx| {
+                                    let sessions = panel.live_debug_sessions(cx);
+                                    if let Some(run) = panel.run.as_mut() {
+                                        run.sessions_before = sessions;
+                                    }
+                                })
+                                .log_err();
                             start_attach_session(
                                 self.adapter,
                                 &self.workspace,
@@ -2285,6 +3148,17 @@ impl ProjectRun {
                                 process_id,
                                 cx,
                             )?;
+                            let panel = self.panel.clone();
+                            let path = self.path.clone();
+                            let adapter = self.adapter;
+                            watchdogs.push(cx.spawn(async move |cx| {
+                                cx.background_executor().timer(ATTACH_TIMEOUT).await;
+                                panel
+                                    .update(cx, |panel, cx| {
+                                        panel.attach_timed_out(&path, process_id, adapter, cx)
+                                    })
+                                    .log_err();
+                            }));
                         }
                     }
                     if output.len() < OUTPUT_LINES || is_host_abort(&line) {
@@ -2296,11 +3170,12 @@ impl ProjectRun {
                 log::info!("dotnet test exited with {exit_code:?}: {command}");
                 let results =
                     read_results(&self.panel, &self.fs, &self.path, &results_directory, cx).await;
-                let cancelled = self.panel.update(cx, |panel, _| {
+                let ran_one_test = filter_count == 1 && matches!(results, Ok((1, _)));
+                let cancelled = self.panel.update(cx, |panel, cx| {
                     if let Some(run) = panel.run.as_mut() {
                         run.kill = None;
                     }
-                    panel.log_exit(&self.path, exit_code);
+                    panel.log_exit(&self.path, exit_code, cx);
                     panel.is_cancelled()
                 })?;
                 if cancelled {
@@ -2309,8 +3184,13 @@ impl ProjectRun {
                     break;
                 }
                 let mut ran_nothing = false;
+                if let (true, Ok((_, Some(name)))) = (ran_one_test, &results) {
+                    self.panel.update(cx, |panel, cx| {
+                        panel.set_sole_test(&self.path, name.clone(), cx)
+                    })?;
+                }
                 let failure = match results {
-                    Ok(result_count) => {
+                    Ok((result_count, _)) => {
                         ran_nothing = result_count == 0;
                         run_failure(&output, tests_started, exit_code, result_count)
                     }
@@ -2346,6 +3226,7 @@ impl ProjectRun {
             anyhow::Ok(true)
         }
         .await;
+        drop(watchdogs);
         self.fs
             .remove_dir(
                 &results_directory,
@@ -2388,7 +3269,7 @@ async fn read_results(
     path: &str,
     results_directory: &Path,
     cx: &mut AsyncWindowContext,
-) -> Result<usize> {
+) -> Result<(usize, Option<String>)> {
     let mut entries = fs.read_dir(results_directory).await?;
     let mut results = Vec::new();
     while let Some(entry) = entries.next().await {
@@ -2403,8 +3284,12 @@ async fn read_results(
         }
     }
     let result_count = results.len();
+    let sole_name = match results.as_slice() {
+        [only] => Some(only.test_name.clone()),
+        _ => None,
+    };
     panel.update(cx, |panel, cx| panel.apply_results(path, results, cx))?;
-    Ok(result_count)
+    Ok((result_count, sole_name))
 }
 
 impl EventEmitter<PanelEvent> for TestPanel {}
@@ -2474,7 +3359,7 @@ impl Panel for TestPanel {
 
 impl Render for TestPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.rows = self.visible_rows(cx);
+        self.ensure_rows(cx);
         v_flex()
             .id("test-explorer")
             .key_context("TestExplorer")
@@ -2489,7 +3374,13 @@ impl Render for TestPanel {
             .on_action(cx.listener(Self::toggle_failed_only))
             .on_action(cx.listener(Self::show_output))
             .on_action(cx.listener(Self::dismiss_all_banners))
-            .on_action(cx.listener(Self::open_details_in_tab))
+            .on_action(cx.listener(|this, _: &RerunLast, window, cx| this.rerun_last(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &TogglePinResult, window, cx| this.toggle_pin(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &FocusResultPane, window, cx| {
+                this.open_result(true, window, cx)
+            }))
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::select_previous))
             .on_action(cx.listener(Self::select_first))
@@ -2505,21 +3396,19 @@ impl Render for TestPanel {
                 this.act_on_test(|panel, target| panel.go_to_target_source(target, window, cx))
             }))
             .on_action(cx.listener(|this, _: &CopyFailureMessage, _, cx| {
-                this.act_on_details(|panel, target| {
-                    panel.copy_target(target, CopyKind::Message, cx)
-                })
+                this.act_on_result(|panel, target| panel.copy_target(target, CopyKind::Message, cx))
             }))
             .on_action(cx.listener(|this, _: &CopyStackTrace, _, cx| {
-                this.act_on_details(|panel, target| panel.copy_target(target, CopyKind::Stack, cx))
+                this.act_on_result(|panel, target| panel.copy_target(target, CopyKind::Stack, cx))
             }))
             .on_action(cx.listener(|this, _: &CopyOutput, _, cx| {
-                this.act_on_details(|panel, target| panel.copy_target(target, CopyKind::Output, cx))
+                this.act_on_result(|panel, target| panel.copy_target(target, CopyKind::Output, cx))
             }))
             .child(self.render_toolbar(cx))
             .children(self.render_banners(cx))
             .children(self.render_summary_strip(cx))
             .child(self.render_filter(cx))
-            .child(self.render_body(window, cx))
+            .child(self.render_list(window, cx))
             .children(self.context_menu.as_ref().map(|(menu, position, _)| {
                 deferred(
                     anchored()
@@ -2533,27 +3422,29 @@ impl Render for TestPanel {
 }
 
 impl TestPanel {
-    /// The panel is not on the focus path of the inline view when the focus is in the list, so the
-    /// details actions reach the panel, which acts on the target the inline view shows (the
-    /// selection). It does not call the view: the view updates the panel, which is being updated.
-    /// An action sent while the focus is inside the inline view is handled by the view itself.
-    /// While the details show a raw output there is no test to act on, so Re-run, Debug and Go to
-    /// Source act on the selected row; Copy copies the output.
-    fn act_on_details(&mut self, act: impl FnOnce(&mut Self, &DetailsTarget)) {
-        if let Some(target) = self.details_target.clone() {
+    /// Copy acts on what the result pane shows. While it shows a raw output there is no test to
+    /// act on, so Re-run, Debug and Go to Source act on the selected row; Copy copies the output.
+    fn act_on_result(&mut self, act: impl FnOnce(&mut Self, &DetailsTarget)) {
+        if let Some(target) = self.result_target() {
             act(self, &target);
         }
     }
 
     fn act_on_test(&mut self, act: impl FnOnce(&mut Self, &DetailsTarget)) {
-        let target = match &self.details_target {
-            Some(target @ DetailsTarget::Row(_)) => target.clone(),
+        let target = match self.result_target() {
+            Some(target @ DetailsTarget::Row(_)) => target,
             _ => match &self.selected {
                 Some(key) => DetailsTarget::Row(key.clone()),
                 None => return,
             },
         };
         act(self, &target);
+    }
+
+    pub(crate) fn rerun_last(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((request, debug)) = self.last_request.clone() {
+            self.start_run(request, debug, window, cx);
+        }
     }
 
     pub(crate) fn rerun_target(
@@ -2584,12 +3475,16 @@ impl TestPanel {
         match (target, kind) {
             (DetailsTarget::Output(project), CopyKind::Output) => self.log_text(project),
             (DetailsTarget::Output(_), _) => None,
-            (DetailsTarget::Row(_), kind) => {
-                let data = self.details_data(target)?;
+            (DetailsTarget::Row(key), kind) => {
+                let result = self.leaf_result(key)?;
                 let text = match kind {
-                    CopyKind::Message => data.message?,
-                    CopyKind::Stack => data.stack_text(),
-                    CopyKind::Output => data.output_text(),
+                    CopyKind::Message => result.message.clone()?,
+                    CopyKind::Stack => result.stack_trace.clone()?,
+                    CopyKind::Output => [result.stdout.as_deref(), result.stderr.as_deref()]
+                        .into_iter()
+                        .flatten()
+                        .collect::<Vec<_>>()
+                        .join("\n"),
                 };
                 (!text.is_empty()).then_some(text)
             }
@@ -2604,63 +3499,111 @@ impl TestPanel {
 
     fn toggle_failed_only(&mut self, _: &ToggleFailedOnly, _: &mut Window, cx: &mut Context<Self>) {
         self.failed_only = !self.failed_only;
-        cx.notify();
+        self.changed(cx);
     }
 
-    fn select_index(&mut self, index: usize, cx: &mut Context<Self>) {
-        let rows = self.visible_rows(cx);
-        if let Some(row) = rows.get(index) {
-            self.select(row.key.clone(), cx);
+    fn select_index(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.ensure_rows(cx);
+        if let Some(key) = self.rows.get(index).map(|row| row.key.clone()) {
+            self.select(key, window, cx);
             self.scroll_handle
                 .scroll_to_item(index, gpui::ScrollStrategy::Nearest);
         }
     }
 
-    fn select_next(&mut self, _: &menu::SelectNext, _: &mut Window, cx: &mut Context<Self>) {
-        let rows = self.visible_rows(cx);
-        let next = match self.selected_index(&rows) {
-            Some(index) => (index + 1).min(rows.len().saturating_sub(1)),
+    fn select_next(&mut self, _: &menu::SelectNext, window: &mut Window, cx: &mut Context<Self>) {
+        self.ensure_rows(cx);
+        let next = match self.selected_index(&self.rows) {
+            Some(index) => (index + 1).min(self.rows.len().saturating_sub(1)),
             None => 0,
         };
-        self.select_index(next, cx);
+        self.select_index(next, window, cx);
     }
 
     fn select_previous(
         &mut self,
         _: &menu::SelectPrevious,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let rows = self.visible_rows(cx);
+        self.ensure_rows(cx);
         let previous = self
-            .selected_index(&rows)
-            .map_or(rows.len().saturating_sub(1), |index| {
+            .selected_index(&self.rows)
+            .map_or(self.rows.len().saturating_sub(1), |index| {
                 index.saturating_sub(1)
             });
-        self.select_index(previous, cx);
+        self.select_index(previous, window, cx);
     }
 
-    fn select_first(&mut self, _: &menu::SelectFirst, _: &mut Window, cx: &mut Context<Self>) {
-        self.select_index(0, cx);
+    fn select_first(&mut self, _: &menu::SelectFirst, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_index(0, window, cx);
     }
 
-    fn select_last(&mut self, _: &menu::SelectLast, _: &mut Window, cx: &mut Context<Self>) {
-        let last = self.visible_rows(cx).len().saturating_sub(1);
-        self.select_index(last, cx);
+    fn select_last(&mut self, _: &menu::SelectLast, window: &mut Window, cx: &mut Context<Self>) {
+        self.ensure_rows(cx);
+        let last = self.rows.len().saturating_sub(1);
+        self.select_index(last, window, cx);
     }
 
-    /// Enter on a group opens or closes it; on a test it opens its details in a tab.
+    /// Enter on a group opens or closes it; on a test it opens its result in the terminal panel.
     fn confirm(&mut self, _: &menu::Confirm, window: &mut Window, cx: &mut Context<Self>) {
-        let rows = self.visible_rows(cx);
-        let Some(row) = self.selected_index(&rows).and_then(|index| rows.get(index)) else {
+        self.ensure_rows(cx);
+        let Some(row) = self
+            .selected_index(&self.rows)
+            .and_then(|index| self.rows.get(index))
+        else {
             return;
         };
         if row.expandable {
             let key = row.key.clone();
             self.toggle(&key, cx);
         } else {
-            self.open_details_in_tab(&OpenDetailsInTab, window, cx);
+            self.open_result(false, window, cx);
         }
+    }
+
+    /// Expands everything above a row, selects it and scrolls it into view. `false` when the tree
+    /// has no such row.
+    pub(crate) fn reveal(
+        &mut self,
+        key: &TestRowKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let TestRowKey::Node {
+            project,
+            kind,
+            qualified_name,
+        } = key
+        else {
+            return false;
+        };
+        let Some(Discovery::Ready(tests)) =
+            self.discovery_of(project).map(|entry| &entry.discovery)
+        else {
+            return false;
+        };
+        let Some(ancestors) = node_ancestors(tests.tree(), *kind, qualified_name) else {
+            return false;
+        };
+        self.expanded.insert(TestRowKey::Project(project.clone()));
+        for (ancestor_kind, ancestor_name) in ancestors {
+            self.expanded.insert(TestRowKey::Node {
+                project: project.clone(),
+                kind: ancestor_kind,
+                qualified_name: ancestor_name,
+            });
+        }
+        self.failed_only = false;
+        self.rows_dirty = true;
+        self.ensure_rows(cx);
+        if let Some(index) = self.rows.iter().position(|row| &row.key == key) {
+            self.scroll_handle
+                .scroll_to_item(index, gpui::ScrollStrategy::Center);
+        }
+        self.select(key.clone(), window, cx);
+        self.changed(cx);
+        true
     }
 
     fn selected_index(&self, rows: &[ExplorerRow]) -> Option<usize> {
@@ -2733,6 +3676,29 @@ impl TestPanel {
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.show_output(&ShowOutput, window, cx)
                         })),
+                ),
+            )
+            .child(
+                div().debug_selector(|| "result".into()).child(
+                    IconButton::new("result", IconName::ArrowUpRight)
+                        .shape(IconButtonShape::Square)
+                        .tooltip(Tooltip::text("Open Result"))
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.open_result(false, window, cx)),
+                        ),
+                ),
+            )
+            .child(
+                div().debug_selector(|| "pin".into()).child(
+                    IconButton::new("pin-result", IconName::Pin)
+                        .shape(IconButtonShape::Square)
+                        .toggle_state(self.pinned.is_some())
+                        .tooltip(Tooltip::text(if self.pinned.is_some() {
+                            "Unpin Result"
+                        } else {
+                            "Pin Result"
+                        }))
+                        .on_click(cx.listener(|this, _, window, cx| this.toggle_pin(window, cx))),
                 ),
             )
             .children(self.can_stop().then(|| {
@@ -2974,8 +3940,8 @@ impl TestPanel {
                             .child(
                                 Button::new(("banner-show-output", index), "Show Output")
                                     .label_size(LabelSize::Small)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.show_output_of(project.clone(), cx)
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.show_output_of(project.clone(), window, cx)
                                     })),
                             )
                     })),
@@ -3091,33 +4057,6 @@ impl TestPanel {
             )
     }
 
-    /// The list, and below it, when something is selected, the splitter and the details.
-    fn render_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let list = self.render_list(window, cx);
-        let details = self.details_target.is_some().then(|| {
-            (
-                render_splitter(cx),
-                div().h(self.details_height).child(self.details.clone()),
-            )
-        });
-        v_flex()
-            .flex_1()
-            .min_h_0()
-            .overflow_hidden()
-            .on_drag_move::<DraggedDetailsHandle>(cx.listener(
-                |this, event: &DragMoveEvent<DraggedDetailsHandle>, _, cx| {
-                    this.details_height = drag_details_height(event);
-                    cx.notify();
-                },
-            ))
-            .child(list)
-            .children(
-                details.map(|(splitter, details)| {
-                    v_flex().flex_shrink_0().child(splitter).child(details)
-                }),
-            )
-    }
-
     fn render_list(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if self.rows.is_empty() {
             let text = if self.failed_only {
@@ -3192,9 +4131,12 @@ impl TestPanel {
                                 return;
                             }
                             window.focus(&this.focus_handle, cx);
-                            this.select(click_key.clone(), cx);
+                            this.select(click_key.clone(), window, cx);
                             if expandable {
                                 this.toggle(&click_key, cx);
+                            }
+                            if event.click_count() >= 2 && !expandable {
+                                this.open_result(false, window, cx);
                             }
                         }),
                     )
@@ -3341,38 +4283,6 @@ impl TestPanel {
             }
         }
     }
-
-    /// Opens the file of a stack frame at its line (`SourceLocation::line` is 1-based).
-    pub(crate) fn open_location(
-        &mut self,
-        location: &SourceLocation,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let position = text::PointUtf16::new(location.line.saturating_sub(1), 0);
-        let path = PathBuf::from(&location.path);
-        let fs = self.fs.clone();
-        cx.spawn_in(window, async move |this, cx| {
-            // Zed opens an empty buffer for a path that does not exist: say so instead.
-            let missing = matches!(fs.metadata(&path).await, Ok(None));
-            this.update_in(cx, |this, window, cx| {
-                if missing {
-                    this.set_banner(
-                        Banner::new(
-                            BannerKind::Warning,
-                            "Source file not found",
-                            path.to_string_lossy().to_string(),
-                        ),
-                        cx,
-                    );
-                } else {
-                    this.open_file(path, Some(position), window, cx);
-                }
-            })
-            .log_err();
-        })
-        .detach();
-    }
 }
 
 /// An icon and a number per outcome that has tests; the total alone when nothing ran.
@@ -3412,32 +4322,64 @@ fn duration_label(duration: Duration) -> AnyElement {
         .into_any_element()
 }
 
-/// The direct children of a node as detail rows, those with a failed test first, and how many of
-/// them are left out because the list stops at `MAX_DETAIL_ROWS`.
-fn detail_rows(project: &str, tests: &ProjectTests, nodes: &[TestNode]) -> (Vec<DetailRow>, usize) {
-    let mut rows: Vec<DetailRow> = nodes
-        .iter()
-        .map(|node| DetailRow {
-            key: TestRowKey::Node {
-                project: project.to_string(),
-                kind: node.kind,
-                qualified_name: node.qualified_name.clone(),
-            },
-            label: node.label.clone(),
-            summary: tests.summary(&node.test_indices),
-            duration: node
-                .children
-                .is_empty()
-                .then(|| node.test_indices.first())
-                .flatten()
-                .and_then(|index| tests.result(*index))
-                .map(|result| result.duration),
-        })
-        .collect();
-    rows.sort_by_key(|row| row.summary.failed == 0);
-    let hidden = rows.len().saturating_sub(MAX_DETAIL_ROWS);
-    rows.truncate(MAX_DETAIL_ROWS);
-    (rows, hidden)
+/// The console lines of the last run of `entry` when that run ran `name` alone.
+fn sole_console(entry: &ProjectEntry, name: &str) -> Option<Vec<String>> {
+    let log = entry
+        .log
+        .as_ref()
+        .filter(|log| log.sole_test.as_deref() == Some(name))?;
+    let lines: Vec<String> = log.lines.iter().cloned().collect();
+    Some(sole_test_console_lines(&lines))
+}
+
+fn result_state(result: &TestResult) -> TestState {
+    match result.outcome {
+        dotnet::Outcome::Passed => TestState::Passed,
+        dotnet::Outcome::Failed => TestState::Failed,
+        dotnet::Outcome::Skipped | dotnet::Outcome::Other(_) => TestState::Skipped,
+    }
+}
+
+/// Failed when any row failed, else passed when any passed, else skipped.
+fn worst_state(results: &[TestResult]) -> TestState {
+    [TestState::Failed, TestState::Passed, TestState::Skipped]
+        .into_iter()
+        .find(|state| results.iter().any(|result| result_state(result) == *state))
+        .unwrap_or(TestState::NotRun)
+}
+
+/// `Ns.C.M(args)` is a data row of `Ns.C.M`.
+fn is_data_row_of(test: &str, name: &str) -> bool {
+    test.strip_prefix(name)
+        .is_some_and(|rest| rest.starts_with('('))
+}
+
+/// Whether the TRX name `test` is run by a lens target: the method with its data rows and
+/// overloads, or every test of a class and its nested classes.
+fn belongs_to_target(test: &str, name: &str, is_class: bool) -> bool {
+    match test.strip_prefix(name) {
+        Some(rest) if is_class => rest.starts_with(['.', '+']),
+        Some(rest) => rest.is_empty() || rest.starts_with(['(', '<']),
+        None => false,
+    }
+}
+
+/// The nodes above `kind`/`name` in a tree, outermost first.
+fn node_ancestors(
+    nodes: &[dotnet::TestNode],
+    kind: NodeKind,
+    name: &str,
+) -> Option<Vec<(NodeKind, String)>> {
+    for node in nodes {
+        if node.kind == kind && node.qualified_name == name {
+            return Some(Vec::new());
+        }
+        if let Some(mut found) = node_ancestors(&node.children, kind, name) {
+            found.insert(0, (node.kind, node.qualified_name.clone()));
+            return Some(found);
+        }
+    }
+    None
 }
 
 pub(crate) fn state_icon(state: TestState) -> (IconName, Color) {

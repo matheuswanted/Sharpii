@@ -80,7 +80,10 @@ pub(crate) use actions::*;
 pub use clipboard::ClipboardSelection;
 pub use code_actions::CodeActionProvider;
 // dotnet-fork:
-pub use code_lens::{ClientCommandRequest, register_client_command_handler};
+pub use code_lens::{
+    ClientCommandRequest, CodeLensDecoration, CodeLensDecorationRequest,
+    register_client_command_handler, register_code_lens_decorator,
+};
 use collections::TypeIdHashMap;
 pub use completions::CompletionProvider;
 #[cfg(test)]
@@ -205,6 +208,8 @@ use lsp::{
 };
 use markdown::Markdown;
 use mouse_context_menu::MouseContextMenu;
+// dotnet-fork:
+pub use mouse_context_menu::CSHARP_LANGUAGE_NAME;
 use movement::TextLayoutDetails;
 use multi_buffer::{
     ExcerptBoundaryInfo, ExpandExcerptDirection, MultiBufferDiffHunk, MultiBufferPoint,

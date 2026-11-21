@@ -1,0 +1,79 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TestRun id="b6b4d628-b3b6-4e61-b266-43271bd9ae34" name="@Matheuss-MacBook-Pro-2 2026-11-21 00:18:47" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Times creation="2026-11-21T00:18:47.7858590-03:00" queuing="2026-11-21T00:18:47.7858590-03:00" start="2026-11-21T00:18:47.5168460-03:00" finish="2026-11-21T00:18:47.7877510-03:00" />
+  <TestSettings name="default" id="0646d3b9-24d6-48e9-805d-07c1e447de75">
+    <Deployment runDeploymentRoot="_Matheuss-MacBook-Pro-2_2026-11-21_00_18_47" />
+  </TestSettings>
+  <Results>
+    <UnitTestResult executionId="9c1fe243-fff8-4e44-8da8-7db4c31e14b6" testId="a48c8735-04f8-1855-a4f5-1a94b4147de3" testName="Probe.DataRowTests.Theory_NonSerializable(value: Opaque(1))" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0015904" startTime="2026-11-21T00:18:47.7422530-03:00" endTime="2026-11-21T00:18:47.7423160-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="9c1fe243-fff8-4e44-8da8-7db4c31e14b6" />
+    <UnitTestResult executionId="859b671f-3dd2-410a-9c51-8448ea095433" testId="a48c8735-04f8-1855-a4f5-1a94b4147de3" testName="Probe.DataRowTests.Theory_NonSerializable(value: Opaque(2))" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0006764" startTime="2026-11-21T00:18:47.7424830-03:00" endTime="2026-11-21T00:18:47.7457340-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="859b671f-3dd2-410a-9c51-8448ea095433">
+      <Output>
+        <ErrorInfo>
+          <Message>Assert.NotEqual() Failure: Values are equal
+Expected: Not 2
+Actual:       2</Message>
+          <StackTrace>   at Probe.DataRowTests.Theory_NonSerializable(Opaque value) in /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R5/work/datarows-probe/DataRows.cs:line 26
+   at InvokeStub_DataRowTests.Theory_NonSerializable(Object, Span`1)
+   at System.Reflection.MethodBaseInvoker.InvokeWithOneArg(Object obj, BindingFlags invokeAttr, Binder binder, Object[] parameters, CultureInfo culture)</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="4aeceb81-f514-455b-9ac6-bd2d7bd8c498" testId="f8e54289-80e4-6e5b-3576-80b11c418d28" testName="Probe.DataRowTests.Theory_Inline(n: 2)" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0000272" startTime="2026-11-21T00:18:47.7478270-03:00" endTime="2026-11-21T00:18:47.7478540-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="4aeceb81-f514-455b-9ac6-bd2d7bd8c498" />
+    <UnitTestResult executionId="4ed53542-2542-4256-8cb9-d0f81a249148" testId="e323a48b-a4d1-0787-5c67-e8926fb736ee" testName="Probe.DataRowTests.Console_Only_Passes" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0015191" startTime="2026-11-21T00:18:47.7351810-03:00" endTime="2026-11-21T00:18:47.7386190-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="4ed53542-2542-4256-8cb9-d0f81a249148" />
+    <UnitTestResult executionId="a1702711-df59-4f99-a42e-316c96f58756" testId="fe5c33dc-736d-25e6-3b37-bd49b0e30bd1" testName="Probe.DataRowTests.Theory_Inline(n: 1)" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0000746" startTime="2026-11-21T00:18:47.7479080-03:00" endTime="2026-11-21T00:18:47.7479330-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="a1702711-df59-4f99-a42e-316c96f58756" />
+  </Results>
+  <TestDefinitions>
+    <UnitTest name="Probe.DataRowTests.Theory_NonSerializable" storage="/users/matheussantos/projects/zed-dotnet-plan/design/proof/r5/work/datarows-probe/bin/debug/net11.0/datarows.probe.dll" id="a48c8735-04f8-1855-a4f5-1a94b4147de3">
+      <Execution id="9c1fe243-fff8-4e44-8da8-7db4c31e14b6" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R5/work/datarows-probe/bin/Debug/net11.0/DataRows.Probe.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="Probe.DataRowTests" name="Theory_NonSerializable" />
+    </UnitTest>
+    <UnitTest name="Probe.DataRowTests.Theory_Inline(n: 2)" storage="/users/matheussantos/projects/zed-dotnet-plan/design/proof/r5/work/datarows-probe/bin/debug/net11.0/datarows.probe.dll" id="f8e54289-80e4-6e5b-3576-80b11c418d28">
+      <Execution id="4aeceb81-f514-455b-9ac6-bd2d7bd8c498" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R5/work/datarows-probe/bin/Debug/net11.0/DataRows.Probe.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="Probe.DataRowTests" name="Theory_Inline" />
+    </UnitTest>
+    <UnitTest name="Probe.DataRowTests.Theory_Inline(n: 1)" storage="/users/matheussantos/projects/zed-dotnet-plan/design/proof/r5/work/datarows-probe/bin/debug/net11.0/datarows.probe.dll" id="fe5c33dc-736d-25e6-3b37-bd49b0e30bd1">
+      <Execution id="a1702711-df59-4f99-a42e-316c96f58756" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R5/work/datarows-probe/bin/Debug/net11.0/DataRows.Probe.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="Probe.DataRowTests" name="Theory_Inline" />
+    </UnitTest>
+    <UnitTest name="Probe.DataRowTests.Console_Only_Passes" storage="/users/matheussantos/projects/zed-dotnet-plan/design/proof/r5/work/datarows-probe/bin/debug/net11.0/datarows.probe.dll" id="e323a48b-a4d1-0787-5c67-e8926fb736ee">
+      <Execution id="4ed53542-2542-4256-8cb9-d0f81a249148" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R5/work/datarows-probe/bin/Debug/net11.0/DataRows.Probe.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="Probe.DataRowTests" name="Console_Only_Passes" />
+    </UnitTest>
+  </TestDefinitions>
+  <TestEntries>
+    <TestEntry testId="a48c8735-04f8-1855-a4f5-1a94b4147de3" executionId="9c1fe243-fff8-4e44-8da8-7db4c31e14b6" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="a48c8735-04f8-1855-a4f5-1a94b4147de3" executionId="859b671f-3dd2-410a-9c51-8448ea095433" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="f8e54289-80e4-6e5b-3576-80b11c418d28" executionId="4aeceb81-f514-455b-9ac6-bd2d7bd8c498" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="e323a48b-a4d1-0787-5c67-e8926fb736ee" executionId="4ed53542-2542-4256-8cb9-d0f81a249148" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="fe5c33dc-736d-25e6-3b37-bd49b0e30bd1" executionId="a1702711-df59-4f99-a42e-316c96f58756" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+  </TestEntries>
+  <TestLists>
+    <TestList name="Results Not in a List" id="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestList name="All Loaded Results" id="19431567-8539-422a-85d7-44ee4e166bda" />
+  </TestLists>
+  <ResultSummary outcome="Failed">
+    <Counters total="5" executed="5" passed="4" failed="1" error="0" timeout="0" aborted="0" inconclusive="0" passedButRunAborted="0" notRunnable="0" notExecuted="0" disconnected="0" warning="0" completed="0" inProgress="0" pending="0" />
+    <Output>
+      <StdOut>[xUnit.net 00:00:00.00] xUnit.net VSTest Adapter v3.1.5+1b188a7b0a (64-bit .NET 11.0.0)
+[xUnit.net 00:00:00.02]   Discovering: DataRows.Probe
+[xUnit.net 00:00:00.04]   Discovered:  DataRows.Probe
+[xUnit.net 00:00:00.05]   Starting:    DataRows.Probe
+console line of the only test
+second console line
+[xUnit.net 00:00:00.07]       Assert.NotEqual() Failure: Values are equal
+[xUnit.net 00:00:00.07]       Expected: Not 2
+[xUnit.net 00:00:00.07]       Actual:       2
+[xUnit.net 00:00:00.07]       Stack Trace:
+[xUnit.net 00:00:00.07]         /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R5/work/datarows-probe/DataRows.cs(26,0): at Probe.DataRowTests.Theory_NonSerializable(Opaque value)
+[xUnit.net 00:00:00.07]            at InvokeStub_DataRowTests.Theory_NonSerializable(Object, Span`1)
+[xUnit.net 00:00:00.07]            at System.Reflection.MethodBaseInvoker.InvokeWithOneArg(Object obj, BindingFlags invokeAttr, Binder binder, Object[] parameters, CultureInfo culture)
+[xUnit.net 00:00:00.07]   Finished:    DataRows.Probe
+</StdOut>
+    </Output>
+    <RunInfos>
+      <RunInfo computerName="Matheuss-MacBook-Pro-2" outcome="Error" timestamp="2026-11-21T00:18:47.7469750-03:00">
+        <Text>[xUnit.net 00:00:00.07]     Probe.DataRowTests.Theory_NonSerializable(value: Opaque(2)) [FAIL]</Text>
+      </RunInfo>
+    </RunInfos>
+  </ResultSummary>
+</TestRun>

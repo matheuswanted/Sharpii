@@ -9,10 +9,12 @@ mod launch_profiles;
 mod restore;
 #[cfg(test)]
 mod restore_tests;
+mod result_pane;
 mod solution_view;
-mod test_details;
 mod test_lens;
+mod test_marks;
 mod test_panel;
+mod test_problems;
 mod test_runner;
 #[cfg(test)]
 mod test_support;
@@ -21,6 +23,7 @@ use gpui::App;
 
 pub fn init(cx: &mut App) {
     editor::register_client_command_handler(test_lens::handle_client_command, cx);
+    editor::register_code_lens_decorator(test_marks::decorate, cx);
     cx.set_global(test_runner::TestLauncher(std::sync::Arc::new(
         test_runner::SystemLauncher,
     )));

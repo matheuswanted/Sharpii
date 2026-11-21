@@ -85,6 +85,14 @@ impl TestTarget {
 /// followed from the outside in: namespaces joined with `.`, types with `+`, then the method.
 /// `None` when the innermost symbol is neither a method inside a type nor a type.
 pub fn test_target_at(symbols: &[SourceSymbol], position: SourcePosition) -> Option<TestTarget> {
+    test_target_with_row(symbols, position).map(|(target, _)| target)
+}
+
+/// `test_target_at`, and the 0-based row of the target's name: the row a code lens for it sits on.
+pub fn test_target_with_row(
+    symbols: &[SourceSymbol],
+    position: SourcePosition,
+) -> Option<(TestTarget, u32)> {
     let mut chain = Vec::new();
     let mut level = symbols;
     while let Some(symbol) = level
@@ -115,17 +123,24 @@ pub fn test_target_at(symbols: &[SourceSymbol], position: SourcePosition) -> Opt
     }
     fully_qualified_name.push_str(&types.join("+"));
 
+    let row = innermost.selection_start.line;
     match innermost.kind {
         SourceSymbolKind::Method => {
             fully_qualified_name.push('.');
             fully_qualified_name.push_str(method_name(&innermost.name));
-            Some(TestTarget::Method {
-                fully_qualified_name,
-            })
+            Some((
+                TestTarget::Method {
+                    fully_qualified_name,
+                },
+                row,
+            ))
         }
-        SourceSymbolKind::Type => Some(TestTarget::Class {
-            fully_qualified_name,
-        }),
+        SourceSymbolKind::Type => Some((
+            TestTarget::Class {
+                fully_qualified_name,
+            },
+            row,
+        )),
         SourceSymbolKind::Namespace | SourceSymbolKind::Other => None,
     }
 }
@@ -175,21 +190,6 @@ pub fn nearest_project<'a>(file_path: &str, project_paths: &[&'a str]) -> Option
             left_depth.cmp(right_depth).then_with(|| right.cmp(left))
         })
         .map(|(_, project_path)| project_path)
-}
-
-/// The arguments for `dotnet`. Debugging adds `--tl:off`: with the terminal logger on (the default
-/// in a terminal) `dotnet test` swallows the line that holds the process id.
-pub fn test_arguments(project_path: &str, target: &TestTarget, debug: bool) -> Vec<String> {
-    let mut arguments = vec![
-        "test".to_string(),
-        project_path.to_string(),
-        "--filter".to_string(),
-        target.filter(),
-    ];
-    if debug {
-        arguments.push("--tl:off".to_string());
-    }
-    arguments
 }
 
 /// Every `Process Id: N, Name: M` line of what `dotnet test` printed with `VSTEST_HOST_DEBUG=1`,
@@ -475,30 +475,6 @@ mod tests {
         assert_eq!(
             nearest_project("a/T.cs", &["a/Z.csproj", "a/B.csproj"]),
             Some("a/B.csproj")
-        );
-    }
-
-    #[test]
-    fn arguments_add_tl_off_only_when_debugging() {
-        let target = method("A.C.M");
-        assert_eq!(
-            test_arguments("/p/X.csproj", &target, false),
-            [
-                "test",
-                "/p/X.csproj",
-                "--filter",
-                "FullyQualifiedName=A.C.M"
-            ]
-        );
-        assert_eq!(
-            test_arguments("/p/X.csproj", &target, true),
-            [
-                "test",
-                "/p/X.csproj",
-                "--filter",
-                "FullyQualifiedName=A.C.M",
-                "--tl:off"
-            ]
         );
     }
 

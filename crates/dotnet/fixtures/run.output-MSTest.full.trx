@@ -1,0 +1,74 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TestRun id="9f0d1f7f-674b-43c3-8cf7-b34d28c7c2ab" name="@Matheuss-MacBook-Pro-2 2026-11-21 00:02:03" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Times creation="2026-11-21T00:02:03.6160940-03:00" queuing="2026-11-21T00:02:03.6160940-03:00" start="2026-11-21T00:02:03.4054960-03:00" finish="2026-11-21T00:02:03.6176240-03:00" />
+  <TestSettings name="default" id="7ecfebf1-8754-4d06-ac89-5c7f660bd6be">
+    <Deployment runDeploymentRoot="_Matheuss-MacBook-Pro-2_2026-11-21_00_02_03" />
+  </TestSettings>
+  <Results>
+    <UnitTestResult executionId="bbf9c290-ceda-4c5e-a92f-89e7c06cf0bd" testId="d38a7d0f-a45f-ec71-17df-cec5bd323ec4" testName="Console_Out_Passes" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0014190" startTime="2026-11-21T00:02:03.5635520-03:00" endTime="2026-11-21T00:02:03.5699480-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="bbf9c290-ceda-4c5e-a92f-89e7c06cf0bd">
+      <Output>
+        <StdOut>mstest console out</StdOut>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="71c36753-aa44-423d-9213-e3d2a3bbbef3" testId="1affb7bf-10a7-416c-5099-516a298521f6" testName="Console_Out_Fails" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0052503" startTime="2026-11-21T00:02:03.5715120-03:00" endTime="2026-11-21T00:02:03.5768430-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="71c36753-aa44-423d-9213-e3d2a3bbbef3">
+      <Output>
+        <StdOut>mstest console before fail</StdOut>
+        <ErrorInfo>
+          <Message>Assert.AreEqual failed. Expected:&lt;1&gt;. Actual:&lt;2&gt;. </Message>
+          <StackTrace>   at Probe.OutputTests.Console_Out_Fails() in /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R5/work/output-probe/MSTest/Output.cs:line 9
+   at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="c9235008-d234-41bd-ad3b-db4ecd68150b" testId="f77c1ded-2fd1-9396-6151-51edbd73e72d" testName="No_Output" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0000099" startTime="2026-11-21T00:02:03.5773060-03:00" endTime="2026-11-21T00:02:03.5775590-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="c9235008-d234-41bd-ad3b-db4ecd68150b" />
+    <UnitTestResult executionId="4c47dc9c-b401-4956-8c71-fe1c7bf278ab" testId="66ac27cf-c558-074d-b472-8395a9ad2e49" testName="TestContext_WriteLine" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0001056" startTime="2026-11-21T00:02:03.5769480-03:00" endTime="2026-11-21T00:02:03.5770820-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="4c47dc9c-b401-4956-8c71-fe1c7bf278ab">
+      <Output>
+        <StdOut>TestContext Messages:
+mstest testcontext line</StdOut>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="e92f5917-a8f7-4e02-a312-a03ba11d14be" testId="816bd793-e283-8a8b-4be2-97a2932c2af2" testName="Console_Error" computerName="Matheuss-MacBook-Pro-2" duration="00:00:00.0000291" startTime="2026-11-21T00:02:03.5772430-03:00" endTime="2026-11-21T00:02:03.5772940-03:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="e92f5917-a8f7-4e02-a312-a03ba11d14be">
+      <Output>
+        <StdErr>mstest console error</StdErr>
+      </Output>
+    </UnitTestResult>
+  </Results>
+  <TestDefinitions>
+    <UnitTest name="Console_Error" storage="/users/matheussantos/projects/zed-dotnet-plan/design/proof/r5/work/output-probe/mstest/bin/debug/net11.0/mstest.probe.dll" id="816bd793-e283-8a8b-4be2-97a2932c2af2">
+      <Execution id="e92f5917-a8f7-4e02-a312-a03ba11d14be" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R5/work/output-probe/MSTest/bin/Debug/net11.0/MSTest.Probe.dll" adapterTypeName="executor://mstestadapter/v2" className="Probe.OutputTests" name="Console_Error" />
+    </UnitTest>
+    <UnitTest name="TestContext_WriteLine" storage="/users/matheussantos/projects/zed-dotnet-plan/design/proof/r5/work/output-probe/mstest/bin/debug/net11.0/mstest.probe.dll" id="66ac27cf-c558-074d-b472-8395a9ad2e49">
+      <Execution id="4c47dc9c-b401-4956-8c71-fe1c7bf278ab" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R5/work/output-probe/MSTest/bin/Debug/net11.0/MSTest.Probe.dll" adapterTypeName="executor://mstestadapter/v2" className="Probe.OutputTests" name="TestContext_WriteLine" />
+    </UnitTest>
+    <UnitTest name="No_Output" storage="/users/matheussantos/projects/zed-dotnet-plan/design/proof/r5/work/output-probe/mstest/bin/debug/net11.0/mstest.probe.dll" id="f77c1ded-2fd1-9396-6151-51edbd73e72d">
+      <Execution id="c9235008-d234-41bd-ad3b-db4ecd68150b" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R5/work/output-probe/MSTest/bin/Debug/net11.0/MSTest.Probe.dll" adapterTypeName="executor://mstestadapter/v2" className="Probe.OutputTests" name="No_Output" />
+    </UnitTest>
+    <UnitTest name="Console_Out_Fails" storage="/users/matheussantos/projects/zed-dotnet-plan/design/proof/r5/work/output-probe/mstest/bin/debug/net11.0/mstest.probe.dll" id="1affb7bf-10a7-416c-5099-516a298521f6">
+      <Execution id="71c36753-aa44-423d-9213-e3d2a3bbbef3" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R5/work/output-probe/MSTest/bin/Debug/net11.0/MSTest.Probe.dll" adapterTypeName="executor://mstestadapter/v2" className="Probe.OutputTests" name="Console_Out_Fails" />
+    </UnitTest>
+    <UnitTest name="Console_Out_Passes" storage="/users/matheussantos/projects/zed-dotnet-plan/design/proof/r5/work/output-probe/mstest/bin/debug/net11.0/mstest.probe.dll" id="d38a7d0f-a45f-ec71-17df-cec5bd323ec4">
+      <Execution id="bbf9c290-ceda-4c5e-a92f-89e7c06cf0bd" />
+      <TestMethod codeBase="/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R5/work/output-probe/MSTest/bin/Debug/net11.0/MSTest.Probe.dll" adapterTypeName="executor://mstestadapter/v2" className="Probe.OutputTests" name="Console_Out_Passes" />
+    </UnitTest>
+  </TestDefinitions>
+  <TestEntries>
+    <TestEntry testId="d38a7d0f-a45f-ec71-17df-cec5bd323ec4" executionId="bbf9c290-ceda-4c5e-a92f-89e7c06cf0bd" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="1affb7bf-10a7-416c-5099-516a298521f6" executionId="71c36753-aa44-423d-9213-e3d2a3bbbef3" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="f77c1ded-2fd1-9396-6151-51edbd73e72d" executionId="c9235008-d234-41bd-ad3b-db4ecd68150b" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="66ac27cf-c558-074d-b472-8395a9ad2e49" executionId="4c47dc9c-b401-4956-8c71-fe1c7bf278ab" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="816bd793-e283-8a8b-4be2-97a2932c2af2" executionId="e92f5917-a8f7-4e02-a312-a03ba11d14be" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+  </TestEntries>
+  <TestLists>
+    <TestList name="Results Not in a List" id="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestList name="All Loaded Results" id="19431567-8539-422a-85d7-44ee4e166bda" />
+  </TestLists>
+  <ResultSummary outcome="Failed">
+    <Counters total="5" executed="5" passed="4" failed="1" error="0" timeout="0" aborted="0" inconclusive="0" passedButRunAborted="0" notRunnable="0" notExecuted="0" disconnected="0" warning="0" completed="0" inProgress="0" pending="0" />
+  </ResultSummary>
+</TestRun>

@@ -239,7 +239,7 @@ impl TestPanel {
         }
         let leaves_discovering = was_discovering && state != SourceState::Discovering;
         self.source.state = state;
-        cx.notify();
+        self.changed(cx);
         if leaves_discovering {
             cx.spawn(async move |this, cx| Self::start_queued_in_window(&this, cx))
                 .detach();
@@ -271,19 +271,26 @@ impl TestPanel {
             if matches!(entry.discovery, Discovery::Ready(_)) {
                 entry.discovery = Discovery::NeedsBuild;
             }
-            cx.notify();
+            self.changed(cx);
             return;
         }
         let previous = std::mem::replace(&mut entry.discovery, Discovery::Loading);
         let first_time = !matches!(previous, Discovery::Ready(_));
+        let held = std::mem::take(&mut entry.held_results);
         entry.discovery = Discovery::Ready(Box::new(match previous {
             Discovery::Ready(previous) => previous.replaced_by_merged(merged, has_listing),
-            _ => ProjectTests::from_merged(merged, has_listing),
+            _ => {
+                let mut tests = ProjectTests::from_merged(merged, has_listing);
+                tests.apply_results(&held);
+                tests
+            }
         }));
         if first_time {
             self.expanded.insert(TestRowKey::Project(path.to_string()));
         }
-        cx.notify();
+        self.refresh_marks(cx);
+        self.schedule_result_refresh(cx);
+        self.changed(cx);
     }
 
     /// The sweep's answer: the source tests of every project. Runs in the same update as the state

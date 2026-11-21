@@ -2020,7 +2020,8 @@ impl SerializableItem for TerminalView {
         cx: &mut Context<Self>,
     ) -> Option<Task<anyhow::Result<()>>> {
         let terminal = self.terminal().read(cx);
-        if terminal.task().is_some() {
+        // dotnet-fork:
+        if terminal.task().is_some() || self.is_read_only() {
             return None;
         }
 

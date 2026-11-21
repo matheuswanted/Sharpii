@@ -396,7 +396,9 @@ impl BuildProblems {
             project::Event::DiagnosticsUpdated {
                 language_server_id,
                 paths,
-            } if *language_server_id != BUILD_SERVER_ID => {
+            } if *language_server_id != BUILD_SERVER_ID
+                && *language_server_id != crate::test_problems::TEST_SERVER_ID =>
+            {
                 self.retire_after_update(paths, cx);
             }
             _ => {}
@@ -1117,7 +1119,9 @@ impl BuildProblems {
         let reported_elsewhere: Vec<(String, u32, u32)> = snapshot
             .diagnostic_groups(None)
             .into_iter()
-            .filter(|(server_id, _)| *server_id != BUILD_SERVER_ID)
+            .filter(|(server_id, _)| {
+                *server_id != BUILD_SERVER_ID && *server_id != crate::test_problems::TEST_SERVER_ID
+            })
             .filter_map(|(_, group)| {
                 let group = group.resolve::<PointUtf16>(&snapshot);
                 let entry = group.entries.get(group.primary_ix)?;
@@ -1169,41 +1173,52 @@ impl BuildProblems {
 
     /// One `merge_lsp_diagnostics` call that replaces, per path, whatever the build server id held.
     fn merge(&self, updates: Vec<(PathBuf, Vec<lsp::Diagnostic>)>, cx: &mut Context<Self>) {
-        if updates.is_empty() {
-            return;
-        }
-        let updates: Vec<DocumentDiagnosticsUpdate<lsp::PublishDiagnosticsParams>> = updates
-            .into_iter()
-            .filter_map(|(path, diagnostics)| {
-                let uri = lsp::Uri::from_file_path(&path)
-                    .map_err(|()| log::warn!("not a file path: {}", path.display()))
-                    .ok()?;
-                Some(DocumentDiagnosticsUpdate {
-                    diagnostics: lsp::PublishDiagnosticsParams {
-                        uri,
-                        diagnostics,
-                        version: None,
-                    },
-                    result_id: None,
-                    registration_id: None,
-                    server_id: BUILD_SERVER_ID,
-                    disk_based_sources: Cow::Borrowed(&[]),
-                })
-            })
-            .collect();
-        self.project
-            .update(cx, |project, cx| {
-                project.lsp_store().update(cx, |store, cx| -> Result<()> {
-                    store.merge_lsp_diagnostics(
-                        DiagnosticSourceKind::Other,
-                        updates,
-                        |_, _, _| false,
-                        cx,
-                    )
-                })
-            })
-            .log_err();
+        merge_server_diagnostics(&self.project, BUILD_SERVER_ID, updates, cx);
     }
+}
+
+/// One `merge_lsp_diagnostics` call that replaces, per path, whatever `server_id` held there: the
+/// build and the failed tests each publish under a server id of their own.
+pub(crate) fn merge_server_diagnostics(
+    project: &Entity<Project>,
+    server_id: LanguageServerId,
+    updates: Vec<(PathBuf, Vec<lsp::Diagnostic>)>,
+    cx: &mut App,
+) {
+    if updates.is_empty() {
+        return;
+    }
+    let updates: Vec<DocumentDiagnosticsUpdate<lsp::PublishDiagnosticsParams>> = updates
+        .into_iter()
+        .filter_map(|(path, diagnostics)| {
+            let uri = lsp::Uri::from_file_path(&path)
+                .map_err(|()| log::warn!("not a file path: {}", path.display()))
+                .ok()?;
+            Some(DocumentDiagnosticsUpdate {
+                diagnostics: lsp::PublishDiagnosticsParams {
+                    uri,
+                    diagnostics,
+                    version: None,
+                },
+                result_id: None,
+                registration_id: None,
+                server_id,
+                disk_based_sources: Cow::Borrowed(&[]),
+            })
+        })
+        .collect();
+    project
+        .update(cx, |project, cx| {
+            project.lsp_store().update(cx, |store, cx| -> Result<()> {
+                store.merge_lsp_diagnostics(
+                    DiagnosticSourceKind::Other,
+                    updates,
+                    |_, _, _| false,
+                    cx,
+                )
+            })
+        })
+        .log_err();
 }
 
 /// The directory relative diagnostics are resolved against: where the build ran.

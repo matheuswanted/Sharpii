@@ -6,7 +6,7 @@ use std::{
 };
 
 use anyhow::{anyhow, bail};
-use dotnet::{FrameGroup, Summary};
+use dotnet::Summary;
 use fs::FakeFs;
 use futures::channel::oneshot;
 use gpui::{TestAppContext, VisualTestContext};
@@ -14,13 +14,13 @@ use pretty_assertions::assert_eq;
 use serde_json::json;
 use settings::SettingsStore;
 use task::DebugScenario;
+use terminal_view::terminal_panel::TerminalPanel;
 use util::path;
-use workspace::{AppState, Item as _, MultiWorkspace};
+use workspace::{AppState, MultiWorkspace};
 
 use super::*;
 use crate::{
     solution_view::{SolutionChoice, SolutionView},
-    test_details::DetailsTab,
     test_runner::{ProcessLauncher, RunningProcess},
     test_support::{AdapterStandIn, RecordingDebuggerProvider, select_dotnet_adapter},
 };
@@ -78,9 +78,6 @@ const DEMO_SOLUTION: &str = r#"<Solution>
   <Project Path="Demo.Tests/Demo.Tests.csproj" />
 </Solution>"#;
 const DEMO_PROJECT_PATH: &str = "Demo.Tests/Demo.Tests.csproj";
-const DEMO_SOURCE_PATH: &str = path!(
-    "/Users/matheussantos/Projects/zed-dotnet-plan/fixtures/TestsDemo/Demo.Tests/SampleTests.cs"
-);
 
 // SYNTHETIC: a solution of one test project and one library; the csproj files name the test
 // framework packages the way `ProjectFile` recognizes a test project.
@@ -109,11 +106,6 @@ const TEST_PROJECT: &str = r#"<Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup><PackageReference Include="xunit" Version="2.9.3" /></ItemGroup>
 </Project>"#;
 const LIBRARY: &str = r#"<Project Sdk="Microsoft.NET.Sdk"></Project>"#;
-// SYNTHETIC: the file the stack traces of `run.synthetic.outcomes.trx` point at (line 16).
-const EXPLORER_SOURCE: &str = "using Xunit;\n\nnamespace Synthetic.Explorer;\n\npublic class OutcomeTests\n{\n    [Fact]\n    public void Passes() { }\n\n    [Fact]\n    public void FailsWithMessageAndStack()\n    {\n        // line 12\n        // line 13\n        // line 14\n        Assert.Equal(1, 2);\n    }\n}\n";
-const EXPLORER_SOURCE_PATH: &str = path!(
-    "/Users/matheussantos/Projects/zed-dotnet-plan/design/fixtures/W4/synthetic-explorer-project/ExplorerTests.cs"
-);
 
 const PHONE_CLASS: &str = "VendorSmart.Core.Api.UnitTest.Utils.PhoneNumberUtilsTest";
 const TEST_PROJECT_PATH: &str = "tests/Tests/Tests.csproj";
@@ -266,6 +258,8 @@ struct Setup {
     roots: Vec<&'static str>,
     with_launcher: bool,
     csharp: source::CSharp,
+    /// The workspace has the terminal panel production has; without it the result pane has no host.
+    with_terminal_panel: bool,
 }
 
 impl Setup {
@@ -283,6 +277,7 @@ impl Setup {
             roots: vec![path!("/root")],
             with_launcher: true,
             csharp: source::CSharp::None,
+            with_terminal_panel: true,
         }
     }
 
@@ -469,6 +464,9 @@ async fn setup_with(cx: &mut TestAppContext, setup: Setup) -> (Harness, &mut Vis
     cx.update(|cx| {
         AppState::test(cx);
         editor::init(cx);
+        terminal_view::init(cx);
+        // The workspace actions production registers when a workspace is created.
+        init(cx);
         cx.set_global(db::AppDatabase::test_new());
     });
     let fs = FakeFs::new(cx.executor());
@@ -498,6 +496,10 @@ async fn setup_with(cx: &mut TestAppContext, setup: Setup) -> (Harness, &mut Vis
     let panel = workspace.update_in(cx, |workspace, window, cx| {
         let panel = TestPanel::new(workspace, window, cx);
         workspace.add_panel(panel.clone(), window, cx);
+        if setup.with_terminal_panel {
+            let terminal_panel = cx.new(|cx| TerminalPanel::new(workspace, window, cx));
+            workspace.add_panel(terminal_panel, window, cx);
+        }
         panel
     });
     cx.run_until_parked();
@@ -966,6 +968,7 @@ async fn the_first_filter_chunk_builds_and_the_others_do_not(cx: &mut TestAppCon
     harness.launcher.push(Script::printing(UNIT_LIST));
     harness.panel.update_in(cx, |panel, window, cx| {
         panel.launch_run(
+            RunRequest::All,
             vec![(TEST_PROJECT_PATH.to_string(), selected)],
             Vec::new(),
             String::new(),
@@ -1221,14 +1224,9 @@ async fn a_failed_listing_shows_the_message_on_the_project_row(cx: &mut TestAppC
     });
     cx.run_until_parked();
     assert_eq!(harness.discovery_state(TEST_PROJECT_PATH, cx), "failed");
-    harness.panel.update(cx, |panel, cx| {
-        panel.select(TestRowKey::Project(TEST_PROJECT_PATH.to_string()), cx);
-        let data = panel
-            .details_data(&DetailsTarget::Row(project_key()))
-            .expect("the project row has details");
-        let message = data.message.expect("the failure text");
-        assert!(message.contains("error CS0029"), "{message}");
-    });
+    select(&harness, &project_key(), cx);
+    let message = transcript(&harness, &project_key(), cx);
+    assert!(message.contains("error CS0029"), "{message}");
 }
 
 #[gpui::test]
@@ -1298,7 +1296,7 @@ async fn a_solution_without_a_test_project_hides_the_button(cx: &mut TestAppCont
 }
 
 #[gpui::test]
-async fn a_failing_test_shows_its_message_stack_and_output_in_the_details(cx: &mut TestAppContext) {
+async fn a_failing_test_shows_its_message_stack_and_output_in_the_result(cx: &mut TestAppContext) {
     let run = Script::printing(OUTCOMES_CONSOLE)
         .with_trx(OUTCOMES_TRX)
         .exiting_with(1);
@@ -1312,83 +1310,22 @@ async fn a_failing_test_shows_its_message_stack_and_output_in_the_details(cx: &m
     )
     .await;
     harness.run_all(cx);
-    harness.panel.update(cx, |panel, cx| {
-        panel.select(explorer_method(), cx);
-        let data = panel
-            .details_data(&DetailsTarget::Row(explorer_method()))
-            .expect("the test has details");
-        assert!(data.duration.is_some());
-        assert_eq!(
-            data.message.as_deref(),
-            Some("Assert.Equal() Failure: Values differ\nExpected: 1\nActual:   2")
-        );
-        assert!(
-            data.stdout
-                .as_deref()
-                .is_some_and(|text| text.contains("line one of captured output")),
-            "{:?}",
-            data.stdout
-        );
-        let users: Vec<_> = data
-            .frames
-            .iter()
-            .filter_map(|group| match group {
-                FrameGroup::User(frame) => frame.location.as_ref(),
-                FrameGroup::Hidden(_) => None,
-            })
-            .collect();
-        assert_eq!(users.len(), 1);
-        assert_eq!(users[0].line, 16);
-        assert!(
-            data.frames
-                .iter()
-                .any(|group| matches!(group, FrameGroup::Hidden(_)))
-        );
-    });
-}
-
-#[gpui::test]
-async fn clicking_a_stack_frame_opens_the_file_at_the_line(cx: &mut TestAppContext) {
-    let run = Script::printing(OUTCOMES_CONSOLE)
-        .with_trx(OUTCOMES_TRX)
-        .exiting_with(1);
-    let (harness, cx) = setup_open(
-        cx,
-        vec![
-            Script::printing(EXPLORER_LIST),
-            run,
-            Script::printing(EXPLORER_LIST),
-        ],
-    )
-    .await;
-    harness
-        .fs
-        .insert_tree(
-            Path::new(EXPLORER_SOURCE_PATH).parent().unwrap(),
-            json!({ "ExplorerTests.cs": EXPLORER_SOURCE }),
-        )
-        .await;
-    harness.run_all(cx);
-    harness.panel.update_in(cx, |panel, window, cx| {
-        panel.select(explorer_method(), cx);
-        let location = panel
-            .details_data(&DetailsTarget::Row(explorer_method()))
-            .expect("the test has details")
-            .frames
-            .into_iter()
-            .find_map(|group| match group {
-                FrameGroup::User(frame) => frame.location,
-                FrameGroup::Hidden(_) => None,
-            })
-            .expect("a frame with a location");
-        assert_eq!(location.path, EXPLORER_SOURCE_PATH);
-        panel.open_location(&location, window, cx);
-    });
-    cx.run_until_parked();
-    assert_eq!(
-        cursor_of_active_editor(&harness, cx),
-        Some((PathBuf::from(EXPLORER_SOURCE_PATH), 15, 0))
+    select(&harness, &explorer_method(), cx);
+    let text = transcript(&harness, &explorer_method(), cx);
+    assert!(
+        text.starts_with(&format!("FAILED  {EXPLORER_METHOD}  ")),
+        "{text}"
     );
+    assert!(
+        text.contains("Assert.Equal() Failure: Values differ\nExpected: 1\nActual:   2"),
+        "{text}"
+    );
+    assert!(text.contains("line one of captured output"), "{text}");
+    assert!(
+        text.contains("ExplorerTests.cs:line 16"),
+        "the one frame with a source file is shown: {text}"
+    );
+    assert!(text.contains("framework frame"), "{text}");
 }
 
 #[gpui::test]
@@ -1626,7 +1563,7 @@ async fn the_context_menu_keeps_run_and_debug_while_a_run_is_going(cx: &mut Test
 }
 
 #[gpui::test]
-async fn a_passed_test_shows_its_duration_in_the_details(cx: &mut TestAppContext) {
+async fn a_passed_test_shows_its_duration_in_the_result(cx: &mut TestAppContext) {
     let (harness, cx) = setup_open(
         cx,
         vec![
@@ -1644,14 +1581,16 @@ async fn a_passed_test_shows_its_duration_in_the_details(cx: &mut TestAppContext
             "{PHONE_CLASS}.ToCanonical_ShouldBeIdempotent_ForAlreadyCanonicalValue"
         ),
     };
-    harness.panel.update(cx, |panel, cx| {
-        panel.select(method.clone(), cx);
-        let data = panel
-            .details_data(&DetailsTarget::Row(method))
-            .expect("the test has details");
-        assert!(data.duration.is_some(), "a passed test is not blank");
-        assert_eq!(data.summary.state(), TestState::Passed);
-    });
+    let text = transcript(&harness, &method, cx);
+    let header = text.lines().next().expect("a header");
+    assert!(
+        header.starts_with("PASSED  "),
+        "a passed test is not blank: {header}"
+    );
+    assert!(
+        header.contains(" ms  ") || header.contains("< 1 ms"),
+        "the duration is in the header: {header}"
+    );
 }
 
 // BUG (W4 test round 1, criterion 6): Stop pressed while the run waits for the project environment
@@ -1762,7 +1701,7 @@ fn menu_entry_count(harness: &Harness, cx: &mut VisualTestContext) -> usize {
 }
 
 #[gpui::test]
-async fn the_output_of_a_run_stays_in_the_details_after_the_list_is_read_again(
+async fn the_output_of_a_run_stays_in_the_log_after_the_list_is_read_again(
     cx: &mut TestAppContext,
 ) {
     let (harness, cx) = setup_open(
@@ -2297,59 +2236,6 @@ async fn a_failed_build_banner_lists_the_errors_the_command_and_the_exit_code(
 }
 
 #[gpui::test]
-async fn opening_details_in_a_tab_shows_one_tab_per_row_and_follows_the_panel(
-    cx: &mut TestAppContext,
-) {
-    let run = Script::printing(OUTCOMES_CONSOLE)
-        .with_trx(OUTCOMES_TRX)
-        .exiting_with(1);
-    let (harness, cx) = setup_open(
-        cx,
-        vec![
-            Script::printing(EXPLORER_LIST),
-            run,
-            Script::printing(EXPLORER_LIST),
-        ],
-    )
-    .await;
-    harness.run_all(cx);
-    let open = |harness: &Harness, key: TestRowKey, cx: &mut VisualTestContext| {
-        harness.panel.update_in(cx, |panel, window, cx| {
-            panel.select(key, cx);
-            panel.open_details_in_tab(&OpenDetailsInTab, window, cx);
-        });
-        cx.run_until_parked();
-    };
-    let tab_count = |harness: &Harness, cx: &mut VisualTestContext| {
-        harness.workspace.update_in(cx, |workspace, _, cx| {
-            workspace
-                .active_pane()
-                .read(cx)
-                .items_of_type::<crate::test_details::TestDetailsView>()
-                .count()
-        })
-    };
-    open(&harness, explorer_method(), cx);
-    assert_eq!(tab_count(&harness, cx), 1);
-    open(&harness, explorer_method(), cx);
-    assert_eq!(
-        tab_count(&harness, cx),
-        1,
-        "the same row shows the same tab"
-    );
-    open(&harness, project_key(), cx);
-    assert_eq!(tab_count(&harness, cx), 2);
-    let title = harness.workspace.update_in(cx, |workspace, _, cx| {
-        workspace
-            .active_item(cx)
-            .map(|item| item.tab_content_text(0, cx).to_string())
-    });
-    assert_eq!(title.as_deref(), Some("Tests: Tests"));
-    // The tab renders without a panic.
-    cx.run_until_parked();
-}
-
-#[gpui::test]
 async fn a_queued_run_goes_before_the_listings_that_have_not_started(cx: &mut TestAppContext) {
     let mut setup = Setup::new(Vec::new());
     setup.tree = json!({
@@ -2681,11 +2567,54 @@ fn demo_class() -> TestRowKey {
     demo_key(NodeKind::Class, "Demo.Tests.SampleTests")
 }
 
-fn demo_data(harness: &Harness, key: &TestRowKey, cx: &VisualTestContext) -> DetailsData {
-    harness.panel.read_with(cx, |panel, _| {
+/// What the result pane shows for a row, with its escape sequences removed.
+fn transcript(harness: &Harness, key: &TestRowKey, cx: &VisualTestContext) -> String {
+    harness.panel.read_with(cx, |panel, cx| {
+        let (_, text, _) = panel
+            .transcript_of(&DetailsTarget::Row(key.clone()), cx)
+            .expect("the row has a transcript");
+        plain(&text)
+    })
+}
+
+/// `text` without its SGR and OSC 8 sequences.
+fn plain(text: &str) -> String {
+    let mut plain = String::new();
+    let mut characters = text.chars().peekable();
+    while let Some(character) = characters.next() {
+        if character != '\u{1b}' {
+            plain.push(character);
+            continue;
+        }
+        match characters.next() {
+            Some('[') => {
+                for next in characters.by_ref() {
+                    if next.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            }
+            Some(']') => {
+                while let Some(next) = characters.next() {
+                    if next == '\u{1b}' {
+                        characters.next();
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    plain
+}
+
+/// The text of the result pane's terminal, `None` while there is no tab.
+fn pane_text(harness: &Harness, cx: &VisualTestContext) -> Option<String> {
+    harness.panel.read_with(cx, |panel, cx| {
         panel
-            .details_data(&DetailsTarget::Row(key.clone()))
-            .expect("the row has details")
+            .result
+            .as_ref()
+            .map(|pane| pane.terminal().read(cx).get_content())
     })
 }
 
@@ -2699,12 +2628,6 @@ fn filter_of(invocation: &DotnetInvocation) -> Option<String> {
 
 fn runs_of(harness: &Harness) -> Vec<DotnetInvocation> {
     harness.launched().into_iter().filter(is_run).collect()
-}
-
-fn inline_details(harness: &Harness, cx: &VisualTestContext) -> Entity<TestDetailsView> {
-    harness
-        .panel
-        .read_with(cx, |panel, _| panel.details.clone())
 }
 
 fn banners_of(harness: &Harness, cx: &VisualTestContext) -> Vec<(BannerKind, String, String)> {
@@ -2724,9 +2647,9 @@ fn banners_of(harness: &Harness, cx: &VisualTestContext) -> Vec<(BannerKind, Str
 }
 
 fn select(harness: &Harness, key: &TestRowKey, cx: &mut VisualTestContext) {
-    harness
-        .panel
-        .update(cx, |panel, cx| panel.select(key.clone(), cx));
+    harness.panel.update_in(cx, |panel, window, cx| {
+        panel.select(key.clone(), window, cx)
+    });
     cx.run_until_parked();
 }
 
@@ -3280,29 +3203,43 @@ async fn the_output_view_shows_the_command_the_directory_and_the_exit_code_of_th
         panel.show_output(&ShowOutput, window, cx)
     });
     cx.run_until_parked();
-    harness.panel.read_with(cx, |panel, cx| {
+    harness.panel.read_with(cx, |panel, _| {
         assert_eq!(
-            panel.details_target,
+            panel.result_target(),
             Some(DetailsTarget::Output(DEMO_PROJECT_PATH.to_string()))
         );
         assert_eq!(
             panel.target_title(&DetailsTarget::Output(DEMO_PROJECT_PATH.to_string())),
-            "Output: Demo.Tests"
+            "Run: Demo.Tests"
         );
         let log = panel.log_of(DEMO_PROJECT_PATH).expect("a log");
         assert!(log.command.starts_with("dotnet test "), "{}", log.command);
         assert_eq!(log.directory, path!("/root/Demo.Tests"));
         assert_eq!(log.exit_code, Some(Some(1)));
         assert!(log.lines.iter().any(|line| line.contains("Failed ")));
-        let _ = cx;
     });
+    let shown = pane_text(&harness, cx).expect("the result pane is open");
+    let mut lines = shown.lines();
     assert!(
-        cx.debug_bounds("output-header").is_some(),
-        "the output is drawn"
+        lines
+            .next()
+            .is_some_and(|line| line.starts_with("$ dotnet test ")),
+        "{shown}"
     );
+    assert_eq!(
+        lines.next().map(str::trim_end),
+        Some(format!("in {}", path!("/root/Demo.Tests")).as_str())
+    );
+    assert_eq!(lines.next().map(str::trim_end), Some("exit code 1"));
+    assert!(shown.contains("Failed "), "{shown}");
     // Copy puts the whole log on the clipboard.
-    let view = inline_details(&harness, cx);
-    view.update(cx, |view, cx| view.copy_output(cx));
+    harness.panel.update(cx, |panel, cx| {
+        panel.copy_target(
+            &DetailsTarget::Output(DEMO_PROJECT_PATH.to_string()),
+            CopyKind::Output,
+            cx,
+        )
+    });
     let copied = cx
         .read_from_clipboard()
         .and_then(|item| item.text())
@@ -3345,6 +3282,7 @@ async fn a_second_run_replaces_the_log_and_a_later_chunk_adds_its_command_line(
     harness.launcher.push(Script::printing(UNIT_LIST));
     harness.panel.update_in(cx, |panel, window, cx| {
         panel.launch_run(
+            RunRequest::All,
             vec![(TEST_PROJECT_PATH.to_string(), selected)],
             Vec::new(),
             String::new(),
@@ -3429,14 +3367,14 @@ async fn the_show_output_button_of_a_banner_opens_the_output_of_its_project(
     click("banner-show-output-0", cx);
     harness.panel.read_with(cx, |panel, _| {
         assert_eq!(
-            panel.details_target,
+            panel.result_target(),
             Some(DetailsTarget::Output(TEST_PROJECT_PATH.to_string()))
         );
     });
-    // Nothing was selected by the button: the output is a target of its own.
-    assert_eq!(
-        inline_details(&harness, cx).read_with(cx, |view, _| view.target().clone()),
-        DetailsTarget::Output(TEST_PROJECT_PATH.to_string())
+    let shown = pane_text(&harness, cx).expect("the pane is open");
+    assert!(
+        shown.contains("error CS"),
+        "the build output is in the pane: {shown}"
     );
 }
 
@@ -3480,8 +3418,8 @@ async fn the_output_button_opens_the_log_of_the_selected_rows_project_else_the_l
     });
     harness.panel.read_with(cx, |panel, _| {
         let target = DetailsTarget::Output(SECOND_PROJECT_PATH.to_string());
-        assert_eq!(panel.details_target, Some(target.clone()));
-        assert_eq!(panel.target_title(&target), "Output: Second");
+        assert_eq!(panel.result_target(), Some(target.clone()));
+        assert_eq!(panel.target_title(&target), "Run: Second");
     });
 }
 
@@ -3589,72 +3527,58 @@ async fn the_summary_strip_counts_every_ready_project(cx: &mut TestAppContext) {
 // criterion 5
 
 #[gpui::test]
-async fn details_data_of_a_failed_assertion_has_expected_actual_folded_frames_and_output(
+async fn the_transcript_of_a_failed_assertion_has_expected_actual_folded_frames_and_output(
     cx: &mut TestAppContext,
 ) {
     let (harness, cx) = demo_after_a_run(cx).await;
-    let data = demo_data(&harness, &demo_method("Fails_WithExpectedActual"), cx);
-    assert_eq!(data.title, "Test: Fails_WithExpectedActual");
-    assert_eq!(data.summary.state(), TestState::Failed);
-    assert_eq!(data.started.as_deref(), Some("10:41:31"));
-    assert_eq!(data.duration.map(|duration| duration.as_millis()), Some(1));
-    let pair = data.expected_actual.as_ref().expect("a diff");
-    assert_eq!(
-        (pair.expected.as_str(), pair.actual.as_str()),
-        ("hello there", "hello world")
+    let name = "Demo.Tests.SampleTests.Fails_WithExpectedActual";
+    let text = transcript(&harness, &demo_method("Fails_WithExpectedActual"), cx);
+    let header = text.lines().next().expect("a header");
+    assert_eq!(header, format!("FAILED  {name}  1 ms  10:41:31"));
+    assert!(
+        text.contains("- Expected: hello there\n+ Actual:   hello world"),
+        "{text}"
     );
-    assert_eq!(data.stdout.as_deref(), Some("about to fail"));
-    let shape: Vec<String> = data
-        .frames
-        .iter()
-        .map(|group| match group {
-            FrameGroup::User(frame) => format!(
-                "user line {}",
-                frame.location.as_ref().map_or(0, |location| location.line)
-            ),
-            FrameGroup::Hidden(frames) => format!("hidden {}", frames.len()),
-        })
+    assert!(text.contains("\nOutput\nabout to fail\n"), "{text}");
+    let stack: Vec<&str> = text
+        .split("\nStack trace\n")
+        .nth(1)
+        .and_then(|rest| rest.split("\n\n").next())
+        .expect("a stack")
+        .lines()
         .collect();
-    assert_eq!(shape, ["hidden 9", "user line 21", "hidden 2"]);
-    assert!(data.can_run && data.has_source && !data.is_group);
+    assert_eq!(stack.len(), 3, "{stack:?}");
+    assert_eq!(stack[0], "  ... 9 framework frames");
+    assert!(stack[1].contains("SampleTests.cs:line 21"), "{stack:?}");
+    assert_eq!(stack[2], "  ... 2 framework frames");
 
-    let nested = demo_data(&harness, &demo_method("Throws_FromNestedCall"), cx);
-    assert!(nested.expected_actual.is_none(), "plain text");
-    let users = nested
-        .frames
-        .iter()
-        .filter(|group| matches!(group, FrameGroup::User(_)))
-        .count();
-    assert_eq!(users, 3);
-    let passing = demo_data(&harness, &demo_method("Passes_AndWritesOutput"), cx);
-    assert_eq!(passing.stdout.as_deref(), Some("hello from a passing test"));
-    assert!(passing.message.is_none());
+    let nested = transcript(&harness, &demo_method("Throws_FromNestedCall"), cx);
+    assert!(!nested.contains("- Expected"), "plain text: {nested}");
+    assert_eq!(nested.matches("SampleTests.cs:line").count(), 3);
+    let passing = transcript(&harness, &demo_method("Passes_AndWritesOutput"), cx);
+    assert!(
+        passing.contains("\nOutput\nhello from a passing test\n"),
+        "{passing}"
+    );
+    assert!(passing.starts_with("PASSED  "));
 }
 
 #[gpui::test]
-async fn details_data_of_a_theory_method_lists_its_rows_with_their_own_state(
-    cx: &mut TestAppContext,
-) {
+async fn the_transcript_of_a_theory_method_lists_its_rows_failed_first(cx: &mut TestAppContext) {
     let (harness, cx) = demo_after_a_run(cx).await;
-    let data = demo_data(&harness, &demo_method("Theory_OneFails"), cx);
-    assert!(data.is_group);
-    let rows: Vec<(String, TestState)> = data
-        .rows
-        .iter()
-        .map(|row| (row.label.clone(), row.summary.state()))
-        .collect();
-    assert_eq!(
-        rows,
-        [
-            ("(a: 2, b: 3)".to_string(), TestState::Failed),
-            ("(a: 1, b: 1)".to_string(), TestState::Passed),
-        ],
-        "the failed row comes first"
+    let text = transcript(&harness, &demo_method("Theory_OneFails"), cx);
+    assert!(
+        text.starts_with("FAILED Theory_OneFails  2 tests, 1 passed, 1 failed, 0 skipped"),
+        "{text}"
     );
-    assert!(data.rows[0].duration.is_some());
-    assert_eq!(data.summary.describe(), "1 passed, 1 failed, 2 total");
-    assert!(data.message.is_none());
-    let row = demo_data(
+    let failed = text
+        .find("FAILED  Demo.Tests.SampleTests.Theory_OneFails(a: 2, b: 3)")
+        .expect("the failed row");
+    let passed = text
+        .find("PASSED  Demo.Tests.SampleTests.Theory_OneFails(a: 1, b: 1)")
+        .expect("the passed row");
+    assert!(failed < passed, "the failed row comes first: {text}");
+    let row = transcript(
         &harness,
         &demo_key(
             NodeKind::Row,
@@ -3662,34 +3586,49 @@ async fn details_data_of_a_theory_method_lists_its_rows_with_their_own_state(
         ),
         cx,
     );
-    assert_eq!(row.title, "Test: Theory_OneFails(a: 2, b: 3)");
-    let pair = row.expected_actual.expect("FluentAssertions one-liner");
-    assert_eq!((pair.expected.as_str(), pair.actual.as_str()), ("3", "2"));
+    assert!(row.contains("- Expected: 3\n+ Actual:   2"), "{row}");
+    harness.panel.read_with(cx, |panel, _| {
+        assert_eq!(
+            panel.row_title(&demo_method("Theory_OneFails")),
+            "Test: Theory_OneFails"
+        );
+    });
 }
 
 #[gpui::test]
-async fn details_data_of_a_class_lists_its_methods_failed_first(cx: &mut TestAppContext) {
+async fn the_transcript_of_a_class_puts_its_failed_tests_first_and_lists_the_rest(
+    cx: &mut TestAppContext,
+) {
     let (harness, cx) = demo_after_a_run(cx).await;
-    let data = demo_data(&harness, &demo_class(), cx);
-    assert!(data.is_group);
-    let labels: Vec<&str> = data.rows.iter().map(|row| row.label.as_str()).collect();
-    assert_eq!(
-        labels,
-        [
-            "Fails_WithExpectedActual",
-            "Theory_OneFails",
-            "Throws_FromNestedCall",
-            "Passes_AndWritesOutput",
-            "Skipped_Test",
-            "Slow_Test",
-        ]
+    let text = transcript(&harness, &demo_class(), cx);
+    assert!(
+        text.starts_with("FAILED SampleTests  7 tests, 3 passed, 3 failed, 1 skipped"),
+        "{text}"
     );
-    assert_eq!(data.title, "Tests: SampleTests");
-    let namespace = demo_data(&harness, &demo_key(NodeKind::Namespace, "Demo.Tests"), cx);
-    assert!(!namespace.has_source, "a namespace has no source");
-    let project = demo_data(&harness, &project_key_of(DEMO_PROJECT_PATH), cx);
-    assert!(project.has_source, "a project opens its csproj");
-    assert_eq!(project.title, "Tests: Demo.Tests");
+    let last_failed = text.rfind("FAILED  Demo.Tests").expect("failures");
+    let first_other = text.find("\nPASSED  Demo.Tests").expect("passes");
+    assert!(last_failed < first_other, "{text}");
+    assert!(
+        text.contains("SKIPPED  Demo.Tests.SampleTests.Skipped_Test"),
+        "{text}"
+    );
+    let namespace = transcript(&harness, &demo_key(NodeKind::Namespace, "Demo.Tests"), cx);
+    assert!(
+        namespace.starts_with("FAILED Demo.Tests  7 tests"),
+        "{namespace}"
+    );
+    let project = transcript(&harness, &project_key_of(DEMO_PROJECT_PATH), cx);
+    assert!(
+        project.starts_with("FAILED Demo.Tests  7 tests"),
+        "{project}"
+    );
+    harness.panel.read_with(cx, |panel, _| {
+        assert_eq!(panel.row_title(&demo_class()), "Tests: SampleTests");
+        assert_eq!(
+            panel.row_title(&project_key_of(DEMO_PROJECT_PATH)),
+            "Tests: Demo.Tests"
+        );
+    });
 }
 
 fn project_key_of(path: &str) -> TestRowKey {
@@ -3697,73 +3636,20 @@ fn project_key_of(path: &str) -> TestRowKey {
 }
 
 #[gpui::test]
-async fn the_details_view_draws_for_a_leaf_and_a_group_row(cx: &mut TestAppContext) {
-    let (harness, cx) = demo_after_a_run(cx).await;
-    select(&harness, &demo_method("Fails_WithExpectedActual"), cx);
-    for selector in [
-        "details-header",
-        "details-diff",
-        "details-frame-1",
-        "details-hidden-frames-0",
-        "details-open-in-tab",
-    ] {
-        assert!(cx.debug_bounds(selector).is_some(), "{selector} is drawn");
-    }
-    // Unfolding the hidden frames and the message toggle do not panic.
-    click("details-hidden-frames-0", cx);
-    click("details-message", cx);
-
-    select(&harness, &demo_class(), cx);
-    assert!(
-        cx.debug_bounds("detail-row-0").is_some(),
-        "the methods are listed"
-    );
-    assert!(cx.debug_bounds("details-diff").is_none());
-
-    // A row that a new list removed: the muted line, no controls, in the panel and in a tab.
-    let gone_test = demo_method("Gone");
-    select(&harness, &gone_test, cx);
-    assert!(cx.debug_bounds("details-header").is_none());
-    let gone_group = demo_key(NodeKind::Class, "Gone.Class");
-    for key in [gone_test.clone(), gone_group] {
-        harness.panel.update_in(cx, |panel, window, cx| {
-            panel.select(key.clone(), cx);
-            panel.open_details_in_tab(&OpenDetailsInTab, window, cx);
-        });
-        cx.run_until_parked();
-    }
-    let titles: Vec<String> = harness.workspace.update_in(cx, |workspace, _, cx| {
-        workspace
-            .active_pane()
-            .read(cx)
-            .items_of_type::<TestDetailsView>()
-            .map(|view| view.read(cx).tab_content_text(0, cx).to_string())
-            .collect()
-    });
-    assert_eq!(
-        titles,
-        ["Test: Gone", "Tests: Class"],
-        "titles come from the key"
-    );
-    assert!(cx.debug_bounds("details-header").is_none());
-}
-
-#[gpui::test]
-async fn rerun_and_debug_in_the_details_start_the_same_request_as_the_menu(
-    cx: &mut TestAppContext,
-) {
+async fn rerun_and_debug_of_the_result_start_the_same_request_as_the_menu(cx: &mut TestAppContext) {
     cx.update(|cx| {
         dap::DapRegistry::global(cx).add_adapter(Arc::new(AdapterStandIn("sharpdbg")));
     });
     let (harness, cx) = demo_after_a_run(cx).await;
     let key = demo_method("Passes_AndWritesOutput");
     select(&harness, &key, cx);
-    let view = inline_details(&harness, cx);
     for _ in 0..3 {
         harness.launcher.push(demo_run());
         harness.launcher.push(Script::printing(DEMO_LIST));
     }
-    view.update_in(cx, |view, window, cx| view.rerun(false, window, cx));
+    harness.panel.update_in(cx, |panel, window, cx| {
+        panel.act_on_test(|panel, target| panel.rerun_target(target, false, window, cx))
+    });
     cx.run_until_parked();
     harness.run_selection(&key, false, cx);
     let runs = runs_of(&harness);
@@ -3772,9 +3658,11 @@ async fn rerun_and_debug_in_the_details_start_the_same_request_as_the_menu(
     assert_eq!(
         filter_of(&runs[1]),
         filter_of(&runs[2]),
-        "the details ask for what the menu asks for"
+        "the result asks for what the menu asks for"
     );
-    view.update_in(cx, |view, window, cx| view.rerun(true, window, cx));
+    harness.panel.update_in(cx, |panel, window, cx| {
+        panel.act_on_test(|panel, target| panel.rerun_target(target, true, window, cx))
+    });
     cx.run_until_parked();
     let runs = runs_of(&harness);
     let debug_run = runs.last().expect("a debug run");
@@ -3789,90 +3677,28 @@ async fn rerun_and_debug_in_the_details_start_the_same_request_as_the_menu(
 }
 
 #[gpui::test]
-async fn details_actions_in_a_tab_run_the_tabs_test_not_the_panels_selection(
-    cx: &mut TestAppContext,
-) {
+async fn the_rerun_action_runs_the_test_once(cx: &mut TestAppContext) {
     let (harness, cx) = demo_after_a_run(cx).await;
-    let tested = demo_method("Fails_WithExpectedActual");
-    harness.panel.update_in(cx, |panel, window, cx| {
-        panel.select(tested.clone(), cx);
-        panel.open_details_in_tab(&OpenDetailsInTab, window, cx);
-    });
-    cx.run_until_parked();
-    // The panel moves on to another test.
     select(&harness, &demo_method("Passes_AndWritesOutput"), cx);
-    let tab = harness.workspace.update_in(cx, |workspace, _, cx| {
-        workspace
-            .active_pane()
-            .read(cx)
-            .items_of_type::<TestDetailsView>()
-            .find(|view| view.read(cx).target() == &DetailsTarget::Row(tested.clone()))
-            .expect("the tab of the first test")
-    });
-    let launches = runs_of(&harness).len();
     harness.launcher.push(demo_run());
     harness.launcher.push(Script::printing(DEMO_LIST));
-    tab.update_in(cx, |view, window, cx| {
-        view.rerun(false, window, cx);
-    });
-    cx.run_until_parked();
-    let runs = runs_of(&harness);
-    assert_eq!(runs.len(), launches + 1);
-    let filter = filter_of(runs.last().unwrap()).expect("a filter");
-    assert!(filter.contains("Fails_WithExpectedActual"), "{filter}");
-    assert!(!filter.contains("Passes_AndWritesOutput"), "{filter}");
-    tab.update(cx, |view, cx| view.copy_message(cx));
-    let copied = cx.read_from_clipboard().and_then(|item| item.text());
-    assert!(
-        copied
-            .as_deref()
-            .is_some_and(|text| text.starts_with("Expected actual to be the same string")),
-        "{copied:?}"
-    );
-}
-
-#[gpui::test]
-async fn details_actions_run_once_whether_the_focus_is_in_the_list_or_in_the_details(
-    cx: &mut TestAppContext,
-) {
-    let (harness, cx) = demo_after_a_run(cx).await;
-    select(&harness, &demo_method("Passes_AndWritesOutput"), cx);
-    for _ in 0..2 {
-        harness.launcher.push(demo_run());
-        harness.launcher.push(Script::printing(DEMO_LIST));
-    }
     let before = runs_of(&harness).len();
-
     let panel_focus = harness
         .panel
         .read_with(cx, |panel, _| panel.focus_handle.clone());
     cx.update(|window, cx| window.focus(&panel_focus, cx));
     cx.dispatch_action(RerunTest);
     cx.run_until_parked();
-    assert_eq!(
-        runs_of(&harness).len(),
-        before + 1,
-        "focus in the list: the panel forwards the action once"
-    );
-
-    let details_focus =
-        inline_details(&harness, cx).read_with(cx, |view, cx| view.focus_handle(cx));
-    cx.update(|window, cx| window.focus(&details_focus, cx));
-    cx.dispatch_action(RerunTest);
-    cx.run_until_parked();
-    assert_eq!(
-        runs_of(&harness).len(),
-        before + 2,
-        "focus in the details: the view handles it once"
-    );
+    assert_eq!(runs_of(&harness).len(), before + 1, "the action ran once");
 }
 
 #[gpui::test]
-async fn go_to_source_in_the_details_opens_the_file(cx: &mut TestAppContext) {
+async fn go_to_source_of_the_result_opens_the_file(cx: &mut TestAppContext) {
     let (harness, cx) = demo_after_a_run(cx).await;
     select(&harness, &demo_class(), cx);
-    let view = inline_details(&harness, cx);
-    view.update_in(cx, |view, window, cx| view.go_to_source(window, cx));
+    harness.panel.update_in(cx, |panel, window, cx| {
+        panel.act_on_test(|panel, target| panel.go_to_target_source(target, window, cx))
+    });
     cx.run_until_parked();
     assert_eq!(
         cursor_of_active_editor(&harness, cx),
@@ -3887,27 +3713,35 @@ async fn go_to_source_in_the_details_opens_the_file(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn copy_message_stack_and_output_write_the_clipboard(cx: &mut TestAppContext) {
     let (harness, cx) = demo_after_a_run(cx).await;
-    select(&harness, &demo_method("Fails_WithExpectedActual"), cx);
-    let view = inline_details(&harness, cx);
+    let key = demo_method("Fails_WithExpectedActual");
+    select(&harness, &key, cx);
     let clipboard = |cx: &mut VisualTestContext| {
         cx.read_from_clipboard()
             .and_then(|item| item.text())
             .expect("something was copied")
     };
-    view.update(cx, |view, cx| view.copy_message(cx));
+    let copy = |kind: CopyKind, cx: &mut VisualTestContext| {
+        harness.panel.update(cx, |panel, cx| {
+            panel.act_on_result(|panel, target| panel.copy_target(target, kind, cx))
+        })
+    };
+    copy(CopyKind::Message, cx);
     let message = clipboard(cx);
     assert!(
         message.starts_with("Expected actual to be the same string"),
         "{message}"
     );
-    view.update(cx, |view, cx| view.copy_stack(cx));
+    copy(CopyKind::Stack, cx);
     let stack = clipboard(cx);
-    assert!(stack.starts_with("at FluentAssertions."), "{stack}");
+    assert!(
+        stack.trim_start().starts_with("at FluentAssertions."),
+        "{stack}"
+    );
     assert!(
         stack.contains("SampleTests.Fails_WithExpectedActual()"),
         "{stack}"
     );
-    view.update(cx, |view, cx| view.copy_output(cx));
+    copy(CopyKind::Output, cx);
     assert_eq!(clipboard(cx), "about to fail");
 }
 
@@ -3921,12 +3755,10 @@ async fn the_selection_moves_with_next_and_previous_and_confirm_opens_or_toggles
             .panel
             .read_with(cx, |panel, _| panel.selected.clone())
     };
-    harness.panel.update_in(cx, |panel, window, cx| {
-        panel.select_next(&menu::SelectNext, window, cx)
-    });
     assert_eq!(
         selected(&harness, cx),
-        Some(project_key_of(DEMO_PROJECT_PATH))
+        Some(project_key_of(DEMO_PROJECT_PATH)),
+        "the end of the run selected the project it ran"
     );
     harness.panel.update_in(cx, |panel, window, cx| {
         panel.select_next(&menu::SelectNext, window, cx);
@@ -3964,18 +3796,22 @@ async fn the_selection_moves_with_next_and_previous_and_confirm_opens_or_toggles
         panel.confirm(&menu::Confirm, window, cx);
     });
     cx.run_until_parked();
-    let titles: Vec<String> = harness.workspace.update_in(cx, |workspace, _, cx| {
-        workspace
-            .active_pane()
+    let title = harness.workspace.update_in(cx, |workspace, _, cx| {
+        let panel = workspace
+            .panel::<TerminalPanel>(cx)
+            .expect("a terminal panel");
+        panel
             .read(cx)
-            .items_of_type::<TestDetailsView>()
-            .map(|view| view.read(cx).tab_content_text(0, cx).to_string())
-            .collect()
+            .panes()
+            .into_iter()
+            .flat_map(|pane| pane.read(cx).items())
+            .map(|item| item.tab_content_text(0, cx).to_string())
+            .collect::<Vec<_>>()
     });
     assert_eq!(
-        titles,
+        title,
         ["Test: Throws_FromNestedCall"],
-        "Enter on a test opens a tab"
+        "Enter on a test opens its result"
     );
     harness.panel.update_in(cx, |panel, window, cx| {
         panel.select_first(&menu::SelectFirst, window, cx)
@@ -4009,7 +3845,7 @@ async fn clicking_a_row_focuses_the_panel(cx: &mut TestAppContext) {
 // criterion 6
 
 #[gpui::test]
-async fn the_history_tab_lists_the_last_runs_newest_first(cx: &mut TestAppContext) {
+async fn the_transcript_lists_the_earlier_runs_newest_first(cx: &mut TestAppContext) {
     let (harness, cx) = setup_with(
         cx,
         demo_setup(vec![
@@ -4025,47 +3861,28 @@ async fn the_history_tab_lists_the_last_runs_newest_first(cx: &mut TestAppContex
     .await;
     harness.open_panel(cx);
     let key = demo_method("Fails_WithExpectedActual");
-    assert!(demo_data(&harness, &key, cx).history.is_empty());
+    assert!(!transcript(&harness, &key, cx).contains("History"));
     for _ in 0..3 {
         harness.run_all(cx);
     }
-    let history = demo_data(&harness, &key, cx).history;
-    assert_eq!(history.len(), 3);
-    assert!(history.iter().all(|entry| entry.state == TestState::Failed));
+    let text = transcript(&harness, &key, cx);
+    let history: Vec<&str> = text
+        .split("\nHistory\n")
+        .nth(1)
+        .expect("a history")
+        .lines()
+        .filter(|line| !line.is_empty())
+        .collect();
+    assert_eq!(
+        history.len(),
+        2,
+        "the two runs before the one shown: {history:?}"
+    );
     assert!(
         history
             .iter()
-            .all(|entry| entry.started.as_deref() == Some("10:41:31"))
-    );
-    // The details view draws its History tab without a panic.
-    select(&harness, &key, cx);
-    let view = inline_details(&harness, cx);
-    view.update(cx, |view, cx| {
-        view.set_tab(DetailsTab::History, cx);
-    });
-    cx.run_until_parked();
-    assert_eq!(
-        view.read_with(cx, |view, _| view.tab()),
-        DetailsTab::History
-    );
-}
-
-#[gpui::test]
-async fn clicking_a_user_frame_in_the_details_opens_the_file_at_the_line(cx: &mut TestAppContext) {
-    let (harness, cx) = demo_after_a_run(cx).await;
-    harness
-        .fs
-        .insert_tree(
-            Path::new(DEMO_SOURCE_PATH).parent().unwrap(),
-            json!({ "SampleTests.cs": DEMO_SOURCE }),
-        )
-        .await;
-    select(&harness, &demo_method("Fails_WithExpectedActual"), cx);
-    click("details-frame-1", cx);
-    assert_eq!(
-        cursor_of_active_editor(&harness, cx),
-        Some((PathBuf::from(DEMO_SOURCE_PATH), 20, 0)),
-        "line 21 of SampleTests.cs"
+            .all(|line| line.starts_with("  FAILED  ") && line.ends_with("10:41:31")),
+        "{history:?}"
     );
 }
 
@@ -4117,25 +3934,6 @@ async fn a_run_with_an_unreadable_trx_still_reports_the_command_the_exit_code_an
             banner.title
         );
     });
-}
-
-#[gpui::test]
-async fn clicking_a_frame_whose_file_is_missing_says_so_and_opens_no_editor(
-    cx: &mut TestAppContext,
-) {
-    // The TestsDemo source is not in the file system of this test.
-    let (harness, cx) = demo_after_a_run(cx).await;
-    select(&harness, &demo_method("Fails_WithExpectedActual"), cx);
-    click("details-frame-1", cx);
-    assert_eq!(cursor_of_active_editor(&harness, cx), None);
-    assert_eq!(
-        banners_of(&harness, cx),
-        [(
-            BannerKind::Warning,
-            "Source file not found".to_string(),
-            DEMO_SOURCE_PATH.to_string()
-        )]
-    );
 }
 
 #[gpui::test]
@@ -4276,45 +4074,6 @@ async fn a_host_that_crashes_after_some_tests_reported_shows_the_crash_and_keeps
 }
 
 #[gpui::test]
-async fn clicking_a_row_of_a_groups_details_selects_it_inline_and_in_a_tab(
-    cx: &mut TestAppContext,
-) {
-    let (harness, cx) = demo_after_a_run(cx).await;
-    // A class lists its methods and a theory method lists its rows: both are group details.
-    for group in [demo_class(), demo_method("Theory_OneFails")] {
-        select(&harness, &group, cx);
-        click("detail-row-0", cx);
-        let selected = harness
-            .panel
-            .read_with(cx, |panel, _| panel.selected.clone());
-        assert_ne!(
-            selected,
-            Some(group),
-            "the clicked row became the selection"
-        );
-        assert_eq!(
-            inline_details(&harness, cx).read_with(cx, |view, _| view.target().clone()),
-            DetailsTarget::Row(selected.expect("a selection"))
-        );
-    }
-
-    select(&harness, &demo_class(), cx);
-    harness.panel.update_in(cx, |panel, window, cx| {
-        panel.open_details_in_tab(&OpenDetailsInTab, window, cx)
-    });
-    cx.run_until_parked();
-    // The tab and the inline view show the same class; the click is delivered to the tab.
-    click("detail-row-0", cx);
-    cx.run_until_parked();
-    assert_ne!(
-        harness
-            .panel
-            .read_with(cx, |panel, _| panel.selected.clone()),
-        Some(demo_class())
-    );
-}
-
-#[gpui::test]
 async fn run_all_asked_while_the_projects_are_listed_waits_for_every_one_of_them(
     cx: &mut TestAppContext,
 ) {
@@ -4353,14 +4112,14 @@ async fn run_all_asked_while_the_projects_are_listed_waits_for_every_one_of_them
 }
 
 #[gpui::test]
-async fn re_run_from_the_palette_acts_on_the_selected_test_while_the_details_show_an_output(
+async fn re_run_from_the_palette_acts_on_the_selected_test_while_the_pane_shows_an_output(
     cx: &mut TestAppContext,
 ) {
     let (harness, cx) = demo_after_a_run(cx).await;
     let tested = demo_method("Passes_AndWritesOutput");
     select(&harness, &tested, cx);
-    harness.panel.update(cx, |panel, cx| {
-        panel.show_output_of(DEMO_PROJECT_PATH.to_string(), cx)
+    harness.panel.update_in(cx, |panel, window, cx| {
+        panel.show_output_of(DEMO_PROJECT_PATH.to_string(), window, cx)
     });
     harness.launcher.push(demo_run());
     harness.launcher.push(Script::printing(DEMO_LIST));
@@ -4378,7 +4137,7 @@ async fn re_run_from_the_palette_acts_on_the_selected_test_while_the_details_sho
 }
 
 #[gpui::test]
-async fn details_data_of_a_project_with_a_failed_listing_carries_the_message(
+async fn the_transcript_of_a_project_with_a_failed_listing_carries_the_message(
     cx: &mut TestAppContext,
 ) {
     let (harness, cx) = setup_open(
@@ -4394,16 +4153,7 @@ async fn details_data_of_a_project_with_a_failed_listing_carries_the_message(
     });
     cx.run_until_parked();
     assert_eq!(harness.discovery_state(TEST_PROJECT_PATH, cx), "failed");
-    let data = harness.panel.read_with(cx, |panel, _| {
-        panel
-            .details_data(&DetailsTarget::Row(TestRowKey::Project(
-                TEST_PROJECT_PATH.to_string(),
-            )))
-            .expect("the project has details")
-    });
-    assert!(data.is_group);
-    assert!(data.rows.is_empty());
-    let message = data.message.expect("the failure of the listing");
+    let message = transcript(&harness, &project_key(), cx);
     assert!(message.contains("error CS0029"), "{message}");
 }
 
@@ -4469,7 +4219,7 @@ async fn a_failed_re_list_banner_carries_the_command_the_exit_code_and_the_outpu
 }
 
 #[gpui::test]
-async fn a_class_with_more_methods_than_the_list_holds_says_how_many_are_left_out(
+async fn a_class_with_more_methods_than_the_transcript_lists_says_how_many_are_left_out(
     cx: &mut TestAppContext,
 ) {
     // SYNTHETIC: 250 methods of one class in the shape of `dotnet test --list-tests`.
@@ -4480,17 +4230,22 @@ async fn a_class_with_more_methods_than_the_list_holds_says_how_many_are_left_ou
         list.push_str(&format!("    Big.Tests.Many.Method{number:03}\n"));
     }
     let (harness, cx) = setup_open(cx, vec![Script::printing(&list)]).await;
-    let data = harness.panel.read_with(cx, |panel, _| {
-        panel
-            .details_data(&DetailsTarget::Row(TestRowKey::Node {
-                project: TEST_PROJECT_PATH.to_string(),
-                kind: NodeKind::Class,
-                qualified_name: "Big.Tests.Many".to_string(),
-            }))
-            .expect("the class has details")
-    });
-    assert_eq!(data.rows.len(), crate::test_details::MAX_DETAIL_ROWS);
-    assert_eq!(data.hidden_rows, 50);
+    let text = transcript(
+        &harness,
+        &TestRowKey::Node {
+            project: TEST_PROJECT_PATH.to_string(),
+            kind: NodeKind::Class,
+            qualified_name: "Big.Tests.Many".to_string(),
+        },
+        cx,
+    );
+    assert_eq!(
+        text.lines()
+            .filter(|line| line.starts_with("NOT RUN  "))
+            .count(),
+        dotnet::MAX_LISTED_ROWS
+    );
+    assert!(text.contains("and 50 more"), "{text}");
 }
 
 // TEST STAGE round 2 (added by the tester). FAILS BECAUSE OF A PRODUCT BUG (finding: `ProjectRun::run`
@@ -4571,48 +4326,6 @@ async fn a_run_whose_filter_matched_no_test_says_so_instead_of_ending_silently(
     assert!(
         !banners_of(&harness, cx).is_empty(),
         "the user pressed Run, nothing ran, and the panel says nothing"
-    );
-}
-
-// A line of build output is far wider than the panel. It must stay on one row, at the height of a
-// short line, instead of wrapping over the rows below it.
-#[gpui::test]
-async fn a_long_line_of_output_stays_on_one_row(cx: &mut TestAppContext) {
-    let (harness, cx) = demo_after_a_run(cx).await;
-    harness.panel.update(cx, |panel, cx| {
-        let log = panel
-            .project_mut(DEMO_PROJECT_PATH)
-            .and_then(|entry| entry.log.as_mut())
-            .expect("a log");
-        log.lines = VecDeque::from([
-            format!(
-                "/Users/someone/{}/Broken.cs(12,5): error CS1002: ; expected [{}]",
-                "x/".repeat(120),
-                "y".repeat(80)
-            ),
-            "short".to_string(),
-        ]);
-        cx.notify();
-    });
-    harness.panel.update_in(cx, |panel, window, cx| {
-        panel.show_output(&ShowOutput, window, cx)
-    });
-    cx.run_until_parked();
-    let long = cx
-        .debug_bounds(Box::leak(format!("output-line-{}", 0).into_boxed_str()))
-        .expect("the long line is drawn");
-    let short = cx
-        .debug_bounds(Box::leak(format!("output-line-{}", 1).into_boxed_str()))
-        .expect("the short line is drawn");
-    assert_eq!(long.size.height, short.size.height, "the long line wrapped");
-    let panel_bounds = cx
-        .debug_bounds("output-header")
-        .expect("the header is drawn");
-    assert!(
-        long.size.width <= panel_bounds.size.width,
-        "the long line is wider than the panel: {:?} vs {:?}",
-        long.size.width,
-        panel_bounds.size.width
     );
 }
 
@@ -4778,3 +4491,6 @@ async fn debug_tests_of_a_project_starts_the_debugger(cx: &mut TestAppContext) {
 
 #[path = "test_source_discovery_tests.rs"]
 mod source;
+
+#[path = "result_pane_tests.rs"]
+mod result;

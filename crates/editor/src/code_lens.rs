@@ -13,7 +13,7 @@ use project::{CodeAction, TaskSourceKind, lsp_store::code_lens::CodeLensActions}
 use task::TaskContext;
 use text::ToOffset as _;
 
-use ui::{Context, Window, div, prelude::*};
+use ui::{Context, Tooltip, Window, div, prelude::*};
 
 use crate::{
     Editor, LSP_REQUEST_DEBOUNCE_TIMEOUT, LspDataKind, SelectionEffects,
@@ -37,6 +37,8 @@ struct CodeLensLine {
 struct CodeLensItem {
     title: Option<SharedString>,
     action: CodeAction,
+    // dotnet-fork: an icon a decorator draws before the title.
+    decoration: Option<CodeLensDecoration>,
 }
 
 pub(super) struct CodeLensBlock {
@@ -69,6 +71,40 @@ pub struct ClientCommandRequest<'a> {
     pub buffer: Entity<Buffer>,
     pub position: BufferAnchor,
     pub workspace: Entity<workspace::Workspace>,
+}
+
+// dotnet-fork: what a decorator is asked about one lens item.
+pub struct CodeLensDecorationRequest<'a> {
+    pub command: &'a str,
+    pub arguments: &'a [serde_json::Value],
+    pub buffer: &'a Entity<Buffer>,
+    pub position: BufferAnchor,
+}
+
+// dotnet-fork: an icon drawn before the title of a lens item.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CodeLensDecoration {
+    pub icon: IconName,
+    pub color: Color,
+    pub tooltip: SharedString,
+}
+
+type CodeLensDecorator = Rc<dyn Fn(&CodeLensDecorationRequest, &App) -> Option<CodeLensDecoration>>;
+
+#[derive(Default)]
+struct CodeLensDecorators(Vec<CodeLensDecorator>);
+
+impl Global for CodeLensDecorators {}
+
+// dotnet-fork: a crate that depends on `editor` can mark lens items; the editor knows nothing
+// about what the marks mean.
+pub fn register_code_lens_decorator(
+    decorator: impl Fn(&CodeLensDecorationRequest, &App) -> Option<CodeLensDecoration> + 'static,
+    cx: &mut App,
+) {
+    cx.default_global::<CodeLensDecorators>()
+        .0
+        .push(Rc::new(decorator));
 }
 
 type ClientCommandHandler = Rc<dyn Fn(&ClientCommandRequest, &mut Window, &mut App) -> bool>;
@@ -337,6 +373,9 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         let mut all_lenses = Vec::new();
+        // dotnet-fork: decorators are read once per reconcile.
+        let decorators = cx.default_global::<CodeLensDecorators>().0.clone();
+        let decorated_buffer = self.buffer().read(cx).buffer(buffer_id);
         for (_, action) in actions.iter().sorted_by_key(|(id, _)| **id) {
             let Some(position) = snapshot.anchor_in_excerpt(action.range.start) else {
                 continue;
@@ -347,11 +386,25 @@ impl Editor {
                     .as_ref()
                     .filter(|cmd| !cmd.title.is_empty())
                     .map(|cmd| SharedString::from(&cmd.title));
+                // dotnet-fork: the first decorator that accepts the item marks it.
+                let decoration = lens.command.as_ref().and_then(|command| {
+                    let buffer = decorated_buffer.as_ref()?;
+                    let request = CodeLensDecorationRequest {
+                        command: &command.command,
+                        arguments: command.arguments.as_deref().unwrap_or_default(),
+                        buffer,
+                        position: action.range.start,
+                    };
+                    decorators
+                        .iter()
+                        .find_map(|decorator| decorator(&request, cx))
+                });
                 all_lenses.push((
                     position,
                     CodeLensItem {
                         title,
                         action: action.clone(),
+                        decoration,
                     },
                 ));
             }
@@ -454,6 +507,23 @@ impl Editor {
             code_lens.blocks.insert(buffer_id, kept_blocks);
         }
         cx.notify();
+    }
+
+    // dotnet-fork: marks changed: draw the lenses again from the actions already fetched, without a
+    // new language server request.
+    pub fn refresh_code_lens_decorations(&mut self, cx: &mut Context<Self>) {
+        let Some(code_lens) = self.code_lens.as_ref() else {
+            return;
+        };
+        let all_actions: Vec<(BufferId, CodeLensActions)> = code_lens
+            .actions
+            .iter()
+            .map(|(buffer_id, actions)| (*buffer_id, actions.clone()))
+            .collect();
+        let snapshot = self.buffer().read(cx).snapshot(cx);
+        for (buffer_id, actions) in all_actions {
+            self.apply_lens_actions_for_buffer(buffer_id, actions, &snapshot, cx);
+        }
     }
 
     pub fn supports_code_lens(&self, cx: &ui::App) -> bool {
@@ -640,7 +710,8 @@ fn rendered_text_matches(a: &CodeLensLine, b: &CodeLensLine) -> bool {
         && a.items
             .iter()
             .zip(&b.items)
-            .all(|(x, y)| displayed_title(x) == displayed_title(y))
+            // dotnet-fork:
+            .all(|(x, y)| displayed_title(x) == displayed_title(y) && x.decoration == y.decoration)
 }
 
 /// Text rendered for a code lens item, or `None` if it should not render
@@ -683,7 +754,7 @@ fn build_code_lens_renderer(line: CodeLensLine, editor: WeakEntity<Editor>) -> R
             .filter_map(|item| {
                 let title = displayed_title(item)?;
                 let action = item.title.is_some().then(|| item.action.clone());
-                Some((title, action))
+                Some((title, action, item.decoration.clone()))
             })
             .collect::<Vec<_>>();
         let mut children = Vec::with_capacity((2 * resolved_items.len()).saturating_sub(1));
@@ -695,7 +766,7 @@ fn build_code_lens_renderer(line: CodeLensLine, editor: WeakEntity<Editor>) -> R
             .editor_code_lens_foreground
             .unwrap_or(colors.text_muted);
 
-        for (i, (title, action)) in resolved_items.into_iter().enumerate() {
+        for (i, (title, action, decoration)) in resolved_items.into_iter().enumerate() {
             if i > 0 {
                 children.push(
                     div()
@@ -713,6 +784,24 @@ fn build_code_lens_renderer(line: CodeLensLine, editor: WeakEntity<Editor>) -> R
                     .font(font.clone())
                     .text_size(font_size)
                     .text_color(code_lens_color)
+                    // dotnet-fork: the decoration's icon, then the title.
+                    .when_some(decoration, |code_lens_div, decoration| {
+                        code_lens_div
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .id(ElementId::from(("code-lens-decoration", i)))
+                                    .tooltip(Tooltip::text(decoration.tooltip))
+                                    .child(
+                                        Icon::new(decoration.icon)
+                                            .size(IconSize::XSmall)
+                                            .color(decoration.color),
+                                    ),
+                            )
+                    })
                     .child(title.clone())
                     .when_some(action, |code_lens_div, action| {
                         let position = line.position;
@@ -1005,6 +1094,149 @@ mod tests {
             seen.borrow().len(),
             2,
             "the handler was offered both commands"
+        );
+    }
+
+    // dotnet-fork:
+    #[gpui::test]
+    async fn test_code_lens_decorator_marks_the_items_it_accepts_and_refreshes_without_a_request(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx, |_| {});
+        update_test_editor_settings(cx, &|settings| {
+            settings.code_lens = Some(CodeLens::On);
+        });
+        let mut cx = EditorLspTestContext::new_typescript(
+            lsp::ServerCapabilities {
+                code_lens_provider: Some(lsp::CodeLensOptions {
+                    resolve_provider: None,
+                }),
+                ..lsp::ServerCapabilities::default()
+            },
+            cx,
+        )
+        .await;
+        let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut code_lens_request =
+            cx.set_request_handler::<lsp::request::CodeLensRequest, _, _>({
+                let requests = requests.clone();
+                move |_, _, _| {
+                    requests.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    async {
+                        // Two items on one row with one command, told apart by their arguments only.
+                        let lens = |title: &str, debug: bool| lsp::CodeLens {
+                            range: lsp::Range::new(
+                                lsp::Position::new(0, 0),
+                                lsp::Position::new(0, 19),
+                            ),
+                            command: Some(lsp::Command {
+                                title: title.to_owned(),
+                                command: "dotnet.test.run".to_owned(),
+                                arguments: Some(vec![
+                                    serde_json::json!({ "attachDebugger": debug }),
+                                ]),
+                            }),
+                            data: None,
+                        };
+                        Ok(Some(vec![
+                            lens("Run Test", false),
+                            lens("Debug Test", true),
+                        ]))
+                    }
+                }
+            });
+        cx.set_state("ˇfunction hello() {}\nfunction world() {}");
+        assert!(code_lens_request.next().await.is_some());
+        cx.run_until_parked();
+        let decorations =
+            |cx: &mut EditorLspTestContext| -> Vec<(String, Option<super::CodeLensDecoration>)> {
+                cx.editor(|editor, _, _| {
+                    editor
+                        .code_lens
+                        .as_ref()
+                        .map(|state| state.blocks.values().flatten().collect::<Vec<_>>())
+                        .unwrap_or_default()
+                        .into_iter()
+                        .flat_map(|block| block.line.items.iter())
+                        .map(|item| {
+                            (
+                                displayed_title(item)
+                                    .map(ToString::to_string)
+                                    .unwrap_or_default(),
+                                item.decoration.clone(),
+                            )
+                        })
+                        .collect()
+                })
+            };
+        assert_eq!(
+            decorations(&mut cx),
+            [
+                ("Run Test".to_string(), None),
+                ("Debug Test".to_string(), None)
+            ],
+            "no decorator is registered"
+        );
+
+        let shown = Rc::new(RefCell::new(Some(ui::IconName::Check)));
+        cx.update(|_, cx| {
+            let shown = shown.clone();
+            crate::register_code_lens_decorator(
+                move |request, _| {
+                    let debugs = request
+                        .arguments
+                        .first()
+                        .and_then(|argument| argument.get("attachDebugger"))
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false);
+                    let icon = (*shown.borrow())?;
+                    (request.command == "dotnet.test.run" && !debugs).then(|| {
+                        super::CodeLensDecoration {
+                            icon,
+                            color: ui::Color::Success,
+                            tooltip: "Passed".into(),
+                        }
+                    })
+                },
+                cx,
+            );
+        });
+        cx.update_editor(|editor, _, cx| editor.refresh_code_lens_decorations(cx));
+        cx.run_until_parked();
+        let checked = super::CodeLensDecoration {
+            icon: ui::IconName::Check,
+            color: ui::Color::Success,
+            tooltip: "Passed".into(),
+        };
+        assert_eq!(
+            decorations(&mut cx),
+            [
+                ("Run Test".to_string(), Some(checked)),
+                ("Debug Test".to_string(), None)
+            ],
+            "only the item the decorator accepts is marked, so the line reads `Run Test | Debug Test`"
+        );
+
+        *shown.borrow_mut() = Some(ui::IconName::XCircle);
+        cx.update_editor(|editor, _, cx| editor.refresh_code_lens_decorations(cx));
+        cx.run_until_parked();
+        let failed: Vec<_> = decorations(&mut cx)
+            .into_iter()
+            .filter_map(|(_, decoration)| decoration.map(|decoration| decoration.icon))
+            .collect();
+        assert_eq!(failed, [ui::IconName::XCircle], "the renderer was replaced");
+        *shown.borrow_mut() = None;
+        cx.update_editor(|editor, _, cx| editor.refresh_code_lens_decorations(cx));
+        cx.run_until_parked();
+        assert!(
+            decorations(&mut cx)
+                .iter()
+                .all(|(_, decoration)| decoration.is_none())
+        );
+        assert_eq!(
+            requests.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the marks changed without a new request to the server"
         );
     }
 

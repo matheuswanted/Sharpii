@@ -1,15 +1,15 @@
-use std::{cell::RefCell, process::ExitStatus, rc::Rc};
+use std::{cell::RefCell, rc::Rc};
 
 use std::{path::PathBuf, sync::Arc};
 
 use anyhow::{Result, bail};
 use collections::HashMap;
-use gpui::{App, BorrowAppContext as _, Context, Entity, Task, VisualTestContext, Window};
+use gpui::{App, BorrowAppContext as _, Context, Entity, VisualTestContext, Window};
 use language::Buffer;
 use project::WorktreeId;
 use task::{DebugScenario, SharedTaskContext, Shell, SpawnInTerminal};
 use terminal_view::terminal_panel::prepare_task_for_spawn;
-use workspace::{DebuggerProvider, TerminalProvider, Workspace, notifications::NotificationId};
+use workspace::{DebuggerProvider, Workspace, notifications::NotificationId};
 
 /// A debug adapter registered under `name`, so the launchers find one in the registry. The recording
 /// debugger provider never starts a session, so none of its methods runs.
@@ -49,20 +49,6 @@ pub(crate) fn select_dotnet_adapter(adapter: settings::DotnetDebugAdapter, cx: &
             content.debugger.get_or_insert_default().dotnet_adapter = Some(adapter);
         });
     });
-}
-
-pub(crate) struct RecordingTerminalProvider(pub Rc<RefCell<Vec<SpawnInTerminal>>>);
-
-impl TerminalProvider for RecordingTerminalProvider {
-    fn spawn(
-        &self,
-        task: SpawnInTerminal,
-        _window: &mut Window,
-        _cx: &mut App,
-    ) -> Task<Option<Result<ExitStatus>>> {
-        self.0.borrow_mut().push(task);
-        Task::ready(None)
-    }
 }
 
 /// Records every scenario a feature asks the debugger to start, and the worktree it asked for.

@@ -1,0 +1,6 @@
+Test run for /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R5/work/datarows-probe/bin/Debug/net11.0/DataRows.Probe.dll (.NETCoreApp,Version=v11.0)
+The following Tests are available:
+    Probe.DataRowTests.Theory_NonSerializable
+    Probe.DataRowTests.Theory_Inline(n: 1)
+    Probe.DataRowTests.Theory_Inline(n: 2)
+    Probe.DataRowTests.Console_Only_Passes

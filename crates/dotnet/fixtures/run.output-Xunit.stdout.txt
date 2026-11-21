@@ -1,0 +1,90 @@
+  Determining projects to restore...
+  All projects are up-to-date for restore.
+  Xunit.Probe -> /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R5/work/output-probe/Xunit/bin/Debug/net11.0/Xunit.Probe.dll
+Test run for /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R5/work/output-probe/Xunit/bin/Debug/net11.0/Xunit.Probe.dll (.NETCoreApp,Version=v11.0)
+A total of 1 test files matched the specified pattern.
+[xUnit.net 00:00:00.00] xUnit.net VSTest Adapter v3.1.5+1b188a7b0a (64-bit .NET 11.0.0)
+[xUnit.net 00:00:00.04]   Discovering: Xunit.Probe
+[xUnit.net 00:00:00.07]   Discovered:  Xunit.Probe
+[xUnit.net 00:00:00.09]   Starting:    Xunit.Probe
+console side
+console out from a failing test
+[xUnit.net 00:00:00.13]       Assert.Equal() Failure: Values differ
+[xUnit.net 00:00:00.13]       Expected: 1
+[xUnit.net 00:00:00.13]       Actual:   2
+[xUnit.net 00:00:00.13]       Stack Trace:
+[xUnit.net 00:00:00.13]         /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R5/work/output-probe/Xunit/Output.cs(20,0): at Probe.OutputTests.Theory_Helper(Int32 n)
+[xUnit.net 00:00:00.13]            at InvokeStub_OutputTests.Theory_Helper(Object, Span`1)
+[xUnit.net 00:00:00.13]            at System.Reflection.MethodBaseInvoker.InvokeWithOneArg(Object obj, BindingFlags invokeAttr, Binder binder, Object[] parameters, CultureInfo culture)
+[xUnit.net 00:00:00.13]       Output:
+[xUnit.net 00:00:00.13]         theory row 2
+[xUnit.net 00:00:00.13]       Assert.Equal() Failure: Values differ
+[xUnit.net 00:00:00.13]       Expected: 1
+[xUnit.net 00:00:00.13]       Actual:   2
+[xUnit.net 00:00:00.13]       Stack Trace:
+[xUnit.net 00:00:00.13]         /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R5/work/output-probe/Xunit/Output.cs(13,0): at Probe.OutputTests.Console_Out_Fails()
+[xUnit.net 00:00:00.13]            at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+[xUnit.net 00:00:00.13]            at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+console error from a passing test
+console out from a passing test
+  Passed Probe.OutputTests.Both_Helper_And_Console [3 ms]
+  Passed Probe.OutputTests.Theory_Helper(n: 1) [1 ms]
+  Failed Probe.OutputTests.Theory_Helper(n: 2) [4 ms]
+  Error Message:
+   Assert.Equal() Failure: Values differ
+Expected: 1
+Actual:   2
+  Stack Trace:
+     at Probe.OutputTests.Theory_Helper(Int32 n) in /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R5/work/output-probe/Xunit/Output.cs:line 20
+   at InvokeStub_OutputTests.Theory_Helper(Object, Span`1)
+   at System.Reflection.MethodBaseInvoker.InvokeWithOneArg(Object obj, BindingFlags invokeAttr, Binder binder, Object[] parameters, CultureInfo culture)
+  Standard Output Messages:
+ theory row 2
+
+
+  Passed Probe.OutputTests.No_Output [< 1 ms]
+  Failed Probe.OutputTests.Console_Out_Fails [< 1 ms]
+  Error Message:
+   Assert.Equal() Failure: Values differ
+Expected: 1
+Actual:   2
+  Stack Trace:
+     at Probe.OutputTests.Console_Out_Fails() in /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R5/work/output-probe/Xunit/Output.cs:line 13
+   at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+  Passed Probe.OutputTests.Async_Helper [52 ms]
+  Passed Probe.OutputTests.Console_Error_Passes [< 1 ms]
+  Passed Probe.OutputTests.Trace_And_Debug [< 1 ms]
+  Passed Probe.OutputTests.Console_Out_Passes [< 1 ms]
+[xUnit.net 00:00:00.22]       Assert.Equal() Failure: Values differ
+[xUnit.net 00:00:00.22]       Expected: 1
+[xUnit.net 00:00:00.22]       Actual:   2
+[xUnit.net 00:00:00.22]       Stack Trace:
+[xUnit.net 00:00:00.22]         /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R5/work/output-probe/Xunit/Output.cs(11,0): at Probe.OutputTests.Helper_Fails()
+[xUnit.net 00:00:00.22]            at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+[xUnit.net 00:00:00.22]            at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+[xUnit.net 00:00:00.22]       Output:
+[xUnit.net 00:00:00.22]         helper before failing
+[xUnit.net 00:00:00.42]   Finished:    Xunit.Probe
+  Failed Probe.OutputTests.Helper_Fails [< 1 ms]
+  Error Message:
+   Assert.Equal() Failure: Values differ
+Expected: 1
+Actual:   2
+  Stack Trace:
+     at Probe.OutputTests.Helper_Fails() in /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R5/work/output-probe/Xunit/Output.cs:line 11
+   at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+  Standard Output Messages:
+ helper before failing
+
+
+  Passed Probe.OutputTests.Ansi_In_Helper [< 1 ms]
+  Passed Probe.OutputTests.Helper_Passes [< 1 ms]
+  Passed Probe.OutputTests.Big_Output [47 ms]
+Results File: /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R5/work/output-probe/trx-Xunit/zed_net11.0_20261120234745.trx
+
+Total tests: 13
+     Passed: 10
+     Failed: 3
+ Total time: 0,8069 Seconds
