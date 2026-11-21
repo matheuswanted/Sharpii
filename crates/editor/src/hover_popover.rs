@@ -69,6 +69,40 @@ pub fn hover_at(
         }
 
         if let Some(anchor) = anchor {
+            // dotnet-fork:
+            let has_debugger_hover = editor.hover_state.has_debugger_hover();
+            let snapshot = editor.snapshot(window, cx);
+            let same_hover = same_info_hover(editor, &snapshot, anchor)
+                || same_diagnostic_hover(editor, &snapshot, anchor);
+            if same_hover {
+                editor.hover_state.hiding_delay_task = None;
+                editor.hover_state.closest_mouse_distance = None;
+                show_hover(editor, anchor, false, window, cx);
+                return;
+            }
+            if has_debugger_hover && EditorSettings::get_global(cx).hover_popover_sticky {
+                let mut getting_closer = false;
+                if let Some(mouse_position) = mouse_position {
+                    getting_closer = editor.hover_state.is_mouse_getting_closer(mouse_position);
+                }
+                if getting_closer || editor.hover_state.hiding_delay_task.is_none() {
+                    let delay = Duration::from_millis(
+                        EditorSettings::get_global(cx).hover_popover_hiding_delay.0,
+                    );
+                    let task = cx.spawn_in(window, async move |this, cx| {
+                        cx.background_executor().timer(delay).await;
+                        this.update_in(cx, |editor, window, cx| {
+                            if !editor.hover_state.debugger_menu_open(cx) {
+                                hide_popovers(editor, cx);
+                                show_hover(editor, anchor, false, window, cx);
+                            }
+                        })
+                        .ok();
+                    });
+                    editor.hover_state.hiding_delay_task = Some(task);
+                }
+                return;
+            }
             editor.hover_state.hiding_delay_task = None;
             editor.hover_state.closest_mouse_distance = None;
             show_hover(editor, anchor, false, window, cx);
@@ -530,7 +564,7 @@ fn show_hover(
             }
 
             let buffer_snapshot = snapshot.buffer_snapshot();
-            let mut debugger_view = None;
+            // dotnet-fork:
             if let Some(debugger_response) = debugger_response {
                 let range = snapshot
                     .buffer_snapshot()
@@ -542,7 +576,6 @@ fn show_hover(
                     cx,
                 );
                 if let Some(view) = debugger_hover {
-                    debugger_view = Some(view.entity_id());
                     hover_highlights.push(range.clone());
                     let subscription =
                         this.update(cx, |_, cx| cx.observe(&view, |_, _, cx| cx.notify()))?;
@@ -657,46 +690,9 @@ fn show_hover(
                 window.refresh();
             })?;
 
-            if let (Some(view_id), Some(request)) = (debugger_view, hover_request) {
-                let lsp_hovers = request.await.unwrap_or_default();
-                let language = lsp_hovers.iter().find_map(|hover| hover.language.clone());
-                let blocks = lsp_hovers
-                    .into_iter()
-                    .flat_map(|hover| hover.contents)
-                    .collect::<Vec<_>>();
-                if let Some(markdown) =
-                    parse_blocks(&blocks, language_registry.as_ref(), language, cx)
-                {
-                    this.update_in(cx, |editor, window, cx| {
-                        if let Some(popover) =
-                            editor.hover_state.info_popovers.iter().find(|popover| {
-                                popover
-                                    .debugger_hover
-                                    .as_ref()
-                                    .is_some_and(|view| view.entity_id() == view_id)
-                            })
-                        {
-                            let symbol_range = popover.symbol_range.clone();
-                            let keyboard_grace = popover.keyboard_grace.clone();
-                            let anchor = popover.anchor;
-                            let subscription = cx.observe(&markdown, |_, _, cx| cx.notify());
-                            editor.hover_state.info_popovers.push(InfoPopover {
-                                symbol_range,
-                                parsed_content: Some(markdown),
-                                debugger_hover: None,
-                                scroll_handle: ScrollHandle::new(),
-                                keyboard_grace,
-                                anchor,
-                                last_bounds: Rc::new(Cell::new(None)),
-                                fallback_state: None,
-                                _subscriptions: vec![subscription],
-                            });
-                            cx.notify();
-                            window.refresh();
-                        }
-                    })?;
-                }
-            }
+            // dotnet-fork: When a debugger hover is active, do not stack an LSP documentation
+            // popover on top of it (Rider-style clean debugger inspection).
+            drop(hover_request);
 
             anyhow::Ok(())
         }
@@ -1268,6 +1264,24 @@ impl HoverState {
         self.diagnostic_popover.is_none() && info_popover.debugger_hover.is_some()
     }
 
+    // dotnet-fork:
+    pub fn has_debugger_hover(&self) -> bool {
+        self.info_popovers
+            .iter()
+            .any(|popover| popover.debugger_hover.is_some())
+    }
+
+    // dotnet-fork:
+    pub fn is_debugger_hover_loading_root(&self, cx: &App) -> bool {
+        let [info_popover] = self.info_popovers.as_slice() else {
+            return false;
+        };
+        info_popover
+            .debugger_hover
+            .as_ref()
+            .is_some_and(|view| view.read(cx).is_root_loading())
+    }
+
     pub fn stable_debugger_hover_origin(&self) -> Option<gpui::Point<Pixels>> {
         self.is_single_debugger_hover()
             .then_some(self.stable_debugger_hover_origin)
@@ -1626,6 +1640,13 @@ impl InfoPopover {
                 *keyboard_grace = false;
                 cx.stop_propagation();
             })
+            // dotnet-fork:
+            .on_mouse_down(MouseButton::Right, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| {
+                cx.stop_propagation();
+            })
             .when_some(debugger_hover.as_ref(), |this, view| {
                 this.child(view.update(cx, |view, cx| view.render_header(cx).into_any_element()))
             })
@@ -1776,6 +1797,13 @@ impl DiagnosticPopover {
             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                 let mut keyboard_grace = keyboard_grace.borrow_mut();
                 *keyboard_grace = false;
+                cx.stop_propagation();
+            })
+            // dotnet-fork:
+            .on_mouse_down(MouseButton::Right, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| {
                 cx.stop_propagation();
             })
             .child(
@@ -2286,8 +2314,9 @@ mod tests {
         });
     }
 
+    // dotnet-fork:
     #[gpui::test]
-    async fn test_debugger_hover_separates_lsp_markdown_content(cx: &mut gpui::TestAppContext) {
+    async fn test_debugger_hover_suppresses_lsp_markdown_content(cx: &mut gpui::TestAppContext) {
         init_test(cx, |_| {});
 
         let mut editor_cx = EditorTestContext::new(cx).await;
@@ -2313,8 +2342,8 @@ mod tests {
         editor_cx.update_editor(|editor, window, cx| hover(editor, &Hover, window, cx));
         editor_cx.run_until_parked();
 
-        editor_cx.update_editor(|editor, _, cx| {
-            assert_eq!(editor.hover_state.info_popovers.len(), 2);
+        editor_cx.update_editor(|editor, _, _| {
+            assert_eq!(editor.hover_state.info_popovers.len(), 1);
             let popover = editor
                 .hover_state
                 .info_popovers
@@ -2323,46 +2352,13 @@ mod tests {
 
             assert!(popover.debugger_hover.is_some());
             assert!(popover.parsed_content.is_none());
-            let documentation = editor.hover_state.info_popovers.last().unwrap();
-            assert!(documentation.debugger_hover.is_none());
-            assert!(
-                documentation
-                    .get_rendered_text(cx)
-                    .contains("Documentation for point")
-            );
+            assert!(editor.hover_state.is_single_debugger_hover());
         });
-
-        let handles = editor_cx.update_editor(|editor, _, _| {
-            editor
-                .hover_state
-                .info_popovers
-                .iter()
-                .map(|popover| popover.scroll_handle.clone())
-                .collect::<Vec<_>>()
-        });
-        for (index, handle) in handles.iter().enumerate() {
-            let viewport = handle.bounds();
-            let max_offset = handle.max_offset();
-            assert!(max_offset.y > px(20.));
-            let other_offset = handles[1 - index].offset();
-            let before = handle.offset();
-            editor_cx.simulate_event(gpui::ScrollEvent {
-                position: viewport.center(),
-                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-20.))),
-                modifiers: Modifiers::none(),
-                touch_phase: gpui::TouchPhase::Moved,
-                source: gpui::ScrollSource::Pointer,
-            });
-            editor_cx.run_until_parked();
-            assert_eq!(handle.offset(), before + gpui::point(px(0.), px(-20.)));
-            assert_eq!(handle.bounds(), viewport);
-            assert_eq!(handle.max_offset(), max_offset);
-            assert_eq!(handles[1 - index].offset(), other_offset);
-        }
     }
 
+    // dotnet-fork:
     #[gpui::test]
-    async fn test_debugger_hover_keeps_tree_when_lsp_documentation_arrives_late(
+    async fn test_debugger_hover_keeps_single_tree_when_lsp_documentation_arrives_late(
         cx: &mut gpui::TestAppContext,
     ) {
         init_test(cx, |_| {});
@@ -2403,18 +2399,14 @@ mod tests {
             popover.debugger_hover.as_ref().unwrap().entity_id()
         });
 
-        send_lsp.send(()).unwrap();
+        send_lsp.send(()).ok();
         editor_cx.run_until_parked();
-        editor_cx.update_editor(|editor, _, cx| {
-            assert_eq!(editor.hover_state.info_popovers.len(), 2);
+        editor_cx.update_editor(|editor, _, _cx| {
+            assert_eq!(editor.hover_state.info_popovers.len(), 1);
+            assert!(editor.hover_state.is_single_debugger_hover());
             let popover = editor.hover_state.info_popovers.first().unwrap();
             assert_eq!(popover.debugger_hover.as_ref().unwrap().entity_id(), tree);
             assert!(popover.parsed_content.is_none());
-            let documentation = editor.hover_state.info_popovers.last().unwrap();
-            assert!(documentation.debugger_hover.is_none());
-            let rendered = documentation.get_rendered_text(cx);
-            assert!(rendered.contains("Point is documented here"));
-            assert!(rendered.contains("Additional type documentation"));
         });
     }
 

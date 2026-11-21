@@ -740,7 +740,8 @@ impl BreakpointStore {
             .as_ref()
             .is_some_and(|active_position| active_position == &position)
         {
-            cx.emit(BreakpointStoreEvent::SetDebugLine);
+            // dotnet-fork: Do not re-emit `SetDebugLine` when the active stack frame has not
+            // changed; re-emitting triggers `go_to_line` -> `request_autoscroll` -> `hide_hover`.
             return;
         }
 

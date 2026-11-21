@@ -711,7 +711,6 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> WasScrolled {
-        hide_hover(self, cx);
         let workspace_id = self.workspace.as_ref().and_then(|workspace| workspace.1);
 
         self.edit_prediction_preview
@@ -724,7 +723,7 @@ impl Editor {
             scroll_position
         };
         let scroll_beyond_last_line = self.scroll_beyond_last_line(cx);
-        self.scroll_manager.set_scroll_position(
+        let was_scrolled = self.scroll_manager.set_scroll_position(
             adjusted_position,
             &display_map,
             scroll_beyond_last_line,
@@ -733,7 +732,13 @@ impl Editor {
             workspace_id,
             window,
             cx,
-        )
+        );
+        // dotnet-fork: Do not dismiss the active hover popover on a no-op autoscroll when the
+        // viewport did not move.
+        if was_scrolled.0 || !autoscroll {
+            hide_hover(self, cx);
+        }
+        was_scrolled
     }
 
     pub fn scroll_position(&self, cx: &mut Context<Self>) -> gpui::Point<ScrollOffset> {

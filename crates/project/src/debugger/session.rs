@@ -189,7 +189,7 @@ impl Watcher {
 /// SharpDbg answers a failed expression as a success whose `result` is the error text, marked with the
 /// attribute `failedEvaluation`, which `dap-types` reads as `Unknown`. A result with a `type` or children is
 /// a value, whatever its attributes say.
-fn failed_evaluation(response: &dap::EvaluateResponse) -> bool {
+pub(crate) fn failed_evaluation(response: &dap::EvaluateResponse) -> bool {
     response.type_.is_none()
         && response.variables_reference == 0
         && response
@@ -2025,12 +2025,32 @@ impl Session {
                     return;
                 };
 
+                // dotnet-fork: Preserve cached stack frames on threads that remain stopped when
+                // a background `ThreadEvent` refreshes the thread list.
+                let mut previous_threads = std::mem::take(&mut this.active_snapshot.threads);
+                let mut stopped_threads_had_cached_frames = true;
                 this.active_snapshot.threads = result
                     .into_iter()
-                    .map(|thread| (ThreadId(thread.id), Thread::from(thread)))
+                    .map(|thread| {
+                        let id = ThreadId(thread.id);
+                        let mut next = Thread::from(thread);
+                        if let Some(prev) = previous_threads.swap_remove(&id)
+                            && !prev.stack_frames.is_empty()
+                        {
+                            next.stack_frames = prev.stack_frames;
+                            next.stack_frames_error = prev.stack_frames_error;
+                        } else if this.active_snapshot.thread_states.thread_status(id)
+                            == ThreadStatus::Stopped
+                        {
+                            stopped_threads_had_cached_frames = false;
+                        }
+                        (id, next)
+                    })
                     .collect();
 
-                this.invalidate_command_type::<StackTraceCommand>();
+                if !stopped_threads_had_cached_frames {
+                    this.invalidate_command_type::<StackTraceCommand>();
+                }
                 cx.emit(SessionEvent::Threads);
                 cx.notify();
             },
@@ -2952,6 +2972,10 @@ impl Session {
         expression: String,
         cx: &mut Context<Self>,
     ) -> Task<Option<dap::EvaluateResponse>> {
+        // dotnet-fork: SharpDbg and netcoredbg treat Hover and Variables evaluation identically;
+        // retrying a failed C# expression in Variables context only doubles latency and error noise.
+        let retry_in_variables_context =
+            !matches!(self.adapter.0.as_ref(), "sharpdbg" | "netcoredbg");
         cx.spawn(async move |session, cx| {
             let hover_eval_task = session.read_with(cx, |session, _| {
                 session.state.request_dap(EvaluateCommand {
@@ -2965,6 +2989,9 @@ impl Session {
             match hover_eval_task.await {
                 Ok(response) => Some(response),
                 Err(error) => {
+                    if !retry_in_variables_context {
+                        return None;
+                    }
                     log::debug!(
                         "Falling back to EvaluateArgumentsContext::Variables after hover evaluation failed: {error:#}"
                     );
