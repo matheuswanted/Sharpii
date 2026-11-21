@@ -262,6 +262,8 @@ pub struct TestNode {
     /// Namespace `A.B`, class `A.B.C`, method `A.B.C.M` (unqualified: the bare name), row: the
     /// display name.
     pub qualified_name: String,
+    /// Precomputed `qualified_name.to_lowercase()` for fast case-insensitive filtering.
+    pub lowercase_qualified_name: String,
     pub children: Vec<TestNode>,
     /// Sorted indices into the `ListedTest` slice of every test below (a row has exactly one).
     pub test_indices: Vec<usize>,
@@ -317,10 +319,12 @@ fn trie_nodes(tests: &[ListedTest], trie: &NamespaceTrie, path: &[String]) -> Ve
             let mut child_path = path.to_vec();
             child_path.push(segment.clone());
             let children = trie_nodes(tests, child, &child_path);
+            let qualified_name = child_path.join(".");
             collapse_namespaces(TestNode {
                 kind: NodeKind::Namespace,
                 label: segment.clone(),
-                qualified_name: child_path.join("."),
+                lowercase_qualified_name: qualified_name.to_lowercase(),
+                qualified_name,
                 test_indices: union_of_indices(&children),
                 children,
             })
@@ -346,6 +350,7 @@ fn trie_nodes(tests: &[ListedTest], trie: &NamespaceTrie, path: &[String]) -> Ve
         nodes.push(TestNode {
             kind: NodeKind::Class,
             label: class.clone(),
+            lowercase_qualified_name: class_name.to_lowercase(),
             qualified_name: class_name,
             test_indices: union_of_indices(&children),
             children,
@@ -371,25 +376,30 @@ fn method_node(
         indices
             .iter()
             .filter_map(|index| Some((*index, tests.get(*index)?)))
-            .map(|(index, test)| TestNode {
-                kind: NodeKind::Row,
-                label: format!(
-                    "{}({})",
-                    test.type_arguments
-                        .as_deref()
-                        .map(|type_arguments| format!("<{type_arguments}>"))
-                        .unwrap_or_default(),
-                    test.arguments.as_deref().unwrap_or_default()
-                ),
-                qualified_name: test.display_name.clone(),
-                children: Vec::new(),
-                test_indices: vec![index],
+            .map(|(index, test)| {
+                let row_qualified_name = test.display_name.clone();
+                TestNode {
+                    kind: NodeKind::Row,
+                    label: format!(
+                        "{}({})",
+                        test.type_arguments
+                            .as_deref()
+                            .map(|type_arguments| format!("<{type_arguments}>"))
+                            .unwrap_or_default(),
+                        test.arguments.as_deref().unwrap_or_default()
+                    ),
+                    lowercase_qualified_name: row_qualified_name.to_lowercase(),
+                    qualified_name: row_qualified_name,
+                    children: Vec::new(),
+                    test_indices: vec![index],
+                }
             })
             .collect()
     };
     TestNode {
         kind: NodeKind::Method,
         label: label.to_string(),
+        lowercase_qualified_name: qualified_name.to_lowercase(),
         qualified_name,
         children,
         test_indices: indices.to_vec(),
@@ -420,6 +430,7 @@ fn collapse_namespaces(mut node: TestNode) -> TestNode {
         };
         node.label = format!("{}.{}", node.label, only_child.label);
         node.qualified_name = only_child.qualified_name;
+        node.lowercase_qualified_name = only_child.lowercase_qualified_name;
         node.children = only_child.children;
     }
     node
