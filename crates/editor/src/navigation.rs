@@ -2414,27 +2414,43 @@ impl Editor {
         };
 
         let nav_entry = self.navigation_entry(self.selections.newest_anchor().head(), cx);
+        // dotnet-fork:
+        let project = self.project.clone();
 
         cx.spawn_in(window, async move |editor, cx| {
-            let Some(definitions) = definitions.await? else {
+            let definitions = definitions.await?.unwrap_or_default();
+            let mut links = cx
+                .update(|_, cx| {
+                    definitions
+                        .into_iter()
+                        .filter(|location| {
+                            hover_links::exclude_link_to_position(&buffer, &head, location, cx)
+                        })
+                        .map(HoverLink::Text)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            // dotnet-fork:
+            if links.is_empty()
+                && kind == GotoDefinitionKind::Symbol
+                && let Some(project_entity) = project.as_ref()
+                && let Some(custom) = cx
+                    .update(|_, cx| {
+                        hover_links::find_custom_link(project.as_ref(), &buffer, head, cx)
+                    })
+                    .ok()
+                    .flatten()
+            {
+                links =
+                    hover_links::custom_targets_to_hover_links(project_entity, &custom.targets, cx)
+                        .await;
+            }
+            if links.is_empty() {
                 return Ok(Navigated::No);
-            };
+            }
             let navigated = editor
                 .update_in(cx, |editor, window, cx| {
-                    editor.navigate_to_hover_links(
-                        Some(kind),
-                        definitions
-                            .into_iter()
-                            .filter(|location| {
-                                hover_links::exclude_link_to_position(&buffer, &head, location, cx)
-                            })
-                            .map(HoverLink::Text)
-                            .collect::<Vec<_>>(),
-                        nav_entry,
-                        split,
-                        window,
-                        cx,
-                    )
+                    editor.navigate_to_hover_links(Some(kind), links, nav_entry, split, window, cx)
                 })?
                 .await?;
             anyhow::Ok(navigated)

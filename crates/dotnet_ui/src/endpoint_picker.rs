@@ -1,9 +1,9 @@
-use std::{collections::HashSet, sync::Arc};
+use std::{cell::RefCell, collections::HashSet, rc::Rc, sync::Arc};
 
 use dotnet::{EndpointQuery, browse, match_urls};
 use gpui::{
-    App, AppContext as _, Context, DismissEvent, Entity, SharedString, Subscription, Task,
-    TaskExt as _, WeakEntity, Window, actions, rems,
+    App, Context, DismissEvent, Entity, SharedString, Subscription, Task, TaskExt as _, WeakEntity,
+    Window, actions, rems,
 };
 use picker::{Picker, PickerDelegate};
 use project::Project;
@@ -25,13 +25,17 @@ actions!(
     ]
 );
 
-/// One index per workspace, held by the action handler so it lives and dies with the workspace.
+/// One shared index per project (retrieved from `EndpointIndexRegistry` or lazily created when
+/// opened) held by the action handler so it lives and dies with the workspace.
 pub fn init(cx: &mut App) {
-    cx.observe_new(|workspace: &mut Workspace, _, cx| {
-        let index = cx.new(|cx| EndpointIndex::new(workspace.project().clone(), cx));
+    cx.observe_new(|workspace: &mut Workspace, _, _cx| {
+        let held_index: Rc<RefCell<Option<Entity<EndpointIndex>>>> = Rc::new(RefCell::new(None));
         workspace.register_action(move |workspace, _: &FindEndpoint, window, cx| {
-            let index = index.clone();
             let project = workspace.project().clone();
+            let index = held_index
+                .borrow_mut()
+                .get_or_insert_with(|| EndpointIndex::get_or_create(project.clone(), cx))
+                .clone();
             let weak_workspace = cx.entity().downgrade();
             workspace.toggle_modal(window, cx, move |window, cx| {
                 let delegate = EndpointPickerDelegate::new(weak_workspace, project, index.clone());
@@ -260,9 +264,12 @@ impl PickerDelegate for EndpointPickerDelegate {
         let endpoint = &indexed.endpoint;
 
         let route = if endpoint.unresolved {
-            Label::new("route not resolved")
-                .color(Color::Muted)
-                .into_any_element()
+            let label = if endpoint.route_template.is_empty() {
+                "route not resolved".to_string()
+            } else {
+                format!("…/{} (prefix unresolved)", endpoint.route_template)
+            };
+            Label::new(label).color(Color::Muted).into_any_element()
         } else {
             HighlightedLabel::new(
                 format!("/{}", endpoint.route_template),

@@ -172,6 +172,8 @@ pub enum HighlightKey {
     DebugStackFrameLine,
     DocumentHighlightRead,
     DocumentHighlightWrite,
+    // dotnet-fork:
+    DotnetEndpointLink,
     EditPredictionHighlight,
     Editor,
     HighlightOnYank,

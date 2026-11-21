@@ -492,7 +492,7 @@ fn show_hover(
                 .ok()
                 .flatten()
             };
-            let doc_link_tooltips = match doc_link_task {
+            let mut doc_link_tooltips = match doc_link_task {
                 Some(task) => task
                     .await
                     .into_iter()
@@ -506,6 +506,28 @@ fn show_hover(
                     .collect::<Vec<_>>(),
                 None => Vec::new(),
             };
+            // dotnet-fork:
+            if !show_debugger_hover_only
+                && doc_link_tooltips.is_empty()
+                && let Some((range, tooltip)) = this
+                    .update(cx, |editor, cx| {
+                        let custom = crate::hover_links::find_custom_link(
+                            editor.project.as_ref(),
+                            &buffer,
+                            buffer_position,
+                            cx,
+                        )?;
+                        let tooltip = custom.tooltip?;
+                        let range = snapshot
+                            .buffer_snapshot()
+                            .buffer_anchor_range_to_anchor_range(custom.range)?;
+                        Some((range, tooltip))
+                    })
+                    .ok()
+                    .flatten()
+            {
+                doc_link_tooltips.push((range, tooltip));
+            }
 
             let buffer_snapshot = snapshot.buffer_snapshot();
             let mut debugger_view = None;

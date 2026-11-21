@@ -4,10 +4,10 @@ use crate::{
     editor_settings::GoToDefinitionFallback, scroll::ScrollAmount,
 };
 use gpui::{
-    Action, App, AsyncWindowContext, Context, Entity, Focusable, HighlightStyle, Modifiers, Pixels,
-    Task, UnderlineStyle, WeakEntity, Window, px,
+    Action, App, AsyncWindowContext, Context, Entity, Focusable, Global, HighlightStyle, Modifiers,
+    Pixels, SharedString, Task, UnderlineStyle, WeakEntity, Window, px,
 };
-use language::{Bias, ToOffset};
+use language::{Bias, Buffer, ToOffset};
 use linkify::{LinkFinder, LinkKind};
 use lsp::LanguageServerId;
 use project::{InlayId, Location, LocationLink, Project, ProjectPath, ResolvedPath};
@@ -15,6 +15,7 @@ use regex::Regex;
 use settings::{OpenResultsIn, Settings};
 use std::{
     ops::Range,
+    path::PathBuf,
     str::FromStr as _,
     sync::{Arc, LazyLock},
 };
@@ -24,6 +25,143 @@ use util::{
     ResultExt, TryFutureExt as _, markdown::source_position_from_fragment, paths::PathWithPosition,
 };
 use workspace::pane::NavigationEntry;
+
+// dotnet-fork:
+pub struct CustomLinkRequest<'a> {
+    pub project: &'a Entity<Project>,
+    pub buffer: &'a Entity<Buffer>,
+    pub position: text::Anchor,
+}
+
+// dotnet-fork:
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CustomLinkTarget {
+    pub abs_path: PathBuf,
+    pub row: u32,
+    pub column: u32,
+}
+
+// dotnet-fork:
+#[derive(Debug, Clone)]
+pub struct CustomLinkResult {
+    pub range: Range<text::Anchor>,
+    pub targets: Vec<CustomLinkTarget>,
+    pub tooltip: Option<SharedString>,
+}
+
+// dotnet-fork:
+type CustomLinkProvider = Box<dyn Fn(&CustomLinkRequest<'_>, &App) -> Option<CustomLinkResult>>;
+
+// dotnet-fork:
+#[derive(Default)]
+struct CustomLinkProviders(Vec<CustomLinkProvider>);
+
+// dotnet-fork:
+impl Global for CustomLinkProviders {}
+
+// dotnet-fork:
+pub fn register_custom_link_provider(
+    provider: impl Fn(&CustomLinkRequest<'_>, &App) -> Option<CustomLinkResult> + 'static,
+    cx: &mut App,
+) {
+    cx.default_global::<CustomLinkProviders>()
+        .0
+        .push(Box::new(provider));
+}
+
+// dotnet-fork:
+pub(crate) fn find_custom_link(
+    project: Option<&Entity<Project>>,
+    buffer: &Entity<Buffer>,
+    position: text::Anchor,
+    cx: &App,
+) -> Option<CustomLinkResult> {
+    let project = project?;
+    let providers = cx.try_global::<CustomLinkProviders>()?;
+    let request = CustomLinkRequest {
+        project,
+        buffer,
+        position,
+    };
+    providers
+        .0
+        .iter()
+        .find_map(|provider| provider(&request, cx))
+}
+
+// dotnet-fork:
+pub(crate) fn custom_target_to_file_link(
+    project: &Entity<Project>,
+    target: &CustomLinkTarget,
+    cx: &App,
+) -> HoverLink {
+    let resolved_path = project
+        .read(cx)
+        .find_worktree(&target.abs_path, cx)
+        .map(|(worktree, relative_path)| ResolvedPath::ProjectPath {
+            project_path: ProjectPath {
+                worktree_id: worktree.read(cx).id(),
+                path: relative_path,
+            },
+            is_dir: false,
+        })
+        .unwrap_or_else(|| ResolvedPath::AbsPath {
+            path: target.abs_path.to_string_lossy().into_owned(),
+            is_dir: false,
+        });
+    HoverLink::File(ResolvedFileTarget {
+        resolved_path,
+        row: Some(target.row.saturating_add(1)),
+        column: Some(target.column.saturating_add(1)),
+    })
+}
+
+// dotnet-fork:
+pub(crate) async fn custom_targets_to_hover_links(
+    project: &Entity<Project>,
+    targets: &[CustomLinkTarget],
+    cx: &mut AsyncWindowContext,
+) -> Vec<HoverLink> {
+    if targets.len() == 1 {
+        return cx
+            .update(|_, cx| vec![custom_target_to_file_link(project, &targets[0], cx)])
+            .unwrap_or_default();
+    }
+    let mut links = Vec::with_capacity(targets.len());
+    for target in targets {
+        let open_task = cx
+            .update(|_, cx| {
+                project.update(cx, |project, cx| {
+                    project.open_local_buffer(&target.abs_path, cx)
+                })
+            })
+            .ok();
+        if let Some(open_task) = open_task
+            && let Ok(target_buffer) = open_task.await
+        {
+            if let Ok(link) = cx.update(|_, cx| {
+                let snapshot = target_buffer.read(cx).snapshot();
+                let point = snapshot
+                    .clip_point(language::Point::new(target.row, target.column), Bias::Left);
+                let anchor = snapshot.anchor_before(point);
+                HoverLink::Text(LocationLink {
+                    origin: None,
+                    target: Location {
+                        buffer: target_buffer,
+                        range: anchor..anchor,
+                    },
+                })
+            }) {
+                links.push(link);
+                continue;
+            }
+        }
+        if let Ok(fallback) = cx.update(|_, cx| custom_target_to_file_link(project, target, cx)) {
+            links.push(fallback);
+        }
+    }
+    links
+}
 
 #[derive(Clone, Action)]
 #[action(no_json, no_register)]
@@ -272,6 +410,19 @@ impl Editor {
         else {
             return;
         };
+        // dotnet-fork:
+        if links.is_empty()
+            && kind == GotoDefinitionKind::Symbol
+            && let Some(custom) = find_custom_link(self.project.as_ref(), &buffer, anchor, cx)
+            && let Some(project) = self.project.as_ref()
+        {
+            links.extend(
+                custom
+                    .targets
+                    .iter()
+                    .map(|target| custom_target_to_file_link(project, target, cx)),
+            );
+        }
         links.retain(|link| match link {
             HoverLink::Text(link) => exclude_link_to_position(&buffer, &anchor, link, cx),
             // A file link resolving to the buffer we are already in is not a navigation:
@@ -587,6 +738,25 @@ pub fn show_link_definition(
                     {
                         symbol_range = Some(RangeInEditor::Text(multi_buffer_range));
                         links.push(document_link_target_to_hover_link(&target, server_id));
+                    // dotnet-fork:
+                    } else if preferred_kind == GotoDefinitionKind::Symbol
+                        && let Some(custom) = cx
+                            .update(|_, cx| find_custom_link(project.as_ref(), &buffer, anchor, cx))
+                            .ok()
+                            .flatten()
+                        && let Some(project_entity) = project.as_ref()
+                    {
+                        let snapshot =
+                            this.read_with(cx, |editor, cx| editor.buffer.read(cx).snapshot(cx))?;
+                        if let Some(range) =
+                            snapshot.buffer_anchor_range_to_anchor_range(custom.range)
+                        {
+                            symbol_range = Some(RangeInEditor::Text(range));
+                        }
+                        links.extend(
+                            custom_targets_to_hover_links(project_entity, &custom.targets, cx)
+                                .await,
+                        );
                     } else if let Some((url_range, url)) = find_url(&buffer, anchor, cx) {
                         let snapshot =
                             this.read_with(cx, |editor, cx| editor.buffer.read(cx).snapshot(cx))?;

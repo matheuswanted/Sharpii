@@ -1,7 +1,16 @@
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
 
 use fs::{FakeFs, Fs as _, RemoveOptions};
 use gpui::{Entity, TestAppContext, VisualTestContext};
+use language::{FakeLspAdapter, Language, LanguageConfig, LanguageMatcher};
+use lsp::FakeLanguageServer;
+use parking_lot::Mutex;
 use pretty_assertions::assert_eq;
 use project::Project;
 use serde_json::json;
@@ -9,11 +18,12 @@ use util::path;
 use workspace::{AppState, MultiWorkspace, Workspace};
 
 use crate::{
-    endpoint_index::{EndpointIndex, IndexStatus},
+    endpoint_index::{EndpointIndex, EndpointIndexRegistry, IndexStatus},
+    endpoint_links::resolve_endpoint_link,
     endpoint_picker::{EndpointPickerDelegate, FindEndpoint},
 };
 use dotnet::MAX_SOURCE_BYTES;
-use editor::Editor;
+use editor::{CustomLinkRequest, Editor, HighlightKey};
 use picker::{Picker, PickerDelegate as _};
 
 // Real: zed-dotnet-target/VendorSmart.Core.Vendors/Endpoints/VendorsController.cs (21 endpoints),
@@ -1025,4 +1035,754 @@ async fn opening_and_dismissing_the_picker_many_times_reuses_one_index(cx: &mut 
     assert_eq!(scans_started(&index, cx), scans);
     let picker = open_picker(&harness.workspace, cx);
     assert_eq!(rows(&picker, cx).len(), VENDORS_COUNT + FILES_COUNT);
+}
+
+// R9: off-UI-thread incremental scanning, targeted Roslyn LSP resolution, and clickable HTTP
+// client URL links.
+
+fn full_walks(index: &Entity<EndpointIndex>, cx: &mut VisualTestContext) -> usize {
+    index.read_with(cx, |index, _| index.full_walks.load(Ordering::Relaxed))
+}
+
+fn csharp_language() -> Arc<Language> {
+    Arc::new(Language::new(
+        LanguageConfig {
+            name: "CSharp".into(),
+            matcher: Arc::new(LanguageMatcher {
+                path_suffixes: vec!["cs".into()],
+                ..LanguageMatcher::default()
+            }),
+            ..LanguageConfig::default()
+        },
+        None,
+    ))
+}
+
+struct InFlightGuard<'a>(&'a AtomicUsize);
+
+impl Drop for InFlightGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+#[derive(Default)]
+struct MockRoslynState {
+    requests: Mutex<Vec<String>>,
+    in_flight: AtomicUsize,
+    max_in_flight: AtomicUsize,
+    hover_markdown: Mutex<Option<String>>,
+    definition_target: Mutex<Option<(String, u32, u32)>>,
+    references_targets: Mutex<Vec<(String, u32, u32)>>,
+}
+
+#[derive(Clone, Default)]
+struct MockRoslyn(Arc<MockRoslynState>);
+
+impl MockRoslyn {
+    fn set_hover(&self, markdown: Option<String>) {
+        *self.0.hover_markdown.lock() = markdown;
+    }
+
+    fn set_definition(&self, target: Option<(String, u32, u32)>) {
+        *self.0.definition_target.lock() = target;
+    }
+
+    fn set_references(&self, targets: Vec<(String, u32, u32)>) {
+        *self.0.references_targets.lock() = targets;
+    }
+
+    fn request_count(&self, method: &str) -> usize {
+        self.0
+            .requests
+            .lock()
+            .iter()
+            .filter(|recorded| recorded.as_str() == method)
+            .count()
+    }
+
+    fn total_requests(&self) -> usize {
+        self.0.requests.lock().len()
+    }
+
+    fn max_in_flight(&self) -> usize {
+        self.0.max_in_flight.load(Ordering::SeqCst)
+    }
+
+    fn install(&self, server: &mut FakeLanguageServer) {
+        let hover_state = self.0.clone();
+        server.set_request_handler::<lsp::request::HoverRequest, _, _>(move |_params, _| {
+            let state = hover_state.clone();
+            async move {
+                state.requests.lock().push("textDocument/hover".to_string());
+                let current = state.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                state.max_in_flight.fetch_max(current, Ordering::SeqCst);
+                let _guard = InFlightGuard(&state.in_flight);
+                let markdown = state.hover_markdown.lock().clone();
+                Ok(markdown.map(|value| lsp::Hover {
+                    contents: lsp::HoverContents::Markup(lsp::MarkupContent {
+                        kind: lsp::MarkupKind::Markdown,
+                        value,
+                    }),
+                    range: None,
+                }))
+            }
+        });
+
+        let def_state = self.0.clone();
+        server.set_request_handler::<lsp::request::GotoDefinition, _, _>(move |_params, _| {
+            let state = def_state.clone();
+            async move {
+                state
+                    .requests
+                    .lock()
+                    .push("textDocument/definition".to_string());
+                let current = state.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                state.max_in_flight.fetch_max(current, Ordering::SeqCst);
+                let _guard = InFlightGuard(&state.in_flight);
+                let target = state.definition_target.lock().clone();
+                Ok(target.and_then(|(file_path, line, character)| {
+                    let uri = lsp::Uri::from_file_path(&file_path).ok()?;
+                    let position = lsp::Position::new(line, character);
+                    Some(lsp::GotoDefinitionResponse::Scalar(lsp::Location {
+                        uri,
+                        range: lsp::Range::new(position, position),
+                    }))
+                }))
+            }
+        });
+
+        let refs_state = self.0.clone();
+        server.set_request_handler::<lsp::request::References, _, _>(move |_params, _| {
+            let state = refs_state.clone();
+            async move {
+                state
+                    .requests
+                    .lock()
+                    .push("textDocument/references".to_string());
+                let current = state.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                state.max_in_flight.fetch_max(current, Ordering::SeqCst);
+                let _guard = InFlightGuard(&state.in_flight);
+                let targets = state.references_targets.lock().clone();
+                let locations: Vec<lsp::Location> = targets
+                    .into_iter()
+                    .filter_map(|(file_path, line, character)| {
+                        let uri = lsp::Uri::from_file_path(&file_path).ok()?;
+                        let position = lsp::Position::new(line, character);
+                        Some(lsp::Location {
+                            uri,
+                            range: lsp::Range::new(position, position),
+                        })
+                    })
+                    .collect();
+                Ok(Some(locations))
+            }
+        });
+    }
+}
+
+async fn setup_with_links_and_roslyn(
+    cx: &mut TestAppContext,
+    tree: serde_json::Value,
+    mock_roslyn: Option<MockRoslyn>,
+) -> (
+    Harness,
+    Entity<Project>,
+    Option<futures::channel::mpsc::UnboundedReceiver<FakeLanguageServer>>,
+    &mut VisualTestContext,
+) {
+    cx.update(|cx| {
+        AppState::test(cx);
+        editor::init(cx);
+        crate::endpoint_links::init(cx);
+        crate::endpoint_picker::init(cx);
+    });
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(path!("/root"), tree).await;
+    let project = Project::test(fs.clone(), [std::path::Path::new(path!("/root"))], cx).await;
+
+    let servers = {
+        let registry = project.read_with(cx, |project, _| project.languages().clone());
+        registry.add(csharp_language());
+        mock_roslyn.map(|mock| {
+            registry.register_fake_lsp(
+                "CSharp",
+                FakeLspAdapter {
+                    name: "roslyn",
+                    initializer: Some(Box::new(move |server| mock.install(server))),
+                    ..FakeLspAdapter::default()
+                },
+            )
+        })
+    };
+
+    let (multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    let workspace =
+        multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
+    cx.run_until_parked();
+    (Harness { workspace, fs }, project, servers, cx)
+}
+
+async fn open_file_in_workspace(
+    workspace: &Entity<Workspace>,
+    project: &Entity<Project>,
+    abs_path: &str,
+    cx: &mut VisualTestContext,
+) -> Entity<Editor> {
+    let project_path = project
+        .read_with(cx, |project, cx| project.find_project_path(abs_path, cx))
+        .expect("path must be inside project");
+    let item = workspace
+        .update_in(cx, |workspace, window, cx| {
+            workspace.open_path(project_path, None, true, window, cx)
+        })
+        .await
+        .expect("editor opens");
+    cx.run_until_parked();
+    item.downcast::<Editor>().expect("opened item is an Editor")
+}
+
+fn snapshot_routes(
+    index: &Entity<EndpointIndex>,
+    cx: &mut VisualTestContext,
+) -> Vec<(String, String, bool)> {
+    index.read_with(cx, |index, _| {
+        index
+            .snapshot()
+            .endpoints
+            .iter()
+            .map(|indexed| {
+                (
+                    indexed.endpoint.verb.clone(),
+                    indexed.endpoint.route_template.clone(),
+                    indexed.endpoint.unresolved,
+                )
+            })
+            .collect()
+    })
+}
+
+#[gpui::test]
+async fn editing_one_file_in_fifty_file_tree_reads_one_file_with_zero_extra_full_walks(
+    cx: &mut TestAppContext,
+) {
+    let mut files = serde_json::Map::new();
+    for number in 0..50 {
+        files.insert(
+            format!("C{number}.cs"),
+            json!(synthetic_controller(
+                &format!("C{number}"),
+                &[("HttpGet", format!("route-{number}"))]
+            )),
+        );
+    }
+    let mut tree = serde_json::Map::new();
+    tree.insert("App.slnx".to_string(), json!("<Solution />"));
+    tree.insert("Src".to_string(), serde_json::Value::Object(files));
+    let (harness, cx) = setup(cx, vec![(path!("/root"), serde_json::Value::Object(tree))]).await;
+    let picker = open_picker(&harness.workspace, cx);
+    let index = index_of(&picker, cx);
+    settle(cx);
+
+    assert_eq!(reads(&index, cx), 50);
+    assert_eq!(full_walks(&index, cx), 1);
+    assert_eq!(endpoint_count(&index, cx), 50);
+
+    harness
+        .fs
+        .insert_file(
+            path!("/root/Src/C17.cs"),
+            synthetic_controller("C17", &[("HttpGet", "updated-17".to_string())]).into_bytes(),
+        )
+        .await;
+    settle(cx);
+
+    assert_eq!(reads(&index, cx), 51);
+    assert_eq!(full_walks(&index, cx), 1);
+    assert_eq!(endpoint_count(&index, cx), 50);
+    let routes = snapshot_routes(&index, cx);
+    assert!(routes.contains(&("GET".to_string(), "updated-17".to_string(), false)));
+}
+
+#[gpui::test]
+async fn partial_class_routes_merge_across_files_and_update_on_edit(cx: &mut TestAppContext) {
+    let tree = json!({
+        "App.slnx": "<Solution />",
+        "Api": {
+            "Api.csproj": "<Project Sdk=\"Microsoft.NET.Sdk.Web\" />",
+            "OrdersController.Routes.cs": "using Microsoft.AspNetCore.Mvc;\n[Route(\"api/v1/[controller]\")]\npublic partial class OrdersController : ControllerBase { }\n",
+            "OrdersController.Actions.cs": "using Microsoft.AspNetCore.Mvc;\npublic partial class OrdersController : ControllerBase\n{\n    [HttpGet(\"{id}\")]\n    public IActionResult Get(int id) => Ok();\n}\n",
+        },
+    });
+    let (harness, cx) = setup(cx, vec![(path!("/root"), tree)]).await;
+    let picker = open_picker(&harness.workspace, cx);
+    let index = index_of(&picker, cx);
+    settle(cx);
+
+    assert_eq!(
+        snapshot_routes(&index, cx),
+        vec![("GET".to_string(), "api/v1/Orders/{id}".to_string(), false)]
+    );
+
+    harness
+        .fs
+        .insert_file(
+            path!("/root/Api/OrdersController.Routes.cs"),
+            b"using Microsoft.AspNetCore.Mvc;\n[Route(\"api/v2/[controller]\")]\npublic partial class OrdersController : ControllerBase { }\n"
+                .to_vec(),
+        )
+        .await;
+    settle(cx);
+
+    assert_eq!(
+        snapshot_routes(&index, cx),
+        vec![("GET".to_string(), "api/v2/Orders/{id}".to_string(), false)]
+    );
+}
+
+#[gpui::test]
+async fn lsp_resolves_cross_file_constant_via_hover_and_invalidates_on_edit(
+    cx: &mut TestAppContext,
+) {
+    let tree = json!({
+        "App.slnx": "<Solution />",
+        "Api": {
+            "Api.csproj": "<Project Sdk=\"Microsoft.NET.Sdk.Web\" />",
+            "Constants.cs": "public static class ApiRoutes { public const string Base = \"api/v1/orders\"; }\n",
+            "OrdersController.cs": "using Microsoft.AspNetCore.Mvc;\n[Route(ApiRoutes.Base)]\npublic class OrdersController : ControllerBase\n{\n    [HttpGet(\"{id}\")]\n    public IActionResult Get(int id) => Ok();\n}\n",
+        },
+    });
+    let mock = MockRoslyn::default();
+    mock.set_hover(Some(
+        "```csharp\n(constant) string ApiRoutes.Base = \"api/v1/orders\"\n```".to_string(),
+    ));
+    let (harness, project, _servers, cx) =
+        setup_with_links_and_roslyn(cx, tree, Some(mock.clone())).await;
+    let _editor = open_file_in_workspace(
+        &harness.workspace,
+        &project,
+        path!("/root/Api/OrdersController.cs"),
+        cx,
+    )
+    .await;
+    settle(cx);
+
+    let project_id = project.entity_id();
+    let index = project
+        .read_with(cx, |_, cx| EndpointIndexRegistry::get(project_id, cx))
+        .expect("endpoint index attached for .NET project");
+
+    assert_eq!(
+        snapshot_routes(&index, cx),
+        vec![("GET".to_string(), "api/v1/orders/{id}".to_string(), false)]
+    );
+    assert_eq!(mock.request_count("textDocument/hover"), 1);
+    assert_eq!(mock.request_count("textDocument/definition"), 0);
+    assert!(mock.max_in_flight() <= 1);
+
+    // Edit the defining constant file and update the mock server's hover result.
+    mock.set_hover(Some(
+        "```csharp\n(constant) string ApiRoutes.Base = \"api/v2/orders\"\n```".to_string(),
+    ));
+    harness
+        .fs
+        .insert_file(
+            path!("/root/Api/Constants.cs"),
+            b"public static class ApiRoutes { public const string Base = \"api/v2/orders\"; }\n"
+                .to_vec(),
+        )
+        .await;
+    settle(cx);
+
+    assert_eq!(
+        snapshot_routes(&index, cx),
+        vec![("GET".to_string(), "api/v2/orders/{id}".to_string(), false)]
+    );
+    assert!(mock.max_in_flight() <= 1);
+}
+
+#[gpui::test]
+async fn lsp_resolves_inherited_class_route_with_derived_controller_name(cx: &mut TestAppContext) {
+    let tree = json!({
+        "App.slnx": "<Solution />",
+        "Api": {
+            "Api.csproj": "<Project Sdk=\"Microsoft.NET.Sdk.Web\" />",
+            "BaseApiController.cs": "using Microsoft.AspNetCore.Mvc;\n[Route(\"api/v1/[controller]\")]\npublic abstract class BaseApiController : ControllerBase { }\n",
+            "InvoicesController.cs": "using Microsoft.AspNetCore.Mvc;\npublic class InvoicesController : BaseApiController\n{\n    [HttpGet(\"{id}\")]\n    public IActionResult Get(int id) => Ok();\n}\n",
+        },
+    });
+    let mock = MockRoslyn::default();
+    mock.set_definition(Some((
+        path!("/root/Api/BaseApiController.cs").to_string(),
+        2,
+        22,
+    )));
+    let (harness, project, _servers, cx) =
+        setup_with_links_and_roslyn(cx, tree, Some(mock.clone())).await;
+    let _editor = open_file_in_workspace(
+        &harness.workspace,
+        &project,
+        path!("/root/Api/InvoicesController.cs"),
+        cx,
+    )
+    .await;
+    settle(cx);
+
+    let project_id = project.entity_id();
+    let index = project
+        .read_with(cx, |_, cx| EndpointIndexRegistry::get(project_id, cx))
+        .expect("endpoint index attached");
+
+    assert_eq!(
+        snapshot_routes(&index, cx),
+        vec![("GET".to_string(), "api/v1/Invoices/{id}".to_string(), false)]
+    );
+    assert_eq!(mock.request_count("textDocument/definition"), 1);
+    assert!(mock.max_in_flight() <= 1);
+
+    // Editing BaseApiController invalidates InvoicesController via reverse_deps.
+    harness
+        .fs
+        .insert_file(
+            path!("/root/Api/BaseApiController.cs"),
+            b"using Microsoft.AspNetCore.Mvc;\n[Route(\"api/v2/[controller]\")]\npublic abstract class BaseApiController : ControllerBase { }\n"
+                .to_vec(),
+        )
+        .await;
+    settle(cx);
+
+    assert_eq!(
+        snapshot_routes(&index, cx),
+        vec![("GET".to_string(), "api/v2/Invoices/{id}".to_string(), false)]
+    );
+}
+
+#[gpui::test]
+async fn lsp_resolves_external_route_group_and_updates_when_program_changes(
+    cx: &mut TestAppContext,
+) {
+    let program_v1 = concat!(
+        "var app = builder.Build();\n",
+        "var apiGroup = app.MapGroup(\"/api/v1\");\n",
+        "apiGroup.MapChatEndpoints();\n",
+    );
+    let chat_endpoints = concat!(
+        "public static class ChatEndpoints\n",
+        "{\n",
+        "    public static RouteGroupBuilder MapChatEndpoints(this RouteGroupBuilder group)\n",
+        "    {\n",
+        "        group.MapGet(\"/chats\", GetChats);\n",
+        "        group.MapGet(\"/chats/{id}\", GetChat);\n",
+        "        return group;\n",
+        "    }\n",
+        "}\n",
+    );
+    let tree = json!({
+        "App.slnx": "<Solution />",
+        "Api": {
+            "Api.csproj": "<Project Sdk=\"Microsoft.NET.Sdk.Web\" />",
+            "Program.cs": program_v1,
+            "ChatEndpoints.cs": chat_endpoints,
+        },
+    });
+    let mock = MockRoslyn::default();
+    mock.set_references(vec![(path!("/root/Api/Program.cs").to_string(), 2, 9)]);
+    let (harness, project, _servers, cx) =
+        setup_with_links_and_roslyn(cx, tree, Some(mock.clone())).await;
+    let _editor = open_file_in_workspace(
+        &harness.workspace,
+        &project,
+        path!("/root/Api/ChatEndpoints.cs"),
+        cx,
+    )
+    .await;
+    settle(cx);
+
+    let project_id = project.entity_id();
+    let index = project
+        .read_with(cx, |_, cx| EndpointIndexRegistry::get(project_id, cx))
+        .expect("endpoint index attached");
+
+    assert_eq!(
+        snapshot_routes(&index, cx),
+        vec![
+            ("GET".to_string(), "api/v1/chats".to_string(), false),
+            ("GET".to_string(), "api/v1/chats/{id}".to_string(), false),
+        ]
+    );
+    assert_eq!(mock.request_count("textDocument/references"), 1);
+    assert!(mock.max_in_flight() <= 1);
+
+    // Edit Program.cs prefix from /api/v1 to /api/v2 -> ChatEndpoints updates via reverse_deps.
+    let program_v2 = concat!(
+        "var app = builder.Build();\n",
+        "var apiGroup = app.MapGroup(\"/api/v2\");\n",
+        "apiGroup.MapChatEndpoints();\n",
+    );
+    harness
+        .fs
+        .insert_file(
+            path!("/root/Api/Program.cs"),
+            program_v2.as_bytes().to_vec(),
+        )
+        .await;
+    settle(cx);
+
+    assert_eq!(
+        snapshot_routes(&index, cx),
+        vec![
+            ("GET".to_string(), "api/v2/chats".to_string(), false),
+            ("GET".to_string(), "api/v2/chats/{id}".to_string(), false),
+        ]
+    );
+}
+
+#[gpui::test]
+async fn zero_unresolved_sites_issues_zero_lsp_rpcs(cx: &mut TestAppContext) {
+    let mock = MockRoslyn::default();
+    let (harness, project, _servers, cx) =
+        setup_with_links_and_roslyn(cx, standard_tree(), Some(mock.clone())).await;
+    let _editor = open_file_in_workspace(
+        &harness.workspace,
+        &project,
+        path!("/root/Api/FilesController.cs"),
+        cx,
+    )
+    .await;
+    settle(cx);
+
+    let project_id = project.entity_id();
+    let index = project
+        .read_with(cx, |_, cx| EndpointIndexRegistry::get(project_id, cx))
+        .expect("endpoint index attached");
+    assert_eq!(endpoint_count(&index, cx), VENDORS_COUNT + FILES_COUNT);
+    assert_eq!(mock.total_requests(), 0);
+}
+
+#[gpui::test]
+async fn clickable_http_client_url_links_resolve_skip_holes_and_disambiguate_verbs(
+    cx: &mut TestAppContext,
+) {
+    let controller = concat!(
+        "using Microsoft.AspNetCore.Mvc;\n",
+        "[Route(\"api/v1/tickets\")]\n",
+        "public class TicketsController : ControllerBase\n",
+        "{\n",
+        "    [HttpGet(\"{ticketUuid:guid}/assignment\")]\n",
+        "    public IActionResult GetAssignment(Guid ticketUuid) => Ok();\n",
+        "\n",
+        "    [HttpPut(\"{ticketUuid:guid}/assignment\")]\n",
+        "    public IActionResult UpdateAssignment(Guid ticketUuid) => Ok();\n",
+        "\n",
+        "    [HttpDelete(\"{ticketUuid:guid}/assignment\")]\n",
+        "    public IActionResult DeleteAssignment(Guid ticketUuid) => Ok();\n",
+        "}\n",
+    );
+    let tests_source = concat!(
+        "public class TicketsTests\n",
+        "{\n",
+        "    public async Task Test(HttpClient client, Ticket ticket)\n",
+        "    {\n",
+        "        await client.PutAsJsonAsync($\"api/v1/tickets/{ticket.Uuid}/assignment\", new { });\n",
+        "        await client.GetAsync($\"api/v1/tickets/{ticket.Uuid}/assignment\");\n",
+        "        await client.DeleteAsync($\"api/v1/tickets/{ticket.Uuid}/assignment\");\n",
+        "        var bad = e.Source == $\"VendorSmart/api/v1/tickets/{ticket.Uuid}/assignment\";\n",
+        "        server.Given(Request.Create().WithPath($\"/api/v1/tickets/{ticket.Uuid}/assignment\"));\n",
+        "    }\n",
+        "}\n",
+    );
+    let tree = json!({
+        "App.slnx": "<Solution />",
+        "Api": {
+            "Api.csproj": "<Project Sdk=\"Microsoft.NET.Sdk.Web\" />",
+            "TicketsController.cs": controller,
+        },
+        "Tests": {
+            "Tests.csproj": "<Project Sdk=\"Microsoft.NET.Sdk\" />",
+            "TicketsTests.cs": tests_source,
+        },
+    });
+    let (harness, project, _servers, cx) = setup_with_links_and_roslyn(cx, tree, None).await;
+    let editor = open_file_in_workspace(
+        &harness.workspace,
+        &project,
+        path!("/root/Tests/TicketsTests.cs"),
+        cx,
+    )
+    .await;
+    // Settle both the EndpointIndex debounce (150ms) and EndpointLinkHighlighter debounce (250ms).
+    cx.executor().advance_clock(Duration::from_millis(600));
+    cx.run_until_parked();
+
+    let buffer = editor
+        .read_with(cx, |editor, cx| editor.buffer().read(cx).as_singleton())
+        .expect("singleton buffer");
+
+    let resolve_at = |needle: &str, cx: &mut VisualTestContext| {
+        let offset = tests_source
+            .find(needle)
+            .expect("needle exists in test source")
+            + 1;
+        buffer.read_with(cx, |buf, cx| {
+            let anchor = buf.text_snapshot().anchor_before(offset);
+            resolve_endpoint_link(
+                &CustomLinkRequest {
+                    project: &project,
+                    buffer: &buffer,
+                    position: anchor,
+                },
+                cx,
+            )
+        })
+    };
+
+    // PUT on literal segment resolves to UpdateAssignment (line 9 -> 0-based row 8).
+    let put_offset = tests_source
+        .find("PutAsJsonAsync")
+        .and_then(|start| {
+            tests_source[start..]
+                .find("assignment")
+                .map(|rel| start + rel + 2)
+        })
+        .expect("PUT assignment offset");
+    let put_link = buffer
+        .read_with(cx, |buf, cx| {
+            let anchor = buf.text_snapshot().anchor_before(put_offset);
+            resolve_endpoint_link(
+                &CustomLinkRequest {
+                    project: &project,
+                    buffer: &buffer,
+                    position: anchor,
+                },
+                cx,
+            )
+        })
+        .expect("PUT URL resolves to endpoint");
+    assert_eq!(put_link.targets.len(), 1);
+    assert_eq!(
+        put_link.targets[0].abs_path,
+        std::path::PathBuf::from(path!("/root/Api/TicketsController.cs"))
+    );
+    assert_eq!(put_link.targets[0].row, 8);
+    let tooltip = put_link.tooltip.expect("tooltip present");
+    assert!(tooltip.contains("PUT /api/v1/tickets/{ticketUuid:guid}/assignment"));
+    assert!(tooltip.contains("Tickets.UpdateAssignment"));
+
+    // Hovering inside `{ticket.Uuid}` interpolation hole returns None so C# navigation works!
+    let hole_offset = tests_source
+        .find("ticket.Uuid")
+        .expect("interpolation hole exists")
+        + 3;
+    let hole_link = buffer.read_with(cx, |buf, cx| {
+        let anchor = buf.text_snapshot().anchor_before(hole_offset);
+        resolve_endpoint_link(
+            &CustomLinkRequest {
+                project: &project,
+                buffer: &buffer,
+                position: anchor,
+            },
+            cx,
+        )
+    });
+    assert!(
+        hole_link.is_none(),
+        "interpolation holes must not be hijacked"
+    );
+
+    // GET disambiguates to GetAssignment (line 6 -> row 5).
+    let get_offset = tests_source
+        .find("GetAsync")
+        .and_then(|start| {
+            tests_source[start..]
+                .find("assignment")
+                .map(|rel| start + rel + 2)
+        })
+        .expect("GET assignment offset");
+    let get_link = buffer
+        .read_with(cx, |buf, cx| {
+            let anchor = buf.text_snapshot().anchor_before(get_offset);
+            resolve_endpoint_link(
+                &CustomLinkRequest {
+                    project: &project,
+                    buffer: &buffer,
+                    position: anchor,
+                },
+                cx,
+            )
+        })
+        .expect("GET URL resolves");
+    assert_eq!(get_link.targets.len(), 1);
+    assert_eq!(get_link.targets[0].row, 5);
+
+    // DELETE disambiguates to DeleteAssignment (line 12 -> row 11).
+    let delete_offset = tests_source
+        .find("DeleteAsync")
+        .and_then(|start| {
+            tests_source[start..]
+                .find("assignment")
+                .map(|rel| start + rel + 2)
+        })
+        .expect("DELETE assignment offset");
+    let delete_link = buffer
+        .read_with(cx, |buf, cx| {
+            let anchor = buf.text_snapshot().anchor_before(delete_offset);
+            resolve_endpoint_link(
+                &CustomLinkRequest {
+                    project: &project,
+                    buffer: &buffer,
+                    position: anchor,
+                },
+                cx,
+            )
+        })
+        .expect("DELETE URL resolves");
+    assert_eq!(delete_link.targets.len(), 1);
+    assert_eq!(delete_link.targets[0].row, 11);
+
+    // Non-HTTP strings (`e.Source == ...`) and WireMock `.WithPath(...)` return None.
+    assert!(resolve_at("VendorSmart/api/v1", cx).is_none());
+    let wiremock_offset = tests_source
+        .find("WithPath")
+        .and_then(|start| {
+            tests_source[start..]
+                .find("assignment")
+                .map(|rel| start + rel + 2)
+        })
+        .expect("WireMock assignment offset");
+    let wiremock_link = buffer.read_with(cx, |buf, cx| {
+        let anchor = buf.text_snapshot().anchor_before(wiremock_offset);
+        resolve_endpoint_link(
+            &CustomLinkRequest {
+                project: &project,
+                buffer: &buffer,
+                position: anchor,
+            },
+            cx,
+        )
+    });
+    assert!(wiremock_link.is_none());
+
+    // Subtle underline highlights are attached to the 3 matched HTTP client URLs.
+    let highlight_count = editor.read_with(cx, |editor, cx| {
+        editor
+            .text_highlights(HighlightKey::DotnetEndpointLink, cx)
+            .map(|(_, ranges)| ranges.len())
+            .unwrap_or(0)
+    });
+    assert_eq!(highlight_count, 3);
+}
+
+#[gpui::test]
+async fn non_dotnet_workspace_does_not_create_endpoint_index(cx: &mut TestAppContext) {
+    let tree = json!({
+        "notes.txt": "plain workspace",
+        "a.cs": VENDORS,
+    });
+    let (_harness, project, _servers, cx) = setup_with_links_and_roslyn(cx, tree, None).await;
+    settle(cx);
+
+    let project_id = project.entity_id();
+    let registered = project.read_with(cx, |_, cx| EndpointIndexRegistry::get(project_id, cx));
+    assert!(registered.is_none());
 }

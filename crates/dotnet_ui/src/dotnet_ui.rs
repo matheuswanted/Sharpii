@@ -2,6 +2,8 @@ mod build_problems;
 #[cfg(test)]
 mod build_problems_tests;
 mod endpoint_index;
+mod endpoint_links;
+mod endpoint_lsp;
 mod endpoint_picker;
 #[cfg(test)]
 mod endpoint_tests;
@@ -31,6 +33,7 @@ pub fn init(cx: &mut App) {
         test_runner::SystemLauncher,
     )));
     test_panel::init(cx);
+    endpoint_links::init(cx);
     endpoint_picker::init(cx);
     build_problems::init(cx);
     migrations::init(cx);
