@@ -5151,6 +5151,7 @@ dependencies = [
  "terminal",
  "terminal_view",
  "text",
+ "tree-sitter-c-sharp",
  "ui",
  "url",
  "util",

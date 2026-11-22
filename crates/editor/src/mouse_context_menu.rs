@@ -22,6 +22,43 @@ use zed_actions::preview::{
 // dotnet-fork: the name the C# language is registered under; the Tests panel compares against the same constant.
 pub const CSHARP_LANGUAGE_NAME: &str = "CSharp";
 
+// dotnet-fork: context passed to registered editor right-click menu contributors.
+pub struct ContextMenuRequest<'a> {
+    pub workspace: Option<&'a Entity<workspace::Workspace>>,
+    pub project: &'a Entity<project::Project>,
+    pub buffer: &'a Entity<language::Buffer>,
+    pub position: text::Anchor,
+    pub code_lens_commands: &'a [(gpui::SharedString, u32)],
+}
+
+// dotnet-fork: an item added to the editor right-click menu by a contributor.
+pub struct CustomContextMenuEntry {
+    pub label: gpui::SharedString,
+    pub action: Option<Box<dyn gpui::Action>>,
+    pub handler: std::rc::Rc<dyn Fn(&mut Window, &mut gpui::App)>,
+}
+
+// dotnet-fork:
+type ContextMenuContributor =
+    Box<dyn Fn(&ContextMenuRequest<'_>, &gpui::App) -> Vec<CustomContextMenuEntry>>;
+
+// dotnet-fork:
+#[derive(Default)]
+struct ContextMenuContributors(Vec<ContextMenuContributor>);
+
+// dotnet-fork:
+impl gpui::Global for ContextMenuContributors {}
+
+// dotnet-fork: allows downstream crates to add context-aware entries to the editor context menu.
+pub fn register_context_menu_contributor(
+    contributor: impl Fn(&ContextMenuRequest<'_>, &gpui::App) -> Vec<CustomContextMenuEntry> + 'static,
+    cx: &mut gpui::App,
+) {
+    cx.default_global::<ContextMenuContributors>()
+        .0
+        .push(Box::new(contributor));
+}
+
 #[derive(Debug)]
 pub enum MenuPosition {
     /// When the editor is scrolled, the context menu stays on the exact
@@ -258,6 +295,35 @@ pub fn deploy_context_menu(
                     .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"))
             });
 
+        // dotnet-fork: collect context menu items contributed by downstream crates for singleton buffers.
+        let custom_entries = if let Some(singleton_buffer) =
+            editor.buffer().read(cx).as_singleton()
+            && let Some((buffer_anchor, buffer_snapshot)) = buffer.anchor_to_buffer_anchor(anchor)
+            && let Some(contributors) = cx.try_global::<ContextMenuContributors>()
+        {
+            let workspace = editor
+                .workspace
+                .as_ref()
+                .and_then(|(workspace, _)| workspace.upgrade());
+            let code_lens_commands =
+                editor.code_lens_commands_for_buffer(buffer_snapshot.remote_id(), buffer_snapshot);
+            let request = ContextMenuRequest {
+                workspace: workspace.as_ref(),
+                project: &project,
+                buffer: &singleton_buffer,
+                position: buffer_anchor,
+                code_lens_commands: &code_lens_commands,
+            };
+            contributors
+                .0
+                .iter()
+                .flat_map(|contributor| contributor(&request, cx))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let has_custom_entries = !custom_entries.is_empty();
+
         ui::ContextMenu::build(window, cx, |menu, _window, _cx| {
             let builder = menu
                 .on_blur_subscription(Subscription::new(|| {}))
@@ -267,6 +333,20 @@ pub fn deploy_context_menu(
                 // dotnet-fork:
                 .when(set_next_statement, |builder| {
                     builder.action("Set Next Statement", Box::new(SetNextStatement))
+                })
+                // dotnet-fork:
+                .when(!custom_entries.is_empty(), |mut builder| {
+                    for custom_entry in custom_entries {
+                        let handler = custom_entry.handler;
+                        builder = builder.entry(
+                            custom_entry.label,
+                            custom_entry.action,
+                            move |window, cx| {
+                                handler(window, cx);
+                            },
+                        );
+                    }
+                    builder
                 })
                 // dotnet-fork:
                 .when(reveal_in_tests, |builder| {
@@ -279,6 +359,7 @@ pub fn deploy_context_menu(
                     // dotnet-fork:
                     run_to_cursor
                         || set_next_statement
+                        || has_custom_entries
                         || reveal_in_tests
                         || (evaluate_selection && has_selections),
                     |builder| builder.separator(),
@@ -486,5 +567,53 @@ mod tests {
         cx.run_until_parked();
 
         assert!(cx.debug_bounds("MENU_ITEM-Copy").is_some());
+    }
+
+    // dotnet-fork:
+    #[gpui::test]
+    async fn test_custom_context_menu_contributor_runs_handler(cx: &mut gpui::TestAppContext) {
+        init_test(cx, |_| {});
+
+        let clicked = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let clicked_in_handler = clicked.clone();
+        cx.update(|cx| {
+            register_context_menu_contributor(
+                move |request, cx| {
+                    let text = request.buffer.read(cx).text();
+                    if !text.contains("custom_marker") {
+                        return Vec::new();
+                    }
+                    let clicked = clicked_in_handler.clone();
+                    vec![CustomContextMenuEntry {
+                        label: "Custom Test Item".into(),
+                        action: None,
+                        handler: std::rc::Rc::new(move |_, _| {
+                            clicked.store(true, std::sync::atomic::Ordering::SeqCst);
+                        }),
+                    }]
+                },
+                cx,
+            );
+        });
+
+        let mut cx = EditorLspTestContext::new_rust(lsp::ServerCapabilities::default(), cx).await;
+        cx.set_state("fn custom_mˇarker() {}");
+        let point = cx.display_point("fn custom_mˇarker() {}");
+
+        cx.update_editor(|editor, window, cx| {
+            deploy_context_menu(editor, Some(Default::default()), point, window, cx);
+        });
+        cx.run_until_parked();
+
+        let item_bounds = cx
+            .debug_bounds("MENU_ITEM-Custom Test Item")
+            .expect("contributed context menu item rendered");
+        cx.simulate_click(item_bounds.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+
+        assert!(
+            clicked.load(std::sync::atomic::Ordering::SeqCst),
+            "clicking contributed menu item must invoke its handler"
+        );
     }
 }

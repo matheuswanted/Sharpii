@@ -211,6 +211,249 @@ pub fn process_ids(output: &str) -> Vec<u32> {
     ids
 }
 
+/// Test target resolved directly from a C# Tree-sitter syntax tree at a buffer offset.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceTestTarget {
+    pub target: TestTarget,
+    /// Zero-based row of the method or type identifier name.
+    pub row: u32,
+}
+
+fn is_type_declaration(kind: &str) -> bool {
+    matches!(
+        kind,
+        "class_declaration" | "struct_declaration" | "record_declaration"
+    )
+}
+
+fn is_namespace_declaration(kind: &str) -> bool {
+    matches!(
+        kind,
+        "namespace_declaration" | "file_scoped_namespace_declaration"
+    )
+}
+
+fn node_text<'a>(node: tree_sitter::Node<'_>, source: &'a str) -> Option<&'a str> {
+    source.get(node.byte_range()).map(str::trim)
+}
+
+fn attribute_simple_base<'a>(attribute: tree_sitter::Node<'_>, source: &'a str) -> Option<&'a str> {
+    let name_node = attribute.child_by_field_name("name")?;
+    let raw = node_text(name_node, source)?;
+    let before_generic = raw.split('<').next().unwrap_or(raw).trim();
+    let simple = before_generic.rsplit('.').next().unwrap_or(before_generic).trim();
+    Some(crate::without_attribute_suffix(simple))
+}
+
+fn is_test_method(
+    method_node: tree_sitter::Node<'_>,
+    source: &str,
+    extra_test_attributes: &[&str],
+    extra_test_rows: &[u32],
+) -> bool {
+    if let Some(name_node) = method_node.child_by_field_name("name") {
+        let row = name_node.start_position().row as u32;
+        if extra_test_rows.contains(&row) {
+            return true;
+        }
+    }
+    let mut cursor = method_node.walk();
+    for child in method_node.children(&mut cursor) {
+        if child.kind() != "attribute_list" {
+            continue;
+        }
+        let mut attr_cursor = child.walk();
+        for attr in child.children(&mut attr_cursor) {
+            if attr.kind() != "attribute" {
+                continue;
+            }
+            let Some(base) = attribute_simple_base(attr, source) else {
+                continue;
+            };
+            if crate::TEST_ATTRIBUTES.contains(&base) || extra_test_attributes.contains(&base) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn type_contains_test(
+    type_node: tree_sitter::Node<'_>,
+    source: &str,
+    extra_test_attributes: &[&str],
+    extra_test_rows: &[u32],
+) -> bool {
+    if let Some(name_node) = type_node.child_by_field_name("name") {
+        let row = name_node.start_position().row as u32;
+        if extra_test_rows.contains(&row) {
+            return true;
+        }
+    }
+    let Some(body) = type_node.child_by_field_name("body") else {
+        return false;
+    };
+    let mut cursor = body.walk();
+    for member in body.children(&mut cursor) {
+        if member.kind() == "method_declaration"
+            && is_test_method(member, source, extra_test_attributes, extra_test_rows)
+        {
+            return true;
+        }
+        if is_type_declaration(member.kind())
+            && type_contains_test(member, source, extra_test_attributes, extra_test_rows)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn type_arity(type_node: tree_sitter::Node<'_>) -> usize {
+    let params = type_node.child_by_field_name("type_parameters").or_else(|| {
+        let mut cursor = type_node.walk();
+        type_node
+            .children(&mut cursor)
+            .find(|child| child.kind() == "type_parameter_list")
+    });
+    let Some(params) = params else {
+        return 0;
+    };
+    let mut cursor = params.walk();
+    params
+        .children(&mut cursor)
+        .filter(|child| child.kind() == "type_parameter")
+        .count()
+}
+
+fn qualified_type_name(
+    namespaces: &[tree_sitter::Node<'_>],
+    types: &[tree_sitter::Node<'_>],
+    source: &str,
+) -> Option<String> {
+    let mut parts = Vec::new();
+    for ns in namespaces {
+        let name_node = ns.child_by_field_name("name")?;
+        let text = node_text(name_node, source)?;
+        if !text.is_empty() {
+            parts.push(text.to_string());
+        }
+    }
+    let mut type_parts = Vec::with_capacity(types.len());
+    for ty in types {
+        let name_node = ty.child_by_field_name("name")?;
+        let name = node_text(name_node, source)?;
+        if name.is_empty() {
+            return None;
+        }
+        let arity = type_arity(*ty);
+        if arity > 0 {
+            type_parts.push(format!("{name}`{arity}"));
+        } else {
+            type_parts.push(name.to_string());
+        }
+    }
+    if type_parts.is_empty() {
+        return None;
+    }
+    let class_name = type_parts.join("+");
+    if parts.is_empty() {
+        Some(class_name)
+    } else {
+        Some(format!("{}.{class_name}", parts.join(".")))
+    }
+}
+
+/// Resolves the test target at `byte_offset` from a C# Tree-sitter syntax tree:
+/// - Inside a test method (its attributes, signature, or body) -> `TestTarget::Method`.
+/// - Inside a test class outside any test method (header, fields, helpers, blank lines) ->
+///   `TestTarget::Class`.
+/// - Outside any test class or inside a non-test class -> `None`.
+pub fn test_target_in_syntax_tree(
+    root: tree_sitter::Node<'_>,
+    source: &str,
+    byte_offset: usize,
+    extra_test_attributes: &[&str],
+    extra_test_rows: &[u32],
+) -> Option<SourceTestTarget> {
+    if source.is_empty() {
+        return None;
+    }
+    let clamped = byte_offset.min(source.len().saturating_sub(1));
+    let mut cursor_node = root.descendant_for_byte_range(clamped, clamped)?;
+
+    let mut enclosing_method = None;
+    let mut types = Vec::new();
+    let mut namespaces = Vec::new();
+
+    loop {
+        let kind = cursor_node.kind();
+        if kind == "method_declaration" && enclosing_method.is_none() {
+            enclosing_method = Some(cursor_node);
+        } else if is_type_declaration(kind) {
+            types.push(cursor_node);
+        } else if is_namespace_declaration(kind) {
+            namespaces.push(cursor_node);
+        }
+        match cursor_node.parent() {
+            Some(parent) => cursor_node = parent,
+            None => break,
+        }
+    }
+
+    types.reverse();
+    namespaces.reverse();
+
+    if namespaces.is_empty() {
+        let mut cursor = root.walk();
+        for child in root.children(&mut cursor) {
+            if child.kind() == "file_scoped_namespace_declaration" && child.start_byte() <= clamped
+            {
+                namespaces.push(child);
+            }
+        }
+    }
+
+    if types.is_empty() {
+        return None;
+    }
+
+    if let Some(method_node) = enclosing_method
+        && is_test_method(method_node, source, extra_test_attributes, extra_test_rows)
+        && let Some(class_fqn) = qualified_type_name(&namespaces, &types, source)
+        && let Some(name_node) = method_node.child_by_field_name("name")
+        && let Some(method_name) = node_text(name_node, source)
+        && !method_name.is_empty()
+    {
+        return Some(SourceTestTarget {
+            target: TestTarget::Method {
+                fully_qualified_name: format!("{class_fqn}.{method_name}"),
+            },
+            row: name_node.start_position().row as u32,
+        });
+    }
+
+    for index in (0..types.len()).rev() {
+        if type_contains_test(
+            types[index],
+            source,
+            extra_test_attributes,
+            extra_test_rows,
+        ) && let Some(class_fqn) = qualified_type_name(&namespaces, &types[..=index], source)
+            && let Some(name_node) = types[index].child_by_field_name("name")
+        {
+            return Some(SourceTestTarget {
+                target: TestTarget::Class {
+                    fully_qualified_name: class_fqn,
+                },
+                row: name_node.start_position().row as u32,
+            });
+        }
+    }
+
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
@@ -877,5 +1120,253 @@ mod tests {
             assert!(method.selection_start > method.start);
             assert!(method.selection_start <= method.end);
         }
+    }
+
+    fn parse_csharp(source: &str) -> tree_sitter::Tree {
+        let mut parser = tree_sitter::Parser::new();
+        parser
+            .set_language(&tree_sitter_c_sharp::LANGUAGE.into())
+            .expect("c_sharp grammar");
+        parser.parse(source, None).expect("parse")
+    }
+
+    fn offset_of(source: &str, needle: &str) -> usize {
+        assert_eq!(
+            source.matches(needle).count(),
+            1,
+            "needle must be unique: {needle}"
+        );
+        source.find(needle).expect("needle present")
+    }
+
+    fn resolve_at(
+        source: &str,
+        needle: &str,
+        extra_attributes: &[&str],
+        extra_rows: &[u32],
+    ) -> Option<SourceTestTarget> {
+        let tree = parse_csharp(source);
+        test_target_in_syntax_tree(
+            tree.root_node(),
+            source,
+            offset_of(source, needle),
+            extra_attributes,
+            extra_rows,
+        )
+    }
+
+    #[test]
+    fn syntax_tree_target_distinguishes_test_methods_and_classes() {
+        let source = r#"using Xunit;
+
+namespace VendorSmart.Core.Api.UnitTest.Common;
+
+public class AuthorizationStoreTest
+{
+    private readonly string _field = "x";
+
+    public AuthorizationStoreTest()
+    {
+        var init = 1;
+    }
+
+    private void HelperMethod()
+    {
+        var helperVar = 2;
+    }
+
+    [Fact]
+    public void ShouldPass_WhenValid()
+    {
+        var localVar = 3;
+        void LocalHelper()
+        {
+            var nested = 4;
+        }
+        LocalHelper();
+    }
+
+    [Theory]
+    [InlineData(1)]
+    public void ShouldPass_WithTheory(int value)
+    {
+        var ok = value > 0;
+    }
+}
+"#;
+        // Outside class
+        assert_eq!(resolve_at(source, "using Xunit;", &[], &[]), None);
+
+        // Class header, field, constructor, helper method -> Class target
+        for needle in [
+            "public class AuthorizationStoreTest",
+            "_field",
+            "var init = 1;",
+            "HelperMethod",
+            "var helperVar = 2;",
+        ] {
+            let resolved = resolve_at(source, needle, &[], &[]).expect(needle);
+            assert_eq!(
+                resolved,
+                SourceTestTarget {
+                    target: TestTarget::Class {
+                        fully_qualified_name:
+                            "VendorSmart.Core.Api.UnitTest.Common.AuthorizationStoreTest"
+                                .to_string(),
+                    },
+                    row: 4,
+                },
+                "needle: {needle}"
+            );
+        }
+
+        // Test attribute, signature, body, local function -> Method target
+        for needle in [
+            "[Fact]",
+            "ShouldPass_WhenValid",
+            "var localVar = 3;",
+            "var nested = 4;",
+        ] {
+            let resolved = resolve_at(source, needle, &[], &[]).expect(needle);
+            assert_eq!(
+                resolved,
+                SourceTestTarget {
+                    target: TestTarget::Method {
+                        fully_qualified_name:
+                            "VendorSmart.Core.Api.UnitTest.Common.AuthorizationStoreTest.ShouldPass_WhenValid"
+                                .to_string(),
+                    },
+                    row: 19,
+                },
+                "needle: {needle}"
+            );
+        }
+
+        let theory = resolve_at(source, "var ok = value > 0;", &[], &[]).expect("theory");
+        assert_eq!(
+            theory,
+            SourceTestTarget {
+                target: TestTarget::Method {
+                    fully_qualified_name:
+                        "VendorSmart.Core.Api.UnitTest.Common.AuthorizationStoreTest.ShouldPass_WithTheory"
+                            .to_string(),
+                },
+                row: 31,
+            }
+        );
+    }
+
+    #[test]
+    fn syntax_tree_target_handles_primary_constructors_nested_generic_and_custom_attributes() {
+        let source = r#"namespace Outer.Ns
+{
+    public class GenericTests<T, U>(int dep) : BaseTests(dep)
+    {
+        [LoadTestFact]
+        public void CustomTest()
+        {
+            var x = dep;
+        }
+
+        public class NestedTests
+        {
+            [Fact]
+            public void InnerTest()
+            {
+                var y = 1;
+            }
+        }
+
+        public class NonTestInner
+        {
+            public void Helper() {}
+        }
+    }
+}
+"#;
+        // Primary constructor parameter on class header -> Class target with arity `2
+        let on_class = resolve_at(source, "BaseTests(dep)", &["LoadTestFact"], &[]).expect("class");
+        assert_eq!(
+            on_class.target,
+            TestTarget::Class {
+                fully_qualified_name: "Outer.Ns.GenericTests`2".to_string(),
+            }
+        );
+
+        // Custom attribute matched via extra_attributes
+        let custom = resolve_at(source, "var x = dep;", &["LoadTestFact"], &[]).expect("custom");
+        assert_eq!(
+            custom.target,
+            TestTarget::Method {
+                fully_qualified_name: "Outer.Ns.GenericTests`2.CustomTest".to_string(),
+            }
+        );
+
+        // Custom attribute matched via extra_rows (e.g. Roslyn code lens row)
+        let by_row = resolve_at(source, "var x = dep;", &[], &[5]).expect("by_row");
+        assert_eq!(by_row.target, custom.target);
+
+        // Inside NestedTests method -> Outer+NestedTests.InnerTest
+        let inner_method = resolve_at(source, "var y = 1;", &[], &[]).expect("inner_method");
+        assert_eq!(
+            inner_method.target,
+            TestTarget::Method {
+                fully_qualified_name: "Outer.Ns.GenericTests`2+NestedTests.InnerTest".to_string(),
+            }
+        );
+
+        // Inside NestedTests header -> Outer+NestedTests
+        let inner_class = resolve_at(source, "NestedTests", &[], &[]).expect("inner_class");
+        assert_eq!(
+            inner_class.target,
+            TestTarget::Class {
+                fully_qualified_name: "Outer.Ns.GenericTests`2+NestedTests".to_string(),
+            }
+        );
+
+        // Inside NonTestInner walks up to enclosing test class GenericTests`2
+        let non_test_inner = resolve_at(source, "Helper()", &["LoadTestFact"], &[]).expect("outer");
+        assert_eq!(
+            non_test_inner.target,
+            TestTarget::Class {
+                fully_qualified_name: "Outer.Ns.GenericTests`2".to_string(),
+            }
+        );
+    }
+
+    #[test]
+    fn syntax_tree_target_handles_inherited_lens_row_and_non_test_class() {
+        let inherited = r#"namespace App.Tests;
+
+public class DerivedTests : BaseTests
+{
+    public void Helper() {}
+}
+"#;
+        // Without code lens row -> None (plain class without test attributes)
+        assert_eq!(resolve_at(inherited, "Helper()", &[], &[]), None);
+        // With Roslyn code lens row on class declaration line -> Class target
+        let with_lens = resolve_at(inherited, "Helper()", &[], &[2]).expect("inherited lens");
+        assert_eq!(
+            with_lens.target,
+            TestTarget::Class {
+                fully_qualified_name: "App.Tests.DerivedTests".to_string(),
+            }
+        );
+
+        let controller = r#"namespace App.Api;
+
+[ApiController]
+public class TicketsController
+{
+    [HttpGet]
+    public void GetTicket()
+    {
+        var x = 1;
+    }
+}
+"#;
+        assert_eq!(resolve_at(controller, "var x = 1;", &[], &[]), None);
+        assert_eq!(resolve_at(controller, "TicketsController", &[], &[]), None);
     }
 }

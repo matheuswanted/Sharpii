@@ -1,22 +1,25 @@
-use std::path::PathBuf;
+use std::{path::PathBuf, rc::Rc};
 
 use anyhow::{Context as _, Result, anyhow};
 use dap::{DapRegistry, debugger_settings::DebuggerSettings};
 use dotnet::{
     SourcePosition, SourceSymbol, SourceSymbolKind, TestTarget, nearest_project,
-    test_target_with_row,
+    test_target_in_syntax_tree, test_target_with_row,
 };
-use editor::{ClientCommandRequest, Editor};
-use gpui::{App, AsyncWindowContext, Context, Entity, SharedString, Window};
+use editor::{
+    ClientCommandRequest, ContextMenuRequest, CustomContextMenuEntry, Editor,
+};
+use gpui::{Action as _, App, AsyncWindowContext, Context, Entity, SharedString, Window};
 use language::{Buffer, SymbolKind};
 use project::{DocumentSymbol, Project, WorktreeId};
 use settings::{DotnetDebugAdapter, Settings as _};
 use task::{DebugScenario, SaveStrategy, ShellKind};
 use terminal::{TaskStatus, Terminal};
+use text::ToOffset as _;
 use util::get_system_shell;
 use workspace::{Toast, Workspace, notifications::NotificationId};
 
-use crate::test_panel::{RunRequest, TestPanel};
+use crate::test_panel::{DebugTestAtCursor, RunRequest, RunTestAtCursor, TestPanel};
 
 const TEST_COMMAND: &str = "dotnet.test.run";
 
@@ -111,20 +114,28 @@ pub(crate) fn run_test_at(
             }
             .await;
             if let Err(error) = result {
-                log::error!("dotnet test lens: {error:#}");
-                workspace.update(cx, |workspace, cx| {
-                    workspace.show_toast(
-                        Toast::new(
-                            NotificationId::unique::<TestLensError>(),
-                            format!("{error:#}"),
-                        )
-                        .autohide(),
-                        cx,
-                    );
-                });
+                show_test_error(&workspace, &error, cx);
             }
         })
         .detach();
+}
+
+fn show_test_error(
+    workspace: &Entity<Workspace>,
+    error: &anyhow::Error,
+    cx: &mut AsyncWindowContext,
+) {
+    log::error!("dotnet test lens: {error:#}");
+    workspace.update(cx, |workspace, cx| {
+        workspace.show_toast(
+            Toast::new(
+                NotificationId::unique::<TestLensError>(),
+                format!("{error:#}"),
+            )
+            .autohide(),
+            cx,
+        );
+    });
 }
 
 /// The `RunTestAtCursor` and `DebugTestAtCursor` actions: the test the cursor of the active editor
@@ -218,17 +229,12 @@ fn cursor_of_active_editor(
     ))
 }
 
-async fn run_or_debug(
+async fn execute_resolved_test(
     workspace: &Entity<Workspace>,
-    buffer: &Entity<Buffer>,
-    position: SourcePosition,
-    symbols: &[DocumentSymbol],
+    resolved: ResolvedTest,
     debug: bool,
     cx: &mut AsyncWindowContext,
 ) -> Result<()> {
-    let resolved = workspace.read_with(cx, |workspace, cx| {
-        resolve_test_run(workspace, buffer.read(cx), position, symbols, cx)
-    })?;
     if debug {
         cx.update(|_, cx| installed_debug_adapter(cx))??;
     }
@@ -252,8 +258,42 @@ async fn run_or_debug(
     Ok(())
 }
 
+async fn run_or_debug(
+    workspace: &Entity<Workspace>,
+    buffer: &Entity<Buffer>,
+    position: SourcePosition,
+    symbols: &[DocumentSymbol],
+    debug: bool,
+    cx: &mut AsyncWindowContext,
+) -> Result<()> {
+    let resolved = workspace.read_with(cx, |workspace, cx| {
+        resolve_test_run(workspace, buffer.read(cx), position, symbols, cx)
+    })?;
+    execute_resolved_test(workspace, resolved, debug, cx).await
+}
+
+fn launch_resolved(
+    workspace: &Entity<Workspace>,
+    resolved: ResolvedTest,
+    debug: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let workspace = workspace.clone();
+    window
+        .spawn(cx, async move |cx| {
+            workspace.update(cx, |workspace, cx| {
+                workspace.dismiss_toast(&NotificationId::unique::<TestLensError>(), cx);
+            });
+            if let Err(error) = execute_resolved_test(&workspace, resolved, debug, cx).await {
+                show_test_error(&workspace, &error, cx);
+            }
+        })
+        .detach();
+}
+
 /// The test a lens stands for and where it is.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct ResolvedTest {
     target: TestTarget,
     /// The project file relative to the worktree, `/` separators: how the Tests panel names it.
@@ -279,21 +319,14 @@ impl ResolvedTest {
     }
 }
 
-fn resolve_test_run(
-    workspace: &Workspace,
+fn find_project_for_buffer(
+    project: &Entity<Project>,
     buffer: &Buffer,
-    position: SourcePosition,
-    symbols: &[DocumentSymbol],
     cx: &App,
-) -> Result<ResolvedTest> {
-    let symbols: Vec<SourceSymbol> = symbols.iter().map(source_symbol).collect();
-    let (target, row) =
-        test_target_with_row(&symbols, position).context("No test found at this code lens")?;
-
+) -> Result<(String, WorktreeId, PathBuf)> {
     let file = buffer.file().context("The buffer has no file")?;
     let worktree_id = file.worktree_id(cx);
-    let worktree = workspace
-        .project()
+    let worktree = project
         .read(cx)
         .worktree_for_id(worktree_id, cx)
         .context("The file is outside every worktree")?;
@@ -306,13 +339,118 @@ fn resolve_test_run(
     let file_path = file.path().as_unix_str();
     let project_path = nearest_project(file_path, &project_paths)
         .with_context(|| format!("No .csproj found above {file_path}"))?;
+    Ok((
+        project_path.to_string(),
+        worktree_id,
+        snapshot.abs_path().join(file_path),
+    ))
+}
+
+fn resolve_test_run(
+    workspace: &Workspace,
+    buffer: &Buffer,
+    position: SourcePosition,
+    symbols: &[DocumentSymbol],
+    cx: &App,
+) -> Result<ResolvedTest> {
+    let symbols: Vec<SourceSymbol> = symbols.iter().map(source_symbol).collect();
+    let (target, row) =
+        test_target_with_row(&symbols, position).context("No test found at this code lens")?;
+    let (project, worktree_id, file) = find_project_for_buffer(workspace.project(), buffer, cx)?;
     Ok(ResolvedTest {
         target,
-        project: project_path.to_string(),
+        project,
         worktree_id,
-        file: snapshot.abs_path().join(file_path),
+        file,
         row,
     })
+}
+
+/// Contributes `Run Test` / `Debug Test` (inside a test method) or `Run All Tests` / `Debug All
+/// Tests` (inside a test class outside any test method) to C# editor right-click menus.
+pub(crate) fn context_menu_entries(
+    request: &ContextMenuRequest<'_>,
+    cx: &App,
+) -> Vec<CustomContextMenuEntry> {
+    let Some(workspace) = request.workspace else {
+        return Vec::new();
+    };
+    let buffer = request.buffer.read(cx);
+    if !buffer
+        .language()
+        .is_some_and(|language| language.name().as_ref() == editor::CSHARP_LANGUAGE_NAME)
+    {
+        return Vec::new();
+    }
+    let snapshot = buffer.snapshot();
+    if snapshot.is_empty() {
+        return Vec::new();
+    }
+    let offset = request.position.to_offset(&snapshot);
+    let lookup_offset = offset.min(snapshot.len().saturating_sub(1));
+    let Some(layer) = snapshot.syntax_layer_at(lookup_offset) else {
+        return Vec::new();
+    };
+    if layer.language.name().as_ref() != editor::CSHARP_LANGUAGE_NAME {
+        return Vec::new();
+    }
+
+    let extra_test_rows: Vec<u32> = request
+        .code_lens_commands
+        .iter()
+        .filter(|(command, _)| command.as_ref() == TEST_COMMAND)
+        .map(|(_, row)| *row)
+        .collect();
+    let panel = workspace.read(cx).panel::<TestPanel>(cx);
+    let discovered_spellings = panel
+        .as_ref()
+        .map(|panel| panel.read(cx).discovered_attribute_spellings().to_vec())
+        .unwrap_or_default();
+    let extra_attributes: Vec<&str> = discovered_spellings.iter().map(String::as_str).collect();
+
+    let source = snapshot.text();
+    let Some(source_target) = test_target_in_syntax_tree(
+        layer.node(),
+        &source,
+        offset,
+        &extra_attributes,
+        &extra_test_rows,
+    ) else {
+        return Vec::new();
+    };
+    let Ok((project, worktree_id, file)) = find_project_for_buffer(request.project, buffer, cx)
+    else {
+        return Vec::new();
+    };
+
+    let (run_label, debug_label) = match source_target.target {
+        TestTarget::Method { .. } => ("Run Test", "Debug Test"),
+        TestTarget::Class { .. } => ("Run All Tests", "Debug All Tests"),
+    };
+    let resolved = ResolvedTest {
+        target: source_target.target,
+        project,
+        worktree_id,
+        file,
+        row: source_target.row,
+    };
+
+    let make_entry = |label: &'static str, action: Box<dyn gpui::Action>, debug: bool| {
+        let workspace = workspace.clone();
+        let resolved = resolved.clone();
+        CustomContextMenuEntry {
+            label: label.into(),
+            action: Some(action),
+            handler: Rc::new(move |window, cx| {
+                launch_resolved(&workspace, resolved.clone(), debug, window, cx);
+            }),
+        }
+    };
+
+    vec![
+        make_entry(run_label, RunTestAtCursor.boxed_clone(), false),
+        make_entry(debug_label, DebugTestAtCursor.boxed_clone(), true),
+    ]
 }
 
 /// The kind of the shell that will run a task: the remote shell for a remote project, else the

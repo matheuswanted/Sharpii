@@ -386,6 +386,7 @@ pub struct TestPanel {
 }
 
 pub fn init(cx: &mut App) {
+    editor::register_context_menu_contributor(crate::test_lens::context_menu_entries, cx);
     cx.observe_new(|workspace: &mut Workspace, _, _| {
         workspace.register_action(|workspace, _: &ToggleFocus, window, cx| {
             workspace.toggle_panel_focus::<TestPanel>(window, cx);
@@ -575,6 +576,10 @@ impl TestPanel {
         self.solution
             .as_ref()
             .is_some_and(|solution| !solution.projects.is_empty())
+    }
+
+    pub(crate) fn discovered_attribute_spellings(&self) -> &[String] {
+        &self.source.spellings
     }
 
     fn is_running(&self) -> bool {

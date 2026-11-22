@@ -88,8 +88,8 @@ pub use test_run::{
 };
 pub use test_source::find_declaration_in_text;
 pub use test_target::{
-    SourcePosition, SourceSymbol, SourceSymbolKind, TestTarget, nearest_project, process_ids,
-    test_target_at, test_target_with_row,
+    SourcePosition, SourceSymbol, SourceSymbolKind, SourceTestTarget, TestTarget, nearest_project,
+    process_ids, test_target_at, test_target_in_syntax_tree, test_target_with_row,
 };
 pub use test_transcript::{
     MAX_DETAILED_FAILURES, MAX_LISTED_ROWS, OUTPUT_TAIL_LINES, PathDisplay, TranscriptLeaf,
