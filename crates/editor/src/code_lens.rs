@@ -294,6 +294,32 @@ fn try_show_references(
 }
 
 impl Editor {
+    // dotnet-fork: returns each resolved code lens command name and 0-based buffer row in `buffer_id`.
+    pub(super) fn code_lens_commands_for_buffer(
+        &self,
+        buffer_id: BufferId,
+        buffer_snapshot: &language::BufferSnapshot,
+    ) -> Vec<(SharedString, u32)> {
+        let Some(actions) = self
+            .code_lens
+            .as_ref()
+            .and_then(|state| state.actions.get(&buffer_id))
+        else {
+            return Vec::new();
+        };
+        actions
+            .values()
+            .filter_map(|action| {
+                let project::LspAction::CodeLens(lens) = &action.lsp_action else {
+                    return None;
+                };
+                let command = lens.command.as_ref()?;
+                let row = text::ToPoint::to_point(&action.range.start, buffer_snapshot).row;
+                Some((SharedString::from(command.command.as_str()), row))
+            })
+            .collect()
+    }
+
     pub(super) fn refresh_code_lenses(
         &mut self,
         for_buffer: Option<BufferId>,

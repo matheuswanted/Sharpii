@@ -213,7 +213,10 @@ use lsp::{
 use markdown::Markdown;
 use mouse_context_menu::MouseContextMenu;
 // dotnet-fork:
-pub use mouse_context_menu::CSHARP_LANGUAGE_NAME;
+pub use mouse_context_menu::{
+    CSHARP_LANGUAGE_NAME, ContextMenuRequest, CustomContextMenuEntry,
+    register_context_menu_contributor,
+};
 use movement::TextLayoutDetails;
 use multi_buffer::{
     ExcerptBoundaryInfo, ExpandExcerptDirection, MultiBufferDiffHunk, MultiBufferPoint,

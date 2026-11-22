@@ -2254,3 +2254,256 @@ async fn single_clicking_a_row_opens_details_without_stealing_panel_focus(
         .update_in(cx, |panel, window, _| panel.focus_handle.is_focused(window));
     assert!(panel_focused, "single-clicking keeps focus in Test Explorer");
 }
+
+async fn setup_csharp_editor<'a>(
+    cx: &'a mut TestAppContext,
+    scripts: Vec<Script>,
+    tree: serde_json::Value,
+    abs_file: &str,
+) -> (Harness, &'a mut VisualTestContext) {
+    let (harness, cx) = setup_with(cx, Setup::new(scripts).tree(tree)).await;
+    let registry = harness
+        .project
+        .read_with(cx, |project, _| project.languages().clone());
+    registry.add(Arc::new(Language::new(
+        LanguageConfig {
+            name: "CSharp".into(),
+            matcher: Arc::new(LanguageMatcher {
+                path_suffixes: vec!["cs".into()],
+                ..LanguageMatcher::default()
+            }),
+            ..LanguageConfig::default()
+        },
+        Some(tree_sitter_c_sharp::LANGUAGE.into()),
+    )));
+    harness
+        .workspace
+        .update_in(cx, |workspace, window, cx| {
+            workspace.open_abs_path(
+                PathBuf::from(abs_file),
+                workspace::OpenOptions::default(),
+                window,
+                cx,
+            )
+        })
+        .await
+        .expect("file opens");
+    cx.run_until_parked();
+    (harness, cx)
+}
+
+fn open_context_menu_at(harness: &Harness, needle: &str, cx: &mut VisualTestContext) {
+    harness.workspace.update_in(cx, |workspace, window, cx| {
+        let editor = workspace
+            .active_item_as::<Editor>(cx)
+            .expect("active editor");
+        window.focus(&editor.focus_handle(cx), cx);
+        editor.update(cx, |editor, cx| {
+            let text = editor.buffer().read(cx).snapshot(cx).text();
+            let offset = editor::MultiBufferOffset(text.find(needle).expect("needle in buffer"));
+            editor.change_selections(Default::default(), window, cx, |selections| {
+                selections.select_ranges([offset..offset]);
+            });
+        });
+        window.dispatch_action(editor::actions::OpenContextMenu.boxed_clone(), cx);
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+async fn context_menu_in_test_method_offers_run_and_debug_for_that_method(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|cx| {
+        dap::DapRegistry::global(cx).add_adapter(Arc::new(AdapterStandIn("sharpdbg")));
+    });
+    let (harness, cx) = setup_csharp_editor(
+        cx,
+        vec![
+            Script::printing(PHONE_CONSOLE).with_trx(PHONE_TRX),
+            Script::printing(UNIT_LIST),
+            Script::printing(PHONE_CONSOLE).with_trx(PHONE_TRX),
+            Script::printing(UNIT_LIST),
+        ],
+        lens_tree(),
+        LENS_FILE,
+    )
+    .await;
+
+    open_context_menu_at(
+        &harness,
+        "var once = PhoneNumberUtils.ToCanonical",
+        cx,
+    );
+
+    let run_bounds = cx
+        .debug_bounds("MENU_ITEM-Run Test")
+        .expect("Run Test menu item rendered");
+    assert!(cx.debug_bounds("MENU_ITEM-Debug Test").is_some());
+    assert!(cx.debug_bounds("MENU_ITEM-Run All Tests").is_none());
+    assert!(cx.debug_bounds("MENU_ITEM-Debug All Tests").is_none());
+
+    cx.simulate_click(run_bounds.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+
+    let runs = only_runs(&harness);
+    assert_eq!(runs.len(), 1);
+    assert_eq!(
+        filter_of(&runs[0]),
+        Some(format!("FullyQualifiedName={PHONE_CLASS}.{IDEMPOTENT}"))
+    );
+
+    open_context_menu_at(
+        &harness,
+        "var once = PhoneNumberUtils.ToCanonical",
+        cx,
+    );
+    let debug_bounds = cx
+        .debug_bounds("MENU_ITEM-Debug Test")
+        .expect("Debug Test menu item rendered");
+    cx.simulate_click(debug_bounds.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+
+    let runs = only_runs(&harness);
+    assert_eq!(runs.len(), 2);
+    assert_eq!(
+        filter_of(&runs[1]),
+        Some(format!("FullyQualifiedName={PHONE_CLASS}.{IDEMPOTENT}"))
+    );
+    assert_eq!(
+        runs[1]
+            .environment
+            .get("VSTEST_HOST_DEBUG")
+            .map(String::as_str),
+        Some("1")
+    );
+}
+
+#[gpui::test]
+async fn context_menu_in_test_class_offers_run_and_debug_all_tests_for_the_class(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|cx| {
+        dap::DapRegistry::global(cx).add_adapter(Arc::new(AdapterStandIn("sharpdbg")));
+    });
+    let class_source = r#"using Xunit;
+
+namespace Sample.Tests;
+
+public class ClassScopeTest
+{
+    private readonly int _seed = 1;
+
+    private void HelperMethod()
+    {
+        var helper = _seed;
+    }
+
+    [Fact]
+    public void FirstTest()
+    {
+        HelperMethod();
+    }
+}
+"#;
+    let tree = json!({
+        "App.slnx": SOLUTION,
+        "tests": { "Tests": {
+            "Tests.csproj": TEST_PROJECT,
+            "ClassScopeTest.cs": class_source,
+        } },
+    });
+    let file = path!("/root/tests/Tests/ClassScopeTest.cs");
+    let (harness, cx) = setup_csharp_editor(
+        cx,
+        vec![
+            Script::printing(PHONE_CONSOLE).with_trx(PHONE_TRX),
+            Script::printing(UNIT_LIST),
+            Script::printing(PHONE_CONSOLE).with_trx(PHONE_TRX),
+            Script::printing(UNIT_LIST),
+        ],
+        tree,
+        file,
+    )
+    .await;
+
+    // On class declaration line -> Run All Tests | Debug All Tests
+    open_context_menu_at(&harness, "public class ClassScopeTest", cx);
+    assert!(cx.debug_bounds("MENU_ITEM-Run All Tests").is_some());
+    assert!(cx.debug_bounds("MENU_ITEM-Debug All Tests").is_some());
+    assert!(cx.debug_bounds("MENU_ITEM-Run Test").is_none());
+
+    // Inside a non-test helper method of the test class -> Run All Tests | Debug All Tests
+    open_context_menu_at(&harness, "var helper = _seed;", cx);
+    let run_all_bounds = cx
+        .debug_bounds("MENU_ITEM-Run All Tests")
+        .expect("Run All Tests menu item rendered");
+    assert!(cx.debug_bounds("MENU_ITEM-Debug All Tests").is_some());
+    assert!(cx.debug_bounds("MENU_ITEM-Run Test").is_none());
+
+    cx.simulate_click(run_all_bounds.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+
+    let runs = only_runs(&harness);
+    assert_eq!(runs.len(), 1);
+    assert_eq!(
+        filter_of(&runs[0]),
+        Some("FullyQualifiedName~Sample.Tests.ClassScopeTest.|FullyQualifiedName~Sample.Tests.ClassScopeTest+".to_string())
+    );
+
+    open_context_menu_at(&harness, "private readonly int _seed = 1;", cx);
+    let debug_all_bounds = cx
+        .debug_bounds("MENU_ITEM-Debug All Tests")
+        .expect("Debug All Tests menu item rendered");
+    cx.simulate_click(debug_all_bounds.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+
+    let runs = only_runs(&harness);
+    assert_eq!(runs.len(), 2);
+    assert_eq!(
+        filter_of(&runs[1]),
+        Some("FullyQualifiedName~Sample.Tests.ClassScopeTest.|FullyQualifiedName~Sample.Tests.ClassScopeTest+".to_string())
+    );
+    assert_eq!(
+        runs[1]
+            .environment
+            .get("VSTEST_HOST_DEBUG")
+            .map(String::as_str),
+        Some("1")
+    );
+}
+
+#[gpui::test]
+async fn context_menu_in_non_test_csharp_class_adds_no_test_actions(cx: &mut TestAppContext) {
+    let controller = r#"namespace App.Endpoints;
+
+public class TicketsController
+{
+    public void GetTicket()
+    {
+        var id = 1;
+    }
+}
+"#;
+    let tree = json!({
+        "App.slnx": SOLUTION,
+        "tests": { "Tests": {
+            "Tests.csproj": TEST_PROJECT,
+            "TicketsController.cs": controller,
+        } },
+    });
+    let (harness, cx) = setup_csharp_editor(
+        cx,
+        Vec::new(),
+        tree,
+        path!("/root/tests/Tests/TicketsController.cs"),
+    )
+    .await;
+
+    open_context_menu_at(&harness, "var id = 1;", cx);
+    assert!(cx.debug_bounds("MENU_ITEM-Copy").is_some());
+    assert!(cx.debug_bounds("MENU_ITEM-Run Test").is_none());
+    assert!(cx.debug_bounds("MENU_ITEM-Debug Test").is_none());
+    assert!(cx.debug_bounds("MENU_ITEM-Run All Tests").is_none());
+    assert!(cx.debug_bounds("MENU_ITEM-Debug All Tests").is_none());
+}
