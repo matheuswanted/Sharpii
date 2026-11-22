@@ -2512,6 +2512,10 @@
       "language_servers": ["roslyn", "!csharp-ls", "!omnisharp", "..."],
       // dotnet-fork:
       "debugger_gutter_drag": true,
+      // dotnet-fork:
+      "inlay_hints": {
+        "show_value_hints": false,
+      },
     },
     "CSS": {
       "prettier": {
@@ -2819,6 +2823,15 @@
   },
   // LSP Specific settings.
   "lsp": {
+    // dotnet-fork:
+    "roslyn": {
+      "settings": {
+        "csharp|code_lens": {
+          "dotnet_enable_tests_code_lens": true,
+          "dotnet_enable_references_code_lens": false,
+        },
+      },
+    },
     // Specify the LSP name as a key here.
     // "rust-analyzer": {
     //     // A special flag for rust-analyzer integration, to use server-provided tasks

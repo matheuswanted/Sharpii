@@ -4489,6 +4489,230 @@ async fn debug_tests_of_a_project_starts_the_debugger(cx: &mut TestAppContext) {
     );
 }
 
+#[gpui::test]
+async fn repeat_run_without_edits_uses_no_build_until_source_edit(
+    cx: &mut TestAppContext,
+) {
+    let make_run = || {
+        Script {
+            lines: progress_lines(PHONE_CONSOLE, 13),
+            ..Script::default()
+        }
+        .with_trx(PHONE_TRX)
+    };
+    let (harness, cx) = setup_open(
+        cx,
+        vec![
+            Script::printing(UNIT_LIST),
+            make_run(),
+            Script::printing(UNIT_LIST),
+            make_run(),
+            Script::printing(UNIT_LIST),
+            make_run(),
+            Script::printing(UNIT_LIST),
+        ],
+    )
+    .await;
+
+    // 1st run builds.
+    harness.run_selection(&phone_class(), false, cx);
+    let launched_after_first = harness.launched();
+    assert_eq!(launched_after_first.len(), 3);
+    assert!(!launched_after_first[1].arguments.contains(&"--no-build".to_string()));
+
+    // 2nd run with no edits uses `--no-build`.
+    harness.run_selection(&phone_class(), false, cx);
+    let launched_after_second = harness.launched();
+    assert_eq!(launched_after_second.len(), 5);
+    assert!(launched_after_second[3].arguments.contains(&"--no-build".to_string()));
+
+    // Dirtying an opened .cs buffer invalidates `built_projects` so 3rd run builds again.
+    let cs_path = harness
+        .project
+        .read_with(cx, |project, cx| {
+            project.find_project_path(path!("tests/Tests/Utils/PhoneNumberUtilsTest.cs"), cx)
+        })
+        .expect("cs project path");
+    let buffer = harness
+        .project
+        .update(cx, |project, cx| project.open_buffer(cs_path, cx))
+        .await
+        .expect("open cs buffer");
+    buffer.update(cx, |buffer, cx| {
+        buffer.edit([(0..0, "// edit\n")], None, cx);
+    });
+    cx.run_until_parked();
+
+    harness.run_selection(&phone_class(), false, cx);
+    let launched_after_edit = harness.launched();
+    assert_eq!(launched_after_edit.len(), 7);
+    assert!(!launched_after_edit[5].arguments.contains(&"--no-build".to_string()));
+}
+
+#[gpui::test]
+async fn fresh_assets_use_no_restore_and_netsdk1004_retries_with_full_restore(
+    cx: &mut TestAppContext,
+) {
+    let restore_error = Script {
+        lines: vec![
+            "error NETSDK1004: Assets file '/root/tests/Tests/obj/project.assets.json' not found. Run a NuGet package restore to generate this file.".to_string(),
+        ],
+        exit_code: Some(1),
+        ..Script::default()
+    };
+    let success_run = Script {
+        lines: progress_lines(PHONE_CONSOLE, 13),
+        ..Script::default()
+    }
+    .with_trx(PHONE_TRX);
+    let (harness, cx) = setup_open(
+        cx,
+        vec![
+            Script::printing(UNIT_LIST),
+            restore_error,
+            success_run,
+            Script::printing(UNIT_LIST),
+        ],
+    )
+    .await;
+    // Write a fresh obj/project.assets.json inside Tests/.
+    let assets_path = PathBuf::from(path!("/root/tests/Tests/obj/project.assets.json"));
+    harness
+        .fs
+        .create_dir(&PathBuf::from(path!("/root/tests/Tests/obj")))
+        .await
+        .unwrap();
+    harness
+        .fs
+        .write(&assets_path, b"{}".as_slice())
+        .await
+        .unwrap();
+
+    harness.run_selection(&phone_class(), false, cx);
+    let launched = harness.launched();
+    assert_eq!(launched.len(), 4, "list, --no-restore attempt, full retry, relist");
+    assert!(launched[1].arguments.contains(&"--no-restore".to_string()));
+    assert!(!launched[2].arguments.contains(&"--no-restore".to_string()));
+    assert!(!launched[2].arguments.contains(&"--no-build".to_string()));
+}
+
+#[gpui::test]
+async fn double_clicking_row_jumps_to_source_and_preserves_expandable_toggle_state(
+    cx: &mut TestAppContext,
+) {
+    let (harness, cx) = setup_open(cx, vec![Script::printing(UNIT_LIST)]).await;
+    let class_key = phone_class();
+    let class_index = harness.panel.update_in(cx, |panel, window, cx| {
+        assert!(panel.reveal(&class_key, window, cx), "class revealed");
+        panel.ensure_rows(cx);
+        panel
+            .rows
+            .iter()
+            .position(|row| row.key == class_key)
+            .expect("class row is visible")
+    });
+    cx.run_until_parked();
+    let initially_expanded = harness
+        .panel
+        .read_with(cx, |panel, _| panel.expanded.contains(&class_key));
+    let selector: &'static str = Box::leak(format!("test-row-{class_index}").into_boxed_str());
+    let position = cx
+        .debug_bounds(selector)
+        .expect("class row bounds")
+        .center();
+    for click_count in [1usize, 2usize] {
+        cx.simulate_event(gpui::MouseDownEvent {
+            position,
+            modifiers: gpui::Modifiers::none(),
+            button: gpui::MouseButton::Left,
+            click_count,
+            first_mouse: false,
+        });
+        cx.simulate_event(gpui::MouseUpEvent {
+            position,
+            modifiers: gpui::Modifiers::none(),
+            button: gpui::MouseButton::Left,
+            click_count,
+        });
+    }
+    cx.run_until_parked();
+    assert_eq!(
+        harness
+            .panel
+            .read_with(cx, |panel, _| panel.expanded.contains(&class_key)),
+        initially_expanded,
+        "double-clicking an expandable class row restores its expand state"
+    );
+    assert_eq!(
+        cursor_of_active_editor(&harness, cx),
+        Some((
+            PathBuf::from(path!("/root/tests/Tests/Utils/PhoneNumberUtilsTest.cs")),
+            6,
+            13
+        ))
+    );
+}
+
+#[gpui::test]
+async fn launch_run_sets_immediate_starting_log_before_process_output(cx: &mut TestAppContext) {
+    let (run, release) = Script {
+        lines: progress_lines(PHONE_CONSOLE, 13),
+        ..Script::default()
+    }
+    .with_trx(PHONE_TRX)
+    .until_released();
+    let (harness, cx) = setup_open(
+        cx,
+        vec![
+            Script::printing(UNIT_LIST),
+            run,
+            Script::printing(UNIT_LIST),
+        ],
+    )
+    .await;
+    harness.panel.update_in(cx, |panel, window, cx| {
+        let log_before = panel.log_of(TEST_PROJECT_PATH).is_some();
+        assert!(!log_before);
+        panel.start_run(RunRequest::Row(phone_class()), false, window, cx);
+        let log = panel
+            .log_of(TEST_PROJECT_PATH)
+            .expect("placeholder log populated immediately");
+        assert!(!log.lines.is_empty());
+    });
+    release.send(()).ok();
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+async fn narrow_panel_marks_long_test_names_truncated_for_hover_tooltip(cx: &mut TestAppContext) {
+    let (harness, cx) = setup_open(cx, vec![Script::printing(UNIT_LIST)]).await;
+    let long_method = TestRowKey::Node {
+        project: TEST_PROJECT_PATH.to_string(),
+        kind: NodeKind::Method,
+        qualified_name: format!(
+            "{PHONE_CLASS}.ToCanonical_ShouldBeIdempotent_ForAlreadyCanonicalValue"
+        ),
+    };
+    let row_index = harness.panel.update_in(cx, |panel, window, cx| {
+        assert!(panel.reveal(&long_method, window, cx), "long method revealed");
+        panel.ensure_rows(cx);
+        panel
+            .rows
+            .iter()
+            .position(|row| row.key == long_method)
+            .expect("long method row is visible")
+    });
+    cx.run_until_parked();
+    let truncated = harness.panel.read_with(cx, |panel, _| {
+        panel.truncated_rows.borrow().get(&row_index).copied()
+    });
+    assert_eq!(
+        truncated,
+        Some(true),
+        "canvas measured long method label truncation for visible row {row_index}"
+    );
+}
+
 #[path = "test_source_discovery_tests.rs"]
 mod source;
 

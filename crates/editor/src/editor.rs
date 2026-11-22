@@ -2946,6 +2946,14 @@ impl Editor {
         self.last_bounds.as_ref()
     }
 
+    // dotnet-fork:
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn test_text_origin(&self) -> Option<gpui::Point<Pixels>> {
+        self.last_position_map
+            .as_ref()
+            .map(|position_map| position_map.text_hitbox.bounds.origin)
+    }
+
     pub(crate) fn last_right_margin(&self) -> Pixels {
         self.last_right_margin
     }
@@ -10551,12 +10559,18 @@ impl Editor {
                 }
             }
 
+            let current_inlay_hint_settings = inlay_hint_settings(
+                self.selections.newest_anchor().head(),
+                &self.buffer.read(cx).snapshot(cx),
+                cx,
+            );
+            // dotnet-fork: keep debugger inline value hints in sync when settings change.
+            if self.inline_value_cache.enabled != current_inlay_hint_settings.show_value_hints {
+                self.inline_value_cache.enabled = current_inlay_hint_settings.show_value_hints;
+                self.refresh_inline_values(cx);
+            }
             self.refresh_inlay_hints(
-                InlayHintRefreshReason::SettingsChange(inlay_hint_settings(
-                    self.selections.newest_anchor().head(),
-                    &self.buffer.read(cx).snapshot(cx),
-                    cx,
-                )),
+                InlayHintRefreshReason::SettingsChange(current_inlay_hint_settings),
                 cx,
             );
 
