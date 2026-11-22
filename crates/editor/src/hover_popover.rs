@@ -1,11 +1,11 @@
 use crate::{
     Anchor, AnchorRangeExt, DisplayPoint, DisplayRow, Editor, EditorSettings, EditorSnapshot,
-    GlobalDiagnosticRenderer, HighlightKey, Hover,
+    GlobalDiagnosticRenderer, HighlightKey, Hover, SelectionEffects,
     display_map::{ToDisplayPoint, is_invisible},
     editor_settings::EditorSettingsScrollbarProxy,
     hover_links::{InlayHighlight, RangeInEditor},
     movement::TextLayoutDetails,
-    scroll::ScrollAmount,
+    scroll::{Autoscroll, ScrollAmount},
 };
 use anyhow::Context as _;
 use gpui::{
@@ -1215,11 +1215,17 @@ pub fn open_markdown_url(
                     return Ok(());
                 };
                 editor.update_in(cx, |editor, window, cx| {
-                    editor.change_selections(Default::default(), window, cx, |selections| {
-                        selections.select_ranges([
-                            text::Point::new(accum - 1, 0)..text::Point::new(accum - 1, 0)
-                        ]);
-                    });
+                    // dotnet-fork: center the target line when opening a hover markdown file link.
+                    editor.change_selections(
+                        SelectionEffects::scroll(Autoscroll::center()),
+                        window,
+                        cx,
+                        |selections| {
+                            selections.select_ranges([
+                                text::Point::new(accum - 1, 0)..text::Point::new(accum - 1, 0)
+                            ]);
+                        },
+                    );
                 })
             })
             .detach_and_log_err(cx);

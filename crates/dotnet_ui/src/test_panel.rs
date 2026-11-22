@@ -1,6 +1,8 @@
 use std::{
+    cell::RefCell,
     collections::{HashSet, VecDeque},
     path::{Path, PathBuf},
+    rc::Rc,
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -13,12 +15,12 @@ use collections::HashMap;
 use dotnet::{
     BuildDiagnostic, DiscoveryFailure, ExplorerRow, ListedTest, NodeKind, ProjectFile,
     ProjectTests, ProjectView, RunFailure, RunFailureKind, RunPlan, Solution, SourceTest, Summary,
-    TestLocation, TestResult, TestRowKey, TestState, TestTarget, TranscriptLeaf, TreeSource,
-    command_line, compiler_errors, effective_solution, find_declaration_in_text,
+    TestBuildMode, TestLocation, TestResult, TestRowKey, TestState, TestTarget, TranscriptLeaf,
+    TreeSource, command_line, compiler_errors, effective_solution, find_declaration_in_text,
     find_solution_files, format_duration, group_transcript, is_host_abort, is_test_run_start,
-    leaf_transcript, merge_results, no_tests_ran_message, parse_discovery, parse_progress_line,
-    parse_trx, process_ids, run_failure, run_output_header, short_test_name,
-    sole_test_console_lines, test_list_arguments, test_run_arguments, visible_rows,
+    leaf_transcript, merge_results, needs_restore_fallback, no_tests_ran_message, parse_discovery,
+    parse_progress_line, parse_trx, process_ids, run_failure, run_output_header, short_test_name,
+    sole_test_console_lines, test_list_arguments, test_run_arguments_with_mode, visible_rows,
 };
 use editor::{Editor, EditorEvent};
 use fs::Fs;
@@ -26,8 +28,8 @@ use futures::StreamExt as _;
 use gpui::{
     Action, AnyElement, AnyWindowHandle, App, AppContext as _, AsyncWindowContext, ClipboardItem,
     Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, MouseDownEvent, Pixels,
-    Point, Render, SharedString, Subscription, Task, UniformListScrollHandle, WeakEntity, Window,
-    actions, anchored, deferred, px, uniform_list,
+    Point, Render, SharedString, Subscription, Task, TextRun, UniformListScrollHandle, WeakEntity,
+    Window, actions, anchored, canvas, deferred, px, uniform_list,
 };
 use project::{Project, WorktreeId};
 use settings::{DockSide, IntoGpui, RegisterSetting, Settings, SettingsContent};
@@ -375,6 +377,10 @@ pub struct TestPanel {
     rows_dirty: bool,
     /// How many times the rows were rebuilt.
     rows_built: usize,
+    /// Projects whose compiled test binaries match the workspace sources since their last clean test build.
+    built_projects: HashSet<String>,
+    /// Per visible row index truncation state so truncated labels show full name tooltips on hover.
+    truncated_rows: Rc<RefCell<HashMap<usize, bool>>>,
     source: SourceDiscovery,
     _subscriptions: Vec<Subscription>,
 }
@@ -555,6 +561,8 @@ impl TestPanel {
                 flush_task: None,
                 rows_dirty: true,
                 rows_built: 0,
+                built_projects: HashSet::default(),
+                truncated_rows: Rc::new(RefCell::new(HashMap::default())),
                 source: SourceDiscovery::default(),
                 _subscriptions: subscriptions,
             };
@@ -714,6 +722,8 @@ impl TestPanel {
             self.discovery_task = None;
             self.discovery_kill = None;
             self.discovery_cancelled = false;
+            self.built_projects.clear();
+            self.truncated_rows.borrow_mut().clear();
             self.reset_source_discovery();
             self.drop_queued_runs(cx);
         }
@@ -740,6 +750,8 @@ impl TestPanel {
     fn forget_solution(&mut self, cx: &mut Context<Self>) {
         self.solution_choice = None;
         if self.solution.take().is_some() {
+            self.built_projects.clear();
+            self.truncated_rows.borrow_mut().clear();
             self.reset_source_discovery();
             self.selected = None;
             self.result_focus = None;
@@ -804,6 +816,12 @@ impl TestPanel {
                         held_results: std::collections::HashMap::new(),
                     });
                 }
+            }
+        }
+        for path in &to_discover {
+            if let Some(absolute) = self.absolute_project_path(path) {
+                // Pre-warm the shell environment so test runs do not stall waiting on a shell.
+                drop(self.environment(&absolute, cx));
             }
         }
         if self.discovery_started {
@@ -1509,22 +1527,33 @@ impl TestPanel {
         let sessions_before = self.live_debug_sessions(cx);
         let workspace = self.workspace.clone();
         let fs = self.fs.clone();
+        let has_dirty_buffer = self.has_dirty_buffer(cx);
+        let worktree_root = self
+            .solution
+            .as_ref()
+            .map(|solution| solution.abs_path.to_path_buf());
         let steps_with_env: Vec<_> = steps
             .into_iter()
             .filter_map(|(path, filters)| {
                 let absolute = self.absolute_project_path(&path)?;
                 let environment = self.environment(&absolute, cx);
-                Some((path, filters, absolute, environment))
+                let skip_build = !has_dirty_buffer
+                    && self.built_projects.contains(&path)
+                    && matches!(
+                        self.discovery_of(&path).map(|entry| &entry.discovery),
+                        Some(Discovery::Ready(_)) | None
+                    );
+                Some((path, filters, absolute, environment, skip_build))
             })
             .collect();
         let label: SharedString = if debug { "Debugging" } else { "Running" }.into();
         let projects_run: Vec<String> = steps_with_env
             .iter()
-            .map(|(path, _, _, _)| path.clone())
+            .map(|(path, _, _, _, _)| path.clone())
             .collect();
         let task = cx.spawn_in(window, async move |this, cx| {
             let mut result = Ok(true);
-            for (path, filters, absolute, environment) in steps_with_env {
+            for (path, filters, absolute, environment, skip_build) in steps_with_env {
                 if this
                     .update(cx, |this, _| this.is_cancelled())
                     .unwrap_or(true)
@@ -1538,10 +1567,12 @@ impl TestPanel {
                     launcher: launcher.clone(),
                     fs: fs.clone(),
                     worktree_id,
-                    path,
+                    worktree_root: worktree_root.clone(),
+                    path: path.clone(),
                     absolute,
                     debug,
                     adapter,
+                    skip_build,
                 };
                 result = project_run.run(filters, environment, cx).await;
                 let cancelled = this
@@ -1593,6 +1624,31 @@ impl TestPanel {
             })
             .log_err();
         });
+        let initial_directory = self
+            .absolute_project_path(&first_project)
+            .and_then(|absolute| {
+                absolute
+                    .parent()
+                    .map(|directory| directory.to_string_lossy().into_owned())
+            })
+            .unwrap_or_default();
+        if let Some(entry) = self.project_mut(&first_project)
+            && entry.log.is_none()
+        {
+            entry.log = Some(ProcessLog {
+                command: if debug {
+                    "VSTEST_HOST_DEBUG=1 dotnet test …"
+                } else {
+                    "dotnet test …"
+                }
+                .to_string(),
+                directory: initial_directory,
+                exit_code: None,
+                lines: VecDeque::from(["Starting test run…".to_string()]),
+                cut: 0,
+                sole_test: None,
+            });
+        }
         self.run = Some(ActiveRun {
             label,
             request,
@@ -2505,6 +2561,14 @@ impl TestPanel {
         );
     }
 
+    fn has_dirty_buffer(&self, cx: &App) -> bool {
+        self.project
+            .read(cx)
+            .opened_buffers(cx)
+            .into_iter()
+            .any(|buffer| buffer.read(cx).is_dirty())
+    }
+
     /// An unsaved edit ends what a test said about its file, and where a lens was clicked.
     fn on_buffer_edited(&mut self, cx: &mut Context<Self>) {
         let project = self.project.clone();
@@ -2521,6 +2585,9 @@ impl TestPanel {
                 Some(buffer.file()?.as_local()?.abs_path(cx))
             })
             .collect();
+        if !edited.is_empty() {
+            self.built_projects.clear();
+        }
         if !self.anchors.is_empty() {
             self.anchors.retain(|(path, _), _| !edited.contains(path));
         }
@@ -2541,13 +2608,22 @@ impl TestPanel {
         let Some(worktree) = self.project.read(cx).worktree_for_id(worktree_id, cx) else {
             return;
         };
+        let mut source_changed = false;
         let changed: Vec<PathBuf> = changes
             .iter()
             .filter(|(_, _, change)| !matches!(change, worktree::PathChange::Loaded))
-            .map(|(path, _, _)| worktree.read(cx).absolutize(path))
+            .map(|(path, _, _)| {
+                if !is_build_artifact_path(path.as_unix_str()) {
+                    source_changed = true;
+                }
+                worktree.read(cx).absolutize(path)
+            })
             .collect();
         if changed.is_empty() {
             return;
+        }
+        if source_changed {
+            self.built_projects.clear();
         }
         let project = self.project.clone();
         if !self.problems.is_empty() {
@@ -2575,6 +2651,7 @@ impl TestPanel {
     /// next draw.
     fn changed(&mut self, cx: &mut Context<Self>) {
         self.rows_dirty = true;
+        self.truncated_rows.borrow_mut().clear();
         cx.notify();
     }
 
@@ -3027,6 +3104,13 @@ async fn read_test_projects_inner(
 
 static RUN_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+enum StepOutcome {
+    Passed,
+    Cancelled,
+    NeedsRetry(TestBuildMode),
+    Failed(Option<RunFailure>, String, Option<i32>),
+}
+
 /// What one project's run needs besides its filters and environment.
 struct ProjectRun {
     panel: WeakEntity<TestPanel>,
@@ -3034,16 +3118,19 @@ struct ProjectRun {
     launcher: TestLauncher,
     fs: Arc<dyn Fs>,
     worktree_id: WorktreeId,
+    worktree_root: Option<PathBuf>,
     path: String,
     absolute: PathBuf,
     debug: bool,
     adapter: &'static str,
+    skip_build: bool,
 }
 
 impl ProjectRun {
-    /// Runs the project's steps (one `dotnet test` per filter): the first builds, the others reuse
-    /// it. Nothing is launched once the run is cancelled, and a process launched just before Stop
-    /// was pressed is killed at once.
+    /// Runs the project's steps (one `dotnet test` per filter): the first builds when needed,
+    /// using `--no-restore` when `obj/project.assets.json` is fresh and `--no-build` on repeat runs
+    /// with unchanged sources. Nothing is launched once the run is cancelled, and a process
+    /// launched just before Stop was pressed is killed at once.
     async fn run(
         &self,
         filters: Vec<Option<String>>,
@@ -3073,162 +3160,67 @@ impl ProjectRun {
         let mut watchdogs: Vec<Task<()>> = Vec::new();
         let result = async {
             let filter_count = filters.len();
+            let restore_fresh =
+                can_skip_restore(self.fs.as_ref(), &self.absolute, self.worktree_root.as_deref())
+                    .await;
+            let initial_build_mode = if self.skip_build {
+                TestBuildMode::NoBuild
+            } else if restore_fresh {
+                TestBuildMode::BuildNoRestore
+            } else {
+                TestBuildMode::Build
+            };
             for (step, filter) in filters.into_iter().enumerate() {
-                if self.panel.update(cx, |panel, _| panel.is_cancelled())? {
-                    break;
-                }
-                let arguments = test_run_arguments(
-                    &self.absolute.to_string_lossy(),
-                    filter.as_deref(),
-                    step == 0,
-                    &results_directory.to_string_lossy(),
-                );
-                let command = command_line("dotnet", extra_environment, &arguments);
-                let directory_text = directory.to_string_lossy().to_string();
-                log::info!("dotnet test: {command} (in {directory_text})");
-                self.panel.update(cx, |panel, cx| {
-                    panel.log_start(&self.path, &command, &directory_text, step == 0, cx)
-                })?;
-                let invocation = DotnetInvocation {
-                    arguments,
-                    directory: directory.clone(),
-                    environment: environment.clone(),
+                let mut mode = if step == 0 {
+                    initial_build_mode
+                } else {
+                    TestBuildMode::NoBuild
                 };
-                let launched = cx.update(|_, cx| self.launcher.0.launch(invocation, cx))?;
-                let mut process = match launched {
-                    Ok(process) => process,
-                    Err(error) => {
-                        let mut banner = Banner::new(
-                            BannerKind::Error,
-                            "Could not start dotnet",
-                            format!("{error:#}\nIn {directory_text}"),
-                        );
-                        banner.command = Some(command);
-                        banner.project = Some(self.path.clone());
-                        self.panel
-                            .update(cx, |panel, cx| panel.set_banner(banner, cx))?;
-                        return Ok(false);
+                loop {
+                    if self.panel.update(cx, |panel, _| panel.is_cancelled())? {
+                        return anyhow::Ok(true);
                     }
-                };
-                let killer = process.killer();
-                self.panel.update(cx, |panel, _| {
-                    if let Some(run) = panel.run.as_mut() {
-                        if run.cancelled {
-                            killer.unbounded_send(()).ok();
+                    let outcome = self
+                        .run_step(
+                            step,
+                            filter.as_deref(),
+                            filter_count,
+                            mode,
+                            restore_fresh,
+                            &directory,
+                            &results_directory,
+                            extra_environment,
+                            &environment,
+                            &mut attached,
+                            &mut watchdogs,
+                            cx,
+                        )
+                        .await?;
+                    match outcome {
+                        StepOutcome::Passed => break,
+                        StepOutcome::Cancelled => return anyhow::Ok(true),
+                        StepOutcome::NeedsRetry(next_mode) => {
+                            mode = next_mode;
                         }
-                        run.kill = Some(killer);
-                        run.project = self.path.clone();
-                        run.phase = RunPhase::Building;
-                    }
-                })?;
-                let mut output: Vec<String> = Vec::new();
-                let mut tests_started = false;
-                let mut exit_code = None;
-                while let Some(event) = process.events.next().await {
-                    let line = match event {
-                        ProcessEvent::Line(line) => line,
-                        ProcessEvent::Exited(code) => {
-                            exit_code = code;
-                            break;
-                        }
-                    };
-                    tests_started |=
-                        is_test_run_start(&line) || parse_progress_line(&line).is_some();
-                    if self.debug {
-                        for process_id in process_ids(&line) {
-                            if attached.contains(&process_id) {
-                                continue;
+                        StepOutcome::Failed(Some(failure), command, exit_code) => {
+                            if failure.kind == RunFailureKind::BuildFailed {
+                                self.panel.update(cx, |panel, _| {
+                                    panel.built_projects.remove(&self.path);
+                                })?;
                             }
-                            attached.push(process_id);
-                            self.panel
-                                .update(cx, |panel, cx| {
-                                    let sessions = panel.live_debug_sessions(cx);
-                                    if let Some(run) = panel.run.as_mut() {
-                                        run.sessions_before = sessions;
-                                    }
-                                })
-                                .log_err();
-                            start_attach_session(
-                                self.adapter,
-                                &self.workspace,
-                                self.worktree_id,
-                                &self.path,
-                                process_id,
-                                cx,
-                            )?;
-                            let panel = self.panel.clone();
-                            let path = self.path.clone();
-                            let adapter = self.adapter;
-                            watchdogs.push(cx.spawn(async move |cx| {
-                                cx.background_executor().timer(ATTACH_TIMEOUT).await;
-                                panel
-                                    .update(cx, |panel, cx| {
-                                        panel.attach_timed_out(&path, process_id, adapter, cx)
-                                    })
-                                    .log_err();
-                            }));
-                        }
-                    }
-                    if output.len() < OUTPUT_LINES || is_host_abort(&line) {
-                        output.push(line.clone());
-                    }
-                    self.panel
-                        .update(cx, |panel, cx| panel.on_output(&self.path, line, cx))?;
-                }
-                log::info!("dotnet test exited with {exit_code:?}: {command}");
-                let results =
-                    read_results(&self.panel, &self.fs, &self.path, &results_directory, cx).await;
-                let ran_one_test = filter_count == 1 && matches!(results, Ok((1, _)));
-                let cancelled = self.panel.update(cx, |panel, cx| {
-                    if let Some(run) = panel.run.as_mut() {
-                        run.kill = None;
-                    }
-                    panel.log_exit(&self.path, exit_code, cx);
-                    panel.is_cancelled()
-                })?;
-                if cancelled {
-                    // A killed run may leave a TRX that is cut short: a cancelled run reports nothing.
-                    results.log_err();
-                    break;
-                }
-                let mut ran_nothing = false;
-                if let (true, Ok((_, Some(name)))) = (ran_one_test, &results) {
-                    self.panel.update(cx, |panel, cx| {
-                        panel.set_sole_test(&self.path, name.clone(), cx)
-                    })?;
-                }
-                let failure = match results {
-                    Ok((result_count, _)) => {
-                        ran_nothing = result_count == 0;
-                        run_failure(&output, tests_started, exit_code, result_count)
-                    }
-                    // What the output says about the run explains it better than the unreadable file.
-                    Err(error) => Some(
-                        run_failure(&output, tests_started, exit_code, 0)
-                            .filter(|failure| {
-                                matches!(
-                                    failure.kind,
-                                    RunFailureKind::BuildFailed | RunFailureKind::HostCrashed
+                            self.panel.update(cx, |panel, cx| {
+                                panel.set_run_failure(
+                                    &self.path,
+                                    failure,
+                                    &command,
+                                    exit_code,
+                                    cx,
                                 )
-                            })
-                            .unwrap_or_else(|| RunFailure {
-                                kind: RunFailureKind::ResultsUnreadable,
-                                message: format!("{error:#}"),
-                                errors: Vec::new(),
-                            }),
-                    ),
-                };
-                if let Some(failure) = failure {
-                    self.panel.update(cx, |panel, cx| {
-                        panel.set_run_failure(&self.path, failure, &command, exit_code, cx)
-                    })?;
-                    return Ok(false);
-                }
-                if ran_nothing {
-                    let message = no_tests_ran_message(&output, exit_code);
-                    self.panel.update(cx, |panel, cx| {
-                        panel.set_no_tests_ran(&self.path, message, &command, exit_code, cx)
-                    })?;
+                            })?;
+                            return anyhow::Ok(false);
+                        }
+                        StepOutcome::Failed(None, _, _) => return anyhow::Ok(false),
+                    }
                 }
             }
             anyhow::Ok(true)
@@ -3247,6 +3239,269 @@ impl ProjectRun {
             .log_err();
         result
     }
+
+    #[expect(clippy::too_many_arguments)]
+    async fn run_step(
+        &self,
+        step: usize,
+        filter: Option<&str>,
+        filter_count: usize,
+        mode: TestBuildMode,
+        restore_fresh: bool,
+        directory: &Path,
+        results_directory: &Path,
+        extra_environment: &[(&str, &str)],
+        environment: &HashMap<String, String>,
+        attached: &mut Vec<u32>,
+        watchdogs: &mut Vec<Task<()>>,
+        cx: &mut AsyncWindowContext,
+    ) -> Result<StepOutcome> {
+        let arguments = test_run_arguments_with_mode(
+            &self.absolute.to_string_lossy(),
+            filter,
+            mode,
+            &results_directory.to_string_lossy(),
+        );
+        let command = command_line("dotnet", extra_environment, &arguments);
+        let directory_text = directory.to_string_lossy().to_string();
+        log::info!("dotnet test: {command} (in {directory_text})");
+        self.panel.update(cx, |panel, cx| {
+            panel.log_start(&self.path, &command, &directory_text, step == 0, cx)
+        })?;
+        let invocation = DotnetInvocation {
+            arguments,
+            directory: directory.to_path_buf(),
+            environment: environment.clone(),
+        };
+        let launched = cx.update(|_, cx| self.launcher.0.launch(invocation, cx))?;
+        let mut process = match launched {
+            Ok(process) => process,
+            Err(error) => {
+                let mut banner = Banner::new(
+                    BannerKind::Error,
+                    "Could not start dotnet",
+                    format!("{error:#}\nIn {directory_text}"),
+                );
+                banner.command = Some(command);
+                banner.project = Some(self.path.clone());
+                self.panel
+                    .update(cx, |panel, cx| panel.set_banner(banner, cx))?;
+                return Ok(StepOutcome::Failed(None, String::new(), None));
+            }
+        };
+        let killer = process.killer();
+        self.panel.update(cx, |panel, _| {
+            if let Some(run) = panel.run.as_mut() {
+                if run.cancelled {
+                    killer.unbounded_send(()).ok();
+                }
+                run.kill = Some(killer);
+                run.project = self.path.clone();
+                run.phase = if mode == TestBuildMode::NoBuild {
+                    RunPhase::Testing
+                } else {
+                    RunPhase::Building
+                };
+            }
+        })?;
+        let mut output: Vec<String> = Vec::new();
+        let mut tests_started = false;
+        let mut exit_code = None;
+        while let Some(event) = process.events.next().await {
+            let line = match event {
+                ProcessEvent::Line(line) => line,
+                ProcessEvent::Exited(code) => {
+                    exit_code = code;
+                    break;
+                }
+            };
+            tests_started |= is_test_run_start(&line) || parse_progress_line(&line).is_some();
+            if self.debug {
+                for process_id in process_ids(&line) {
+                    if attached.contains(&process_id) {
+                        continue;
+                    }
+                    attached.push(process_id);
+                    self.panel
+                        .update(cx, |panel, cx| {
+                            let sessions = panel.live_debug_sessions(cx);
+                            if let Some(run) = panel.run.as_mut() {
+                                run.sessions_before = sessions;
+                            }
+                        })
+                        .log_err();
+                    start_attach_session(
+                        self.adapter,
+                        &self.workspace,
+                        self.worktree_id,
+                        &self.path,
+                        process_id,
+                        cx,
+                    )?;
+                    let panel = self.panel.clone();
+                    let path = self.path.clone();
+                    let adapter = self.adapter;
+                    watchdogs.push(cx.spawn(async move |cx| {
+                        cx.background_executor().timer(ATTACH_TIMEOUT).await;
+                        panel
+                            .update(cx, |panel, cx| {
+                                panel.attach_timed_out(&path, process_id, adapter, cx)
+                            })
+                            .log_err();
+                    }));
+                }
+            }
+            if output.len() < OUTPUT_LINES || is_host_abort(&line) {
+                output.push(line.clone());
+            }
+            self.panel
+                .update(cx, |panel, cx| panel.on_output(&self.path, line, cx))?;
+        }
+        log::info!("dotnet test exited with {exit_code:?}: {command}");
+        let results =
+            read_results(&self.panel, &self.fs, &self.path, results_directory, cx).await;
+        let ran_one_test = filter_count == 1 && matches!(results, Ok((1, _)));
+        let cancelled = self.panel.update(cx, |panel, cx| {
+            if let Some(run) = panel.run.as_mut() {
+                run.kill = None;
+            }
+            panel.log_exit(&self.path, exit_code, cx);
+            panel.is_cancelled()
+        })?;
+        if cancelled {
+            // A killed run may leave a TRX that is cut short: a cancelled run reports nothing.
+            results.log_err();
+            return Ok(StepOutcome::Cancelled);
+        }
+        let mut ran_nothing = false;
+        let failure = match results {
+            Ok((result_count, _)) => {
+                ran_nothing = result_count == 0;
+                run_failure(&output, tests_started, exit_code, result_count)
+            }
+            // What the output says about the run explains it better than the unreadable file.
+            Err(ref error) => Some(
+                run_failure(&output, tests_started, exit_code, 0)
+                    .filter(|failure| {
+                        matches!(
+                            failure.kind,
+                            RunFailureKind::BuildFailed | RunFailureKind::HostCrashed
+                        )
+                    })
+                    .unwrap_or_else(|| RunFailure {
+                        kind: RunFailureKind::ResultsUnreadable,
+                        message: format!("{error:#}"),
+                        errors: Vec::new(),
+                    }),
+            ),
+        };
+        if step == 0
+            && mode == TestBuildMode::NoBuild
+            && !tests_started
+            && matches!(
+                failure.as_ref().map(|failure| failure.kind),
+                Some(RunFailureKind::BuildFailed | RunFailureKind::NotStarted)
+            )
+        {
+            self.panel.update(cx, |panel, _| {
+                panel.built_projects.remove(&self.path);
+            })?;
+            let retry_mode = if restore_fresh {
+                TestBuildMode::BuildNoRestore
+            } else {
+                TestBuildMode::Build
+            };
+            return Ok(StepOutcome::NeedsRetry(retry_mode));
+        }
+        if step == 0
+            && mode == TestBuildMode::BuildNoRestore
+            && failure.is_some()
+            && needs_restore_fallback(&output)
+        {
+            return Ok(StepOutcome::NeedsRetry(TestBuildMode::Build));
+        }
+        if let (true, Ok((_, Some(name)))) = (ran_one_test, &results) {
+            self.panel.update(cx, |panel, cx| {
+                panel.set_sole_test(&self.path, name.clone(), cx)
+            })?;
+        }
+        if let Some(failure) = failure {
+            return Ok(StepOutcome::Failed(Some(failure), command, exit_code));
+        }
+        if mode != TestBuildMode::NoBuild && (tests_started || exit_code == Some(0)) {
+            self.panel.update(cx, |panel, _| {
+                panel.built_projects.insert(self.path.clone());
+            })?;
+        }
+        if ran_nothing {
+            let message = no_tests_ran_message(&output, exit_code);
+            self.panel.update(cx, |panel, cx| {
+                panel.set_no_tests_ran(&self.path, message, &command, exit_code, cx)
+            })?;
+        }
+        Ok(StepOutcome::Passed)
+    }
+}
+
+fn is_build_artifact_path(path: &str) -> bool {
+    path.split('/').any(|component| {
+        component.eq_ignore_ascii_case("bin")
+            || component.eq_ignore_ascii_case("obj")
+            || component == ".git"
+            || component == ".vs"
+            || component == ".idea"
+    })
+}
+
+async fn can_skip_restore(
+    fs: &dyn Fs,
+    project_abs_path: &Path,
+    worktree_root: Option<&Path>,
+) -> bool {
+    let Some(project_dir) = project_abs_path.parent() else {
+        return false;
+    };
+    let assets_path = project_dir.join("obj").join("project.assets.json");
+    let Ok(Some(assets_meta)) = fs.metadata(&assets_path).await else {
+        return false;
+    };
+    let Some(assets_time) = assets_meta.mtime.to_seconds_and_nanos_for_persistence() else {
+        return false;
+    };
+    if let Ok(Some(csproj_meta)) = fs.metadata(project_abs_path).await
+        && csproj_meta
+            .mtime
+            .to_seconds_and_nanos_for_persistence()
+            .is_some_and(|time| time > assets_time)
+    {
+        return false;
+    }
+    let mut current = Some(project_dir);
+    while let Some(dir) = current {
+        for filename in [
+            "Directory.Packages.props",
+            "Directory.Build.props",
+            "Directory.Build.targets",
+            "global.json",
+            "nuget.config",
+            "NuGet.Config",
+        ] {
+            let candidate = dir.join(filename);
+            if let Ok(Some(meta)) = fs.metadata(&candidate).await
+                && meta
+                    .mtime
+                    .to_seconds_and_nanos_for_persistence()
+                    .is_some_and(|time| time > assets_time)
+            {
+                return false;
+            }
+        }
+        if worktree_root.is_some_and(|root| dir == root) {
+            break;
+        }
+        current = dir.parent();
+    }
+    true
 }
 
 fn start_attach_session(
@@ -4139,12 +4394,18 @@ impl TestPanel {
                                 return;
                             }
                             window.focus(&this.focus_handle, cx);
-                            this.select(click_key.clone(), window, cx);
-                            if expandable {
-                                this.toggle(&click_key, cx);
-                            }
-                            if event.click_count() >= 2 && !expandable {
+                            if event.click_count() >= 2 {
+                                if expandable {
+                                    this.toggle(&click_key, cx);
+                                }
+                                this.select(click_key.clone(), window, cx);
+                                this.go_to_source(&click_key, window, cx);
+                            } else {
+                                this.select(click_key.clone(), window, cx);
                                 this.open_result(false, window, cx);
+                                if expandable {
+                                    this.toggle(&click_key, cx);
+                                }
                             }
                         }),
                     )
@@ -4155,13 +4416,63 @@ impl TestPanel {
                         },
                     ))
                     .start_slot(Icon::new(icon).size(IconSize::Small).color(color))
-                    .child(
+                    .child({
+                        let label_text: SharedString = row.label.clone().into();
+                        let truncated = self
+                            .truncated_rows
+                            .borrow()
+                            .get(&index)
+                            .copied()
+                            .unwrap_or(false);
+                        let truncated_rows = self.truncated_rows.clone();
+                        let measured_label = label_text.clone();
+                        let panel_entity = cx.weak_entity();
                         div()
+                            .id(("test-row-label", index))
+                            .relative()
                             .min_w_0()
                             .flex_1()
                             .overflow_hidden()
-                            .child(Label::new(row.label.clone()).single_line().truncate()),
-                    )
+                            .when(truncated, |this| {
+                                this.tooltip(Tooltip::text(label_text.clone()))
+                            })
+                            .child(Label::new(label_text).single_line().truncate())
+                            .child(
+                                canvas(
+                                    move |bounds, window, cx| {
+                                        let font = window.text_style().font();
+                                        let font_size = ui::TextSize::Default
+                                            .rems(cx)
+                                            .to_pixels(window.rem_size());
+                                        let shaped = window.text_system().shape_line(
+                                            measured_label.clone(),
+                                            font_size,
+                                            &[TextRun {
+                                                len: measured_label.len(),
+                                                font,
+                                                ..Default::default()
+                                            }],
+                                            None,
+                                        );
+                                        let is_truncated = bounds.size.width > px(0.)
+                                            && shaped.width > bounds.size.width + px(0.5);
+                                        let mut cache = truncated_rows.borrow_mut();
+                                        if cache.get(&index).copied() != Some(is_truncated) {
+                                            cache.insert(index, is_truncated);
+                                            let panel_entity = panel_entity.clone();
+                                            cx.defer(move |cx| {
+                                                let _ = panel_entity.update(cx, |_, cx| {
+                                                    cx.notify();
+                                                });
+                                            });
+                                        }
+                                    },
+                                    |_, _, _, _| {},
+                                )
+                                .absolute()
+                                .inset_0(),
+                            )
+                    })
                     .end_slot(self.render_row_end(index, row, cx)),
             )
             .into_any_element()

@@ -2205,3 +2205,52 @@ async fn selection_moved_during_run_is_not_overwritten_when_run_finishes(cx: &mu
         );
     });
 }
+
+#[gpui::test]
+async fn single_clicking_a_row_opens_details_without_stealing_panel_focus(
+    cx: &mut TestAppContext,
+) {
+    let (harness, cx) = demo_after_a_run(cx).await;
+    harness.workspace.update_in(cx, |workspace, window, cx| {
+        workspace.close_panel::<TerminalPanel>(window, cx);
+    });
+    assert!(!bottom_dock_open(&harness, cx));
+    let expected = transcript(&harness, &demo_method("Passes_AndWritesOutput"), cx);
+    // Row 0 = Demo.Tests, row 1 = Demo.Tests (namespace), row 2 = SampleTests, row 3+ = methods.
+    // Find the visible row index for Passes_AndWritesOutput dynamically so expansion/sorting changes never make it brittle.
+    let target_key = demo_method("Passes_AndWritesOutput");
+    let row_index = harness.panel.update(cx, |panel, cx| {
+        panel.expanded.insert(project_key_of(DEMO_PROJECT_PATH));
+        panel.expanded.insert(TestRowKey::Node {
+            project: DEMO_PROJECT_PATH.to_string(),
+            kind: NodeKind::Namespace,
+            qualified_name: "Demo.Tests".to_string(),
+        });
+        panel.expanded.insert(demo_class());
+        panel.changed(cx);
+        panel.ensure_rows(cx);
+        panel
+            .rows
+            .iter()
+            .position(|row| row.key == target_key)
+            .expect("target test row is visible")
+    });
+    cx.run_until_parked();
+    let selector: &'static str = Box::leak(format!("test-row-{row_index}").into_boxed_str());
+    let bounds = cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{selector} is drawn"));
+    cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+
+    assert!(
+        bottom_dock_open(&harness, cx),
+        "single-clicking a test row opens the result details"
+    );
+    let shown = pane_text(&harness, cx).expect("result pane opened");
+    assert_eq!(shown.trim_end(), expected.trim_end());
+    let panel_focused = harness
+        .panel
+        .update_in(cx, |panel, window, _| panel.focus_handle.is_focused(window));
+    assert!(panel_focused, "single-clicking keeps focus in Test Explorer");
+}

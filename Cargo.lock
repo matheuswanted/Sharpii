@@ -5152,6 +5152,7 @@ dependencies = [
  "terminal_view",
  "text",
  "ui",
+ "url",
  "util",
  "workspace",
  "worktree",

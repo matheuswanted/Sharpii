@@ -19,7 +19,7 @@ use std::{
     str::FromStr as _,
     sync::{Arc, LazyLock},
 };
-use text::OffsetRangeExt;
+use text::{OffsetRangeExt, ToPoint as _};
 use theme::ActiveTheme as _;
 use util::{
     ResultExt, TryFutureExt as _, markdown::source_position_from_fragment, paths::PathWithPosition,
@@ -411,18 +411,47 @@ impl Editor {
             return;
         };
         // dotnet-fork:
+        let custom_match = (kind == GotoDefinitionKind::Symbol)
+            .then(|| find_custom_link(self.project.as_ref(), &buffer, anchor, cx))
+            .flatten();
+        let is_custom_link = custom_match.is_some();
         if links.is_empty()
-            && kind == GotoDefinitionKind::Symbol
-            && let Some(custom) = find_custom_link(self.project.as_ref(), &buffer, anchor, cx)
-            && let Some(project) = self.project.as_ref()
+            && let Some(custom) = custom_match
+            && let Some(project) = self.project.as_ref().cloned()
         {
+            if custom.targets.len() > 1 {
+                let targets = custom.targets;
+                cx.spawn_in(window, async move |editor, cx| {
+                    let resolved_links =
+                        custom_targets_to_hover_links(&project, &targets, cx).await;
+                    editor
+                        .update_in(cx, |editor, window, cx| {
+                            if !editor.buffer.read(cx).snapshot(cx).can_resolve(&position) {
+                                return;
+                            }
+                            editor.reveal_clicked_links(
+                                kind,
+                                resolved_links,
+                                position,
+                                origin,
+                                split,
+                                window,
+                                cx,
+                            );
+                        })
+                        .ok();
+                })
+                .detach();
+                return;
+            }
             links.extend(
                 custom
                     .targets
                     .iter()
-                    .map(|target| custom_target_to_file_link(project, target, cx)),
+                    .map(|target| custom_target_to_file_link(&project, target, cx)),
             );
         }
+        let clicked_row = anchor.to_point(&buffer.read(cx).snapshot()).row;
         links.retain(|link| match link {
             HoverLink::Text(link) => exclude_link_to_position(&buffer, &anchor, link, cx),
             // A file link resolving to the buffer we are already in is not a navigation:
@@ -435,13 +464,20 @@ impl Editor {
                         .read(cx)
                         .file()
                         .map(|file| ProjectPath::from_file(file.as_ref(), cx));
-                    Some(project_path) != current_project_path.as_ref()
+                    let same_file = Some(project_path) == current_project_path.as_ref();
+                    // dotnet-fork: allow custom links targeting another line in the same file.
+                    !same_file
+                        || (is_custom_link
+                            && target
+                                .row
+                                .is_some_and(|row| row != clicked_row.saturating_add(1)))
                 }
                 ResolvedPath::AbsPath { .. } => true,
             },
             _ => true,
         });
-        let definitions = (refresh && self.lsp_data_enabled() && point.as_valid().is_some())
+        // dotnet-fork: do not let LSP definitions hijack or delay custom links.
+        let definitions = (!is_custom_link && refresh && self.lsp_data_enabled() && point.as_valid().is_some())
             .then(|| {
                 self.semantics_provider
                     .as_ref()?
@@ -728,6 +764,8 @@ pub fn show_link_definition(
                 TriggerPoint::Text(_) => {
                     let mut links = Vec::new();
                     let mut symbol_range = None;
+                    // dotnet-fork:
+                    let mut matched_custom_link = false;
 
                     // LSP-provided document link wins over heuristic URL/file
                     // detection at the same position: the server tells us the
@@ -746,6 +784,7 @@ pub fn show_link_definition(
                             .flatten()
                         && let Some(project_entity) = project.as_ref()
                     {
+                        matched_custom_link = true;
                         let snapshot =
                             this.read_with(cx, |editor, cx| editor.buffer.read(cx).snapshot(cx))?;
                         if let Some(range) =
@@ -781,7 +820,8 @@ pub fn show_link_definition(
                     // Always also collect LSP definitions so that cmd-click
                     // reveals every applicable target (e.g. a position that
                     // carries both a document link and a definition).
-                    if let Some(provider) = provider {
+                    // dotnet-fork: do not mix LSP definitions into matched custom endpoint links.
+                    if !matched_custom_link && let Some(provider) = provider {
                         let task = cx.update(|_, cx| {
                             provider.definitions(&buffer, anchor, preferred_kind, cx)
                         })?;

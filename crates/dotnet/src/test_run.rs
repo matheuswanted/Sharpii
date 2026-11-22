@@ -21,6 +21,16 @@ pub fn test_list_arguments(project_path: &str, build: bool) -> Vec<String> {
     arguments
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TestBuildMode {
+    /// Full restore + build (`dotnet test`).
+    Build,
+    /// Build using existing restore assets (`dotnet test --no-restore`).
+    BuildNoRestore,
+    /// Run existing binaries without building (`dotnet test --no-build`).
+    NoBuild,
+}
+
 /// `dotnet test` with the two loggers the explorer reads: the console logger at `normal` verbosity
 /// prints one `Passed|Failed|Skipped <name> [<time>]` line per finished test while the run is going,
 /// and the TRX logger writes the details (message, stack trace, output) when it ends. The TRX file
@@ -33,13 +43,29 @@ pub fn test_run_arguments(
     build: bool,
     results_directory: &str,
 ) -> Vec<String> {
+    let mode = if build {
+        TestBuildMode::Build
+    } else {
+        TestBuildMode::NoBuild
+    };
+    test_run_arguments_with_mode(project_path, filter, mode, results_directory)
+}
+
+pub fn test_run_arguments_with_mode(
+    project_path: &str,
+    filter: Option<&str>,
+    mode: TestBuildMode,
+    results_directory: &str,
+) -> Vec<String> {
     let mut arguments = vec![
         "test".to_string(),
         project_path.to_string(),
         "--tl:off".to_string(),
     ];
-    if !build {
-        arguments.push("--no-build".to_string());
+    match mode {
+        TestBuildMode::Build => {}
+        TestBuildMode::BuildNoRestore => arguments.push("--no-restore".to_string()),
+        TestBuildMode::NoBuild => arguments.push("--no-build".to_string()),
     }
     if let Some(filter) = filter {
         arguments.push("--filter".to_string());
@@ -54,6 +80,16 @@ pub fn test_run_arguments(
         results_directory.to_string(),
     ]);
     arguments
+}
+
+/// Whether MSBuild output indicates `--no-restore` failed because NuGet assets are missing or
+/// stale and a full restore is needed.
+pub fn needs_restore_fallback(output: &[String]) -> bool {
+    output.iter().any(|line| {
+        line.contains("NETSDK1004")
+            || line.contains("project.assets.json")
+            || line.contains("NuGet package restore")
+    })
 }
 
 /// One finished test as the console logger prints it. `state` is `Passed`, `Failed` or `Skipped`.
@@ -985,5 +1021,33 @@ mod tests {
             "A='b c' dotnet x"
         );
         assert_eq!(command_line("dotnet", &[], &[]), "dotnet");
+    }
+
+    #[test]
+    fn run_arguments_with_mode_and_restore_fallback() {
+        assert_eq!(
+            test_run_arguments_with_mode("/w/T/T.csproj", None, TestBuildMode::BuildNoRestore, "/tmp/r"),
+            [
+                "test",
+                "/w/T/T.csproj",
+                "--tl:off",
+                "--no-restore",
+                "--logger",
+                "trx;LogFilePrefix=zed",
+                "--logger",
+                "console;verbosity=normal",
+                "--results-directory",
+                "/tmp/r",
+            ]
+        );
+        assert!(needs_restore_fallback(&[
+            "error NETSDK1004: Assets file '/w/T/obj/project.assets.json' not found. Run a NuGet package restore to generate this file.".to_string()
+        ]));
+        assert!(needs_restore_fallback(&[
+            "Please run a NuGet package restore first".to_string()
+        ]));
+        assert!(!needs_restore_fallback(&[
+            "error CS1002: ; expected".to_string()
+        ]));
     }
 }

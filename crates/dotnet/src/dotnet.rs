@@ -81,9 +81,10 @@ pub use test_failure::{ExpectedActual, FrameGroup, fold_frames, parse_expected_a
 pub use test_filter::{BuiltFilter, build_filter, escape_filter_value};
 pub use test_run::{
     DiscoveryFailure, ProgressLine, RunFailure, RunFailureKind, SourceLocation, StackFrame,
-    build_errors, command_line, compiler_errors, is_host_abort, is_test_run_start, merge_results,
-    no_tests_ran_message, parse_discovery, parse_progress_line, run_failure, stack_frames,
-    test_list_arguments, test_run_arguments,
+    TestBuildMode, build_errors, command_line, compiler_errors, is_host_abort, is_test_run_start,
+    merge_results, needs_restore_fallback, no_tests_ran_message, parse_discovery,
+    parse_progress_line, run_failure, stack_frames, test_list_arguments, test_run_arguments,
+    test_run_arguments_with_mode,
 };
 pub use test_source::find_declaration_in_text;
 pub use test_target::{

@@ -1786,3 +1786,176 @@ async fn non_dotnet_workspace_does_not_create_endpoint_index(cx: &mut TestAppCon
     let registered = project.read_with(cx, |_, cx| EndpointIndexRegistry::get(project_id, cx));
     assert!(registered.is_none());
 }
+
+#[gpui::test]
+async fn endpoint_tooltip_link_and_cmd_click_navigate_to_endpoint_definition(
+    cx: &mut TestAppContext,
+) {
+    let controller = concat!(
+        "using Microsoft.AspNetCore.Mvc;\n",
+        "[Route(\"api/v1/tickets\")]\n",
+        "public class TicketsController : ControllerBase\n",
+        "{\n",
+        "    [HttpGet(\"{ticketUuid:guid}/assignment\")]\n",
+        "    public IActionResult GetAssignment(Guid ticketUuid) => Ok();\n",
+        "\n",
+        "    [HttpPut(\"{ticketUuid:guid}/assignment\")]\n",
+        "    public IActionResult UpdateAssignment(Guid ticketUuid) => Ok();\n",
+        "}\n",
+    );
+    let tests_source = concat!(
+        "public class TicketsTests\n",
+        "{\n",
+        "    public async Task Test(HttpClient client, Ticket ticket)\n",
+        "    {\n",
+        "        await client.PutAsJsonAsync($\"api/v1/tickets/{ticket.Uuid}/assignment\", new { });\n",
+        "        await client.GetAsync($\"api/v1/tickets/{ticket.Uuid}/assignment\");\n",
+        "    }\n",
+        "}\n",
+    );
+    let tree = json!({
+        "App.slnx": "<Solution />",
+        "Api": {
+            "Api.csproj": "<Project Sdk=\"Microsoft.NET.Sdk.Web\" />",
+            "TicketsController.cs": controller,
+        },
+        "Tests": {
+            "Tests.csproj": "<Project Sdk=\"Microsoft.NET.Sdk\" />",
+            "TicketsTests.cs": tests_source,
+        },
+    });
+    let (harness, project, _servers, cx) = setup_with_links_and_roslyn(cx, tree, None).await;
+    let tests_editor = open_file_in_workspace(
+        &harness.workspace,
+        &project,
+        path!("/root/Tests/TicketsTests.cs"),
+        cx,
+    )
+    .await;
+    cx.executor().advance_clock(Duration::from_millis(600));
+    cx.run_until_parked();
+
+    let buffer = tests_editor
+        .read_with(cx, |editor, cx| editor.buffer().read(cx).as_singleton())
+        .expect("singleton buffer");
+    let put_offset = tests_source
+        .find("PutAsJsonAsync")
+        .and_then(|start| {
+            tests_source[start..]
+                .find("assignment")
+                .map(|rel| start + rel + 2)
+        })
+        .expect("PUT assignment offset");
+    let link = buffer
+        .read_with(cx, |buf, cx| {
+            let anchor = buf.text_snapshot().anchor_before(put_offset);
+            resolve_endpoint_link(
+                &CustomLinkRequest {
+                    project: &project,
+                    buffer: &buffer,
+                    position: anchor,
+                },
+                cx,
+            )
+        })
+        .expect("PUT link resolves");
+    let tooltip = link.tooltip.expect("tooltip present");
+    let uri_start = tooltip.find("](file://").expect("markdown file link in tooltip") + 2;
+    let uri_end = tooltip[uri_start..]
+        .find(')')
+        .map(|rel| uri_start + rel)
+        .expect("closing paren for markdown link");
+    let popup_uri = tooltip[uri_start..uri_end].to_string();
+    assert!(popup_uri.contains("TicketsController.cs#L9"), "{popup_uri}");
+
+    // 1. Clicking the link inside the popup navigates to TicketsController.cs line 9 (0-based row 8).
+    cx.update(|window, cx| {
+        editor::hover_popover::open_markdown_url(
+            Some(harness.workspace.clone()),
+            popup_uri.into(),
+            window,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+
+    let active_editor = harness
+        .workspace
+        .read_with(cx, |workspace, cx| workspace.active_item_as::<Editor>(cx))
+        .expect("active editor after clicking popup link");
+    let (opened_path, opened_row) = active_editor.update(cx, |editor, cx| {
+        let buffer = editor.buffer().read(cx).as_singleton().unwrap();
+        let path = buffer
+            .read(cx)
+            .file()
+            .unwrap()
+            .path()
+            .as_unix_str()
+            .to_string();
+        let snapshot = editor.display_snapshot(cx);
+        let row = editor.selections.newest::<text::Point>(&snapshot).head().row;
+        (path, row)
+    });
+    assert_eq!(opened_path, "Api/TicketsController.cs");
+    assert_eq!(opened_row, 8);
+
+    // 2. Cmd+Click (secondary modifier click) directly on the URL string in TicketsTests.cs navigates to GetAssignment (row 5).
+    let tests_editor = open_file_in_workspace(
+        &harness.workspace,
+        &project,
+        path!("/root/Tests/TicketsTests.cs"),
+        cx,
+    )
+    .await;
+    cx.run_until_parked();
+    let get_offset = tests_source
+        .find("GetAsync")
+        .and_then(|start| {
+            tests_source[start..]
+                .find("assignment")
+                .map(|rel| start + rel + 2)
+        })
+        .expect("GET assignment offset");
+    let click_position = tests_editor.update_in(cx, |editor, window, cx| {
+        let snapshot = editor.snapshot(window, cx);
+        let point = snapshot
+            .buffer_snapshot()
+            .offset_to_point(editor::MultiBufferOffset(get_offset));
+        let display_point = snapshot.point_to_display_point(point, language::Bias::Left);
+        let text_origin = editor.test_text_origin().expect("editor text origin painted");
+        let pixel_point = editor
+            .display_to_pixel_point(display_point, &snapshot, window, cx)
+            .expect("display point in viewport");
+        let line_height = editor
+            .style(cx)
+            .text
+            .line_height_in_pixels(window.rem_size());
+        gpui::point(
+            text_origin.x + pixel_point.x + gpui::px(2.),
+            text_origin.y + pixel_point.y + line_height / 2.,
+        )
+    });
+    let secondary_modifiers = cx.update(|_, cx| gpui::Modifiers::secondary_key(cx));
+    cx.simulate_click(click_position, secondary_modifiers);
+    cx.run_until_parked();
+
+    let active_editor = harness
+        .workspace
+        .read_with(cx, |workspace, cx| workspace.active_item_as::<Editor>(cx))
+        .expect("active editor after Cmd+Click");
+    let (opened_path, opened_row) = active_editor.update(cx, |editor, cx| {
+        let buffer = editor.buffer().read(cx).as_singleton().unwrap();
+        let path = buffer
+            .read(cx)
+            .file()
+            .unwrap()
+            .path()
+            .as_unix_str()
+            .to_string();
+        let snapshot = editor.display_snapshot(cx);
+        let row = editor.selections.newest::<text::Point>(&snapshot).head().row;
+        (path, row)
+    });
+    assert_eq!(opened_path, "Api/TicketsController.cs");
+    assert_eq!(opened_row, 5);
+}

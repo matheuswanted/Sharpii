@@ -44,6 +44,7 @@ terminal.workspace = true
 terminal_view.workspace = true
 text.workspace = true
 ui.workspace = true
+url.workspace = true
 util.workspace = true
 workspace.workspace = true
 worktree.workspace = true

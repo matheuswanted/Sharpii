@@ -181,6 +181,29 @@ pub(crate) fn resolve_endpoint_link(
     })
 }
 
+fn endpoint_file_uri(abs_path: &std::path::Path, line: u32) -> Option<String> {
+    let mut uri = url::Url::from_file_path(abs_path).ok()?;
+    let one_based_line = line.max(1);
+    uri.set_fragment(Some(&format!("L{one_based_line}")));
+    Some(uri.to_string())
+}
+
+fn endpoint_handler_label(indexed: &dotnet::IndexedEndpoint) -> String {
+    let endpoint = &indexed.endpoint;
+    if !endpoint.controller.is_empty() {
+        format!("{}.{}", endpoint.controller, endpoint.action)
+    } else if !endpoint.action.is_empty() {
+        endpoint.action.clone()
+    } else {
+        indexed
+            .file
+            .rsplit('/')
+            .next()
+            .unwrap_or(&indexed.file)
+            .to_string()
+    }
+}
+
 fn build_tooltip(
     url: &HttpClientUrl,
     matched_indices: &[usize],
@@ -191,25 +214,18 @@ fn build_tooltip(
         && let Some(origin) = snapshot.origins.get(matched_indices[0])
     {
         let endpoint = &indexed.endpoint;
-        let handler = if !endpoint.controller.is_empty() {
-            format!("{}.{}", endpoint.controller, endpoint.action)
-        } else if !endpoint.action.is_empty() {
-            endpoint.action.clone()
-        } else {
-            indexed
-                .file
-                .rsplit('/')
-                .next()
-                .unwrap_or(&indexed.file)
-                .to_string()
+        let handler = endpoint_handler_label(indexed);
+        let handler_markdown = match endpoint_file_uri(&origin.abs_path, endpoint.line) {
+            Some(uri) => format!("[`{handler}`]({uri})"),
+            None => format!("`{handler}`"),
         };
         let details = if origin.project.is_empty() {
-            format!("`{handler}`")
+            handler_markdown
         } else {
-            format!("`{handler}` · `{}`", origin.project)
+            format!("{handler_markdown} · `{}`", origin.project)
         };
         return format!(
-            "**Endpoint** `{} /{}`\n{details} *(⌘+Click to open)*",
+            "**Endpoint** `{} /{}`\n{details} *(click link or ⌘+Click string to open)*",
             endpoint.verb, endpoint.route_template
         );
     }
@@ -219,10 +235,36 @@ fn build_tooltip(
         Some(verb) => format!("{verb} {display_path}"),
         None => display_path,
     };
-    format!(
-        "**{} matching endpoints** for `{request_label}` *(⌘+Click to choose)*",
+    const MAX_TOOLTIP_MATCHES: usize = 8;
+    let mut lines = vec![format!(
+        "**{} matching endpoints** for `{request_label}` *(click link or ⌘+Click string to choose)*",
         matched_indices.len()
-    )
+    )];
+    for &endpoint_index in matched_indices.iter().take(MAX_TOOLTIP_MATCHES) {
+        let (Some(indexed), Some(origin)) = (
+            snapshot.endpoints.get(endpoint_index),
+            snapshot.origins.get(endpoint_index),
+        ) else {
+            continue;
+        };
+        let endpoint = &indexed.endpoint;
+        let handler = endpoint_handler_label(indexed);
+        let handler_markdown = match endpoint_file_uri(&origin.abs_path, endpoint.line) {
+            Some(uri) => format!("[`{handler}`]({uri})"),
+            None => format!("`{handler}`"),
+        };
+        lines.push(format!(
+            "- `{} /{}` — {handler_markdown}",
+            endpoint.verb, endpoint.route_template
+        ));
+    }
+    if matched_indices.len() > MAX_TOOLTIP_MATCHES {
+        lines.push(format!(
+            "- *…and {} more*",
+            matched_indices.len() - MAX_TOOLTIP_MATCHES
+        ));
+    }
+    lines.join("\n")
 }
 
 fn format_url_segments(segments: &[InterpolatedSegment]) -> String {
