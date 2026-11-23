@@ -2,6 +2,14 @@ use super::*;
 
 impl Editor {
     pub fn move_left(&mut self, _: &MoveLeft, window: &mut Window, cx: &mut Context<Self>) {
+        // dotnet-fork: return to the parent level when drilling inside CodeActionsMenu.
+        if let Some(crate::code_context_menus::CodeContextMenu::CodeActions(menu)) =
+            self.context_menu.borrow_mut().as_mut()
+            && menu.visible()
+        {
+            menu.step_out(cx);
+            return;
+        }
         self.change_selections(Default::default(), window, cx, |s| {
             s.move_with(&mut |map, selection| {
                 let cursor = if selection.is_empty() {
@@ -21,6 +29,14 @@ impl Editor {
     }
 
     pub fn move_right(&mut self, _: &MoveRight, window: &mut Window, cx: &mut Context<Self>) {
+        // dotnet-fork: drill into the selected group / FixAll item inside CodeActionsMenu.
+        if let Some(crate::code_context_menus::CodeContextMenu::CodeActions(menu)) =
+            self.context_menu.borrow_mut().as_mut()
+            && menu.visible()
+        {
+            menu.step_in(cx);
+            return;
+        }
         self.change_selections(Default::default(), window, cx, |s| {
             s.move_with(&mut |map, selection| {
                 let cursor = if selection.is_empty() {

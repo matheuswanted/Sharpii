@@ -446,10 +446,102 @@ fn workspace_folder_uri(worktree: &Worktree, path: &RelPath) -> Option<Uri> {
     }
 }
 
+// dotnet-fork:
+pub enum RoslynResolveFixAll {}
+
+impl lsp::request::Request for RoslynResolveFixAll {
+    type Params = serde_json::Value;
+    type Result = Option<lsp::CodeAction>;
+    const METHOD: &'static str = "codeAction/resolveFixAll";
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LanguageServerStartMode {
     Automatic,
     Explicit,
+}
+
+// dotnet-fork:
+enum RoslynOrganizeApply<'a> {
+    Transaction {
+        push_to_history: bool,
+        project_transaction: &'a mut ProjectTransaction,
+    },
+    Formatting {
+        buffer: &'a FormattableBuffer,
+        formatting_transaction_id: clock::Lamport,
+    },
+}
+
+// dotnet-fork:
+fn find_roslyn_using_action(actions: &[CodeAction], titles: &[&str]) -> Option<CodeAction> {
+    actions
+        .iter()
+        .find(|action| {
+            if let Some(command) = action.lsp_action.command()
+                && matches!(
+                    command.command.as_str(),
+                    "roslyn.client.fixAllCodeAction" | "roslyn.client.nestedCodeAction"
+                )
+            {
+                return false;
+            }
+            let action_title = action.lsp_action.title().trim().to_ascii_lowercase();
+            titles.iter().any(|candidate| action_title == *candidate)
+        })
+        .cloned()
+}
+
+// dotnet-fork:
+fn roslyn_using_directive_range(buffer: &Buffer) -> Option<Range<Anchor>> {
+    let text = buffer.as_rope().to_string();
+    let mut offset = 0;
+    let mut in_block_comment = false;
+    let mut first_start: Option<usize> = None;
+    let mut last_end: Option<usize> = None;
+
+    for raw_line in text.split_inclusive('\n') {
+        let line_start = offset;
+        let line_len = raw_line.len();
+        offset += line_len;
+
+        let line_without_newline = raw_line.trim_end_matches(&['\r', '\n'][..]);
+        let line_end = line_start + line_without_newline.len();
+        let trimmed = line_without_newline.trim_start_matches('\u{FEFF}').trim();
+
+        if in_block_comment {
+            if let Some(end_idx) = trimmed.find("*/") {
+                in_block_comment = false;
+                let after = trimmed[end_idx + 2..].trim();
+                if after.is_empty() {
+                    continue;
+                }
+            } else {
+                continue;
+            }
+        }
+
+        if trimmed.is_empty() || trimmed.starts_with("//") || trimmed.starts_with('#') {
+            continue;
+        }
+        if trimmed.starts_with("/*") {
+            if !trimmed.contains("*/") {
+                in_block_comment = true;
+            }
+            continue;
+        }
+
+        if trimmed.starts_with("using ") || trimmed.starts_with("global using ") {
+            first_start.get_or_insert(line_start);
+            last_end = Some(line_end);
+            continue;
+        }
+
+        break;
+    }
+
+    let (start, end) = (first_start?, last_end?);
+    Some(buffer.anchor_before(start)..buffer.anchor_after(end))
 }
 
 impl LocalLspStore {
@@ -1632,6 +1724,28 @@ impl LocalLspStore {
                 })
             })?;
             for (_, language_server) in adapters_and_servers.iter() {
+                // dotnet-fork: Roslyn 5.14 omits `source.organizeImports` from codeActionKinds;
+                // query its using directives directly for "Remove and Sort Usings" / "Remove unnecessary usings" + "Sort usings".
+                if Self::should_use_roslyn_organize_imports_fallback(
+                    &lsp_store,
+                    language_server,
+                    buffer,
+                    &kind,
+                    cx,
+                ) {
+                    Self::execute_roslyn_organize_imports_locally(
+                        &lsp_store,
+                        language_server,
+                        buffer,
+                        RoslynOrganizeApply::Transaction {
+                            push_to_history,
+                            project_transaction: &mut project_transaction,
+                        },
+                        cx,
+                    )
+                    .await?;
+                    continue;
+                }
                 let actions = Self::get_server_code_actions_from_action_kinds(
                     &lsp_store,
                     language_server.server_id(),
@@ -2248,6 +2362,27 @@ impl LocalLspStore {
                 let mut actions_and_servers = Vec::new();
 
                 for (index, (_, language_server)) in adapters_and_servers.iter().enumerate() {
+                    // dotnet-fork: handle `code_actions_on_format: { "source.organizeImports": true }` for Roslyn.
+                    if Self::should_use_roslyn_organize_imports_fallback(
+                        &lsp_store,
+                        language_server,
+                        &buffer.handle,
+                        &code_action_kind,
+                        cx,
+                    ) {
+                        Self::execute_roslyn_organize_imports_locally(
+                            &lsp_store,
+                            language_server,
+                            &buffer.handle,
+                            RoslynOrganizeApply::Formatting {
+                                buffer,
+                                formatting_transaction_id,
+                            },
+                            cx,
+                        )
+                        .await?;
+                        continue;
+                    }
                     let actions_result = Self::get_server_code_actions_from_action_kinds(
                         &lsp_store,
                         language_server.server_id(),
@@ -3599,6 +3734,258 @@ impl LocalLspStore {
             })?
             .await?;
         Ok(actions)
+    }
+
+    // dotnet-fork:
+    fn should_use_roslyn_organize_imports_fallback(
+        lsp_store: &WeakEntity<LspStore>,
+        language_server: &Arc<LanguageServer>,
+        buffer: &Entity<Buffer>,
+        kind: &lsp::CodeActionKind,
+        cx: &mut AsyncApp,
+    ) -> bool {
+        if *kind != lsp::CodeActionKind::SOURCE_ORGANIZE_IMPORTS
+            || language_server.name().0.as_ref() != "roslyn"
+        {
+            return false;
+        }
+        !lsp_store
+            .update(cx, |lsp_store, cx| {
+                lsp_store.text_document_capability_matches_for_server(
+                    buffer,
+                    language_server.server_id(),
+                    "textDocument/codeAction",
+                    |capabilities| {
+                        let kinds = match &capabilities.server_capabilities.code_action_provider {
+                            Some(lsp::CodeActionProviderCapability::Options(options)) => {
+                                options.code_action_kinds.as_deref()
+                            }
+                            _ => capabilities.code_action_kinds,
+                        };
+                        kinds.is_none_or(|kinds| {
+                            kinds.iter().any(|supported| {
+                                supported == &lsp::CodeActionKind::SOURCE_ORGANIZE_IMPORTS
+                                    || supported == &lsp::CodeActionKind::SOURCE
+                            })
+                        })
+                    },
+                    cx,
+                )
+            })
+            .unwrap_or(false)
+    }
+
+    // dotnet-fork:
+    async fn execute_roslyn_organize_imports_locally(
+        lsp_store: &WeakEntity<LspStore>,
+        language_server: &Arc<LanguageServer>,
+        buffer: &Entity<Buffer>,
+        apply_mode: RoslynOrganizeApply<'_>,
+        cx: &mut AsyncApp,
+    ) -> anyhow::Result<()> {
+        let mut apply_mode = apply_mode;
+        let Some(range) = cx.update(|cx| roslyn_using_directive_range(buffer.read(cx))) else {
+            return Ok(());
+        };
+        let actions = Self::query_all_server_code_actions(
+            lsp_store,
+            language_server.server_id(),
+            range,
+            buffer,
+            cx,
+        )
+        .await?;
+
+        if let Some(combined) = find_roslyn_using_action(&actions, &["remove and sort usings"]) {
+            Self::apply_roslyn_organize_action(
+                lsp_store,
+                language_server,
+                buffer,
+                combined,
+                &mut apply_mode,
+                cx,
+            )
+            .await?;
+            return Ok(());
+        }
+
+        if let Some(remove) = find_roslyn_using_action(&actions, &["remove unnecessary usings"]) {
+            Self::apply_roslyn_organize_action(
+                lsp_store,
+                language_server,
+                buffer,
+                remove,
+                &mut apply_mode,
+                cx,
+            )
+            .await?;
+        }
+
+        let Some(range) = cx.update(|cx| roslyn_using_directive_range(buffer.read(cx))) else {
+            return Ok(());
+        };
+        let refreshed_actions = Self::query_all_server_code_actions(
+            lsp_store,
+            language_server.server_id(),
+            range,
+            buffer,
+            cx,
+        )
+        .await?;
+        if let Some(sort) = find_roslyn_using_action(&refreshed_actions, &["sort usings"]) {
+            Self::apply_roslyn_organize_action(
+                lsp_store,
+                language_server,
+                buffer,
+                sort,
+                &mut apply_mode,
+                cx,
+            )
+            .await?;
+        }
+
+        Ok(())
+    }
+
+    // dotnet-fork:
+    async fn query_all_server_code_actions(
+        lsp_store: &WeakEntity<LspStore>,
+        language_server_id: LanguageServerId,
+        range: Range<Anchor>,
+        buffer: &Entity<Buffer>,
+        cx: &mut AsyncApp,
+    ) -> Result<Vec<CodeAction>> {
+        lsp_store
+            .update(cx, |this, cx| {
+                this.request_lsp(
+                    buffer.clone(),
+                    LanguageServerToQuery::Other(language_server_id),
+                    GetCodeActions { range, kinds: None },
+                    cx,
+                )
+            })?
+            .await
+    }
+
+    // dotnet-fork:
+    async fn apply_roslyn_organize_action(
+        lsp_store: &WeakEntity<LspStore>,
+        language_server: &Arc<LanguageServer>,
+        buffer: &Entity<Buffer>,
+        mut action: CodeAction,
+        apply_mode: &mut RoslynOrganizeApply<'_>,
+        cx: &mut AsyncApp,
+    ) -> anyhow::Result<()> {
+        match apply_mode {
+            RoslynOrganizeApply::Transaction {
+                push_to_history,
+                project_transaction,
+            } => {
+                Self::execute_code_actions_on_server(
+                    lsp_store,
+                    language_server,
+                    buffer,
+                    vec![action],
+                    *push_to_history,
+                    project_transaction,
+                    cx,
+                )
+                .await
+            }
+            RoslynOrganizeApply::Formatting {
+                buffer: formattable,
+                formatting_transaction_id,
+            } => {
+                let request_timeout = cx.update(|app| {
+                    ProjectSettings::get_global(app)
+                        .global_lsp_settings
+                        .get_request_timeout()
+                });
+                let server_id = language_server.server_id();
+                let can_resolve_actions = lsp_store.update(cx, |lsp_store, cx| {
+                    lsp_store.text_document_capability_matches_for_server(
+                        buffer,
+                        server_id,
+                        "textDocument/codeAction",
+                        |capabilities| {
+                            GetCodeActions::can_resolve_actions(capabilities.server_capabilities)
+                        },
+                        cx,
+                    )
+                })?;
+                Self::try_resolve_code_action(
+                    language_server,
+                    &mut action,
+                    can_resolve_actions,
+                    request_timeout,
+                )
+                .await
+                .context("resolving Roslyn organize imports action")?;
+
+                let Some(edit) = action.lsp_action.edit().cloned() else {
+                    return Ok(());
+                };
+                if edit.changes.is_none() && edit.document_changes.is_none() {
+                    return Ok(());
+                }
+                let Some(buffer_path_abs) = formattable.abs_path.as_ref() else {
+                    return Ok(());
+                };
+                let mut lsp_edits = Vec::new();
+                if let Some(changes) = edit.changes {
+                    for (uri, text_edits) in changes {
+                        if uri.to_file_path().ok().as_ref() == Some(buffer_path_abs) {
+                            lsp_edits.extend(text_edits);
+                        }
+                    }
+                }
+                if let Some(document_changes) = edit.document_changes {
+                    let doc_edits = match document_changes {
+                        lsp::DocumentChanges::Edits(edits) => edits,
+                        lsp::DocumentChanges::Operations(ops) => ops
+                            .into_iter()
+                            .filter_map(|op| match op {
+                                lsp::DocumentChangeOperation::Edit(edit) => Some(edit),
+                                lsp::DocumentChangeOperation::Op(_) => None,
+                            })
+                            .collect(),
+                    };
+                    for doc_edit in doc_edits {
+                        if doc_edit.text_document.uri.to_file_path().ok().as_ref()
+                            == Some(buffer_path_abs)
+                        {
+                            for text_edit in doc_edit.edits {
+                                match text_edit {
+                                    Edit::Plain(edit) => lsp_edits.push(edit),
+                                    Edit::Annotated(edit) => lsp_edits.push(edit.text_edit),
+                                    Edit::Snippet(_) => {}
+                                }
+                            }
+                        }
+                    }
+                }
+                if lsp_edits.is_empty() {
+                    return Ok(());
+                }
+                let resolved_edits = lsp_store
+                    .update(cx, |lsp_store, cx| {
+                        lsp_store
+                            .as_local_mut()
+                            .unwrap()
+                            .edits_from_lsp(buffer, lsp_edits, server_id, None, cx)
+                    })?
+                    .await?;
+                extend_formatting_transaction(
+                    formattable,
+                    *formatting_transaction_id,
+                    cx,
+                    |buffer, cx| {
+                        buffer.edit(resolved_edits, None, cx);
+                    },
+                )?;
+                Ok(())
+            }
+        }
     }
 
     pub async fn execute_code_actions_on_server(
@@ -6837,6 +7224,48 @@ impl LspStore {
         } else {
             Task::ready(Err(anyhow!("no upstream client and not local")))
         }
+    }
+
+    // dotnet-fork: resolves a Roslyn Fix All code action (`codeAction/resolveFixAll`) and applies
+    // the returned WorkspaceEdit as a ProjectTransaction.
+    pub fn resolve_fix_all_code_action(
+        &self,
+        server_id: LanguageServerId,
+        params: serde_json::Value,
+        push_to_history: bool,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<ProjectTransaction>> {
+        let Some(lang_server) = self
+            .as_local()
+            .and_then(|local| local.running_language_server_for_id(server_id))
+            .cloned()
+        else {
+            return Task::ready(Ok(ProjectTransaction::default()));
+        };
+        let request_timeout = ProjectSettings::get_global(cx)
+            .global_lsp_settings
+            .get_request_timeout();
+        cx.spawn(async move |this, cx| {
+            let resolved = lang_server
+                .request::<RoslynResolveFixAll>(params, request_timeout)
+                .await
+                .into_response()
+                .context("resolving Roslyn FixAll code action")?;
+            let Some(edit) = resolved.and_then(|action| action.edit) else {
+                return Ok(ProjectTransaction::default());
+            };
+            if edit.changes.is_none() && edit.document_changes.is_none() {
+                return Ok(ProjectTransaction::default());
+            }
+            LocalLspStore::deserialize_workspace_edit(
+                this.upgrade().context("no app present")?,
+                edit,
+                push_to_history,
+                lang_server,
+                cx,
+            )
+            .await
+        })
     }
 
     pub fn execute_lsp_command(
@@ -13321,6 +13750,32 @@ impl LspStore {
         also_stop_servers: HashSet<LanguageServerSelector>,
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
+        self.stop_language_servers_for_buffers_inner(buffers, also_stop_servers, true, cx)
+    }
+
+    // dotnet-fork: stop an unregistered/removed extension server without poisoning
+    // `language_server_start_overrides`, so extension reloads can restart it automatically.
+    pub fn stop_removed_language_server(
+        &mut self,
+        name: LanguageServerName,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        self.stop_language_servers_for_buffers_inner(
+            Vec::new(),
+            HashSet::from_iter([LanguageServerSelector::Name(name)]),
+            false,
+            cx,
+        )
+    }
+
+    // dotnet-fork:
+    fn stop_language_servers_for_buffers_inner(
+        &mut self,
+        buffers: Vec<Entity<Buffer>>,
+        also_stop_servers: HashSet<LanguageServerSelector>,
+        record_start_override: bool,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
         if let Some((client, project_id)) = self.upstream_client() {
             let request = client.request(proto::StopLanguageServers {
                 project_id,
@@ -13357,7 +13812,7 @@ impl LspStore {
         } else {
             let (stopped_names, task) =
                 self.stop_local_language_servers_for_buffers(&buffers, also_stop_servers, cx);
-            if let Some(local) = self.as_local_mut() {
+            if record_start_override && let Some(local) = self.as_local_mut() {
                 local
                     .language_server_start_overrides
                     .extend(stopped_names.into_iter().map(|name| (name, false)));
@@ -18852,6 +19307,218 @@ mod tests {
         let mut response_error = lsp::ResponseError::server_cancelled();
         response_error.data = data;
         anyhow::Error::new(response_error)
+    }
+
+    #[gpui::test]
+    async fn test_stop_removed_language_server_allows_restart_on_reregister(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            let settings_store = SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            release_channel::init(Version::new(0, 0, 0), cx);
+        });
+        let fs = fs::FakeFs::new(cx.executor());
+        fs.insert_tree(
+            util::path!("/the-root"),
+            serde_json::json!({ "main.rs": "fn main() {}" }),
+        )
+        .await;
+        let project = Project::test(fs, [util::path!("/the-root").as_ref()], cx).await;
+        let languages = project.read_with(cx, |project, _| project.languages().clone());
+        languages.add(language::rust_lang());
+        let mut fake_servers = languages.register_fake_lsp(
+            "Rust",
+            language::FakeLspAdapter {
+                name: "test-lsp",
+                ..language::FakeLspAdapter::default()
+            },
+        );
+        let (_buffer, _lsp_handle) = project
+            .update(cx, |project, cx| {
+                project.open_local_buffer_with_lsp(util::path!("/the-root/main.rs"), cx)
+            })
+            .await
+            .expect("open buffer");
+        let _first_server = fake_servers
+            .next()
+            .await
+            .expect("start initial language server");
+        let lsp_store = project.read_with(cx, |project, _| project.lsp_store());
+
+        // Simulate extension reload: remove adapter and call stop_removed_language_server, then
+        // re-register the adapter. The server must start automatically again.
+        languages.remove_lsp_adapter(&"Rust".into(), &LanguageServerName("test-lsp".into()));
+        lsp_store
+            .update(cx, |lsp_store, cx| {
+                lsp_store.stop_removed_language_server(LanguageServerName("test-lsp".into()), cx)
+            })
+            .await
+            .expect("stop removed language server");
+        cx.run_until_parked();
+
+        let mut reloaded_servers = languages.register_fake_lsp(
+            "Rust",
+            language::FakeLspAdapter {
+                name: "test-lsp",
+                ..language::FakeLspAdapter::default()
+            },
+        );
+        cx.run_until_parked();
+        let _second_server = reloaded_servers
+            .next()
+            .await
+            .expect("server must restart automatically after extension reload");
+
+        // Contrast with explicit user stop (`stop_language_servers_for_buffers`), which disables
+        // automatic start until explicitly restarted.
+        lsp_store
+            .update(cx, |lsp_store, cx| {
+                lsp_store.stop_language_servers_for_buffers(
+                    Vec::new(),
+                    HashSet::from_iter([LanguageServerSelector::Name(LanguageServerName(
+                        "test-lsp".into(),
+                    ))]),
+                    cx,
+                )
+            })
+            .await
+            .expect("explicitly stop language server");
+        cx.run_until_parked();
+        assert!(!lsp_store.read_with(cx, |lsp_store, _| {
+            lsp_store
+                .as_local()
+                .expect("local lsp store")
+                .can_start_language_server(&LanguageServerName("test-lsp".into()))
+        }));
+    }
+
+    #[gpui::test]
+    async fn test_roslyn_organize_imports_without_source_capability(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let settings_store = SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            release_channel::init(Version::new(0, 0, 0), cx);
+        });
+        let fs = fs::FakeFs::new(cx.executor());
+        fs.insert_tree(
+            util::path!("/the-root"),
+            serde_json::json!({
+                "Program.cs": "// header comment\nusing System.Text;\nusing System;\nusing Unused.Ns;\n\nnamespace App;\nclass Program {}\n"
+            }),
+        )
+        .await;
+        let project = Project::test(fs, [util::path!("/the-root").as_ref()], cx).await;
+        let languages = project.read_with(cx, |project, _| project.languages().clone());
+        let csharp_lang = Arc::new(language::Language::new(
+            language::LanguageConfig {
+                name: "CSharp".into(),
+                matcher: language::LanguageMatcher {
+                    path_suffixes: vec!["cs".into()],
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            },
+            None,
+        ));
+        languages.add(csharp_lang);
+
+        let mut fake_servers = languages.register_fake_lsp(
+            "CSharp",
+            language::FakeLspAdapter {
+                name: "roslyn",
+                capabilities: lsp::ServerCapabilities {
+                    code_action_provider: Some(lsp::CodeActionProviderCapability::Options(
+                        lsp::CodeActionOptions {
+                            code_action_kinds: Some(vec![
+                                lsp::CodeActionKind::QUICKFIX,
+                                lsp::CodeActionKind::REFACTOR,
+                            ]),
+                            resolve_provider: Some(true),
+                            ..Default::default()
+                        },
+                    )),
+                    ..lsp::ServerCapabilities::default()
+                },
+                initializer: Some(Box::new(|fake_server| {
+                    fake_server.set_request_handler::<lsp::request::CodeActionRequest, _, _>(
+                        |params, _| async move {
+                            let uri = params.text_document.uri;
+                            let only = params.context.only;
+                            assert_eq!(only, None, "must bypass source.organizeImports filter");
+                            Ok(Some(vec![
+                                lsp::CodeActionOrCommand::CodeAction(lsp::CodeAction {
+                                    title: "Remove unnecessary usings".to_string(),
+                                    kind: Some(lsp::CodeActionKind::REFACTOR),
+                                    edit: Some(lsp::WorkspaceEdit {
+                                        changes: Some(std::collections::HashMap::from_iter([(
+                                            uri.clone(),
+                                            vec![lsp::TextEdit::new(
+                                                lsp::Range::new(
+                                                    lsp::Position::new(3, 0),
+                                                    lsp::Position::new(4, 0),
+                                                ),
+                                                String::new(),
+                                            )],
+                                        )])),
+                                        ..Default::default()
+                                    }),
+                                    ..Default::default()
+                                }),
+                                lsp::CodeActionOrCommand::CodeAction(lsp::CodeAction {
+                                    title: "Sort usings".to_string(),
+                                    kind: Some(lsp::CodeActionKind::REFACTOR),
+                                    edit: Some(lsp::WorkspaceEdit {
+                                        changes: Some(std::collections::HashMap::from_iter([(
+                                            uri,
+                                            vec![lsp::TextEdit::new(
+                                                lsp::Range::new(
+                                                    lsp::Position::new(1, 0),
+                                                    lsp::Position::new(3, 0),
+                                                ),
+                                                "using System;\nusing System.Text;\n".to_string(),
+                                            )],
+                                        )])),
+                                        ..Default::default()
+                                    }),
+                                    ..Default::default()
+                                }),
+                            ]))
+                        },
+                    );
+                })),
+                ..language::FakeLspAdapter::default()
+            },
+        );
+
+        let (buffer, _lsp_handle) = project
+            .update(cx, |project, cx| {
+                project.open_local_buffer_with_lsp(util::path!("/the-root/Program.cs"), cx)
+            })
+            .await
+            .expect("open buffer");
+        let _fake_server = fake_servers.next().await.expect("start roslyn server");
+        cx.run_until_parked();
+
+        let _transaction = project
+            .update(cx, |project, cx| {
+                project.apply_code_action_kind(
+                    HashSet::from_iter([buffer.clone()]),
+                    lsp::CodeActionKind::SOURCE_ORGANIZE_IMPORTS,
+                    true,
+                    cx,
+                )
+            })
+            .await
+            .expect("organize imports");
+
+        buffer.read_with(cx, |buffer, _| {
+            assert_eq!(
+                buffer.text(),
+                "// header comment\nusing System;\nusing System.Text;\n\nnamespace App;\nclass Program {}\n"
+            );
+        });
     }
 
     fn inlay_hint_for_test(position: Anchor, label: &str) -> InlayHint {

@@ -1891,6 +1891,7 @@ impl CodeActionContents {
         self.len() == 0
     }
 
+    #[allow(dead_code)]
     fn iter(&self) -> impl Iterator<Item = CodeActionsItem> + '_ {
         self.tasks
             .iter()
@@ -1971,74 +1972,483 @@ impl CodeActionsItem {
 pub struct CodeActionsMenu {
     pub actions: CodeActionContents,
     pub buffer: Entity<Buffer>,
-    pub selected_item: usize,
     pub scroll_handle: UniformListScrollHandle,
     pub deployed_from: Option<CodeActionSource>,
+    // dotnet-fork: navigation stack for two-level Refactor / nested Roslyn / Fix All menus.
+    pub(crate) levels: Vec<CodeActionsLevel>,
+}
+
+// dotnet-fork:
+#[derive(Clone)]
+pub struct CodeActionsLevel {
+    pub title: Option<SharedString>,
+    pub entries: Rc<[CodeActionsMenuEntry]>,
+    pub selected_item: usize,
+}
+
+// dotnet-fork:
+#[derive(Clone)]
+pub enum CodeActionsMenuEntry {
+    Back {
+        title: SharedString,
+    },
+    Leaf(CodeActionsItem),
+    Group {
+        title: SharedString,
+        entries: Rc<[CodeActionsMenuEntry]>,
+    },
+    FixAll {
+        title: SharedString,
+        server_id: lsp::LanguageServerId,
+        params_template: serde_json::Value,
+        scope_key: &'static str,
+        flavors: Vec<String>,
+        provider: Rc<dyn CodeActionProvider>,
+    },
+    FixAllScope {
+        label: SharedString,
+        scope: String,
+        server_id: lsp::LanguageServerId,
+        params_template: serde_json::Value,
+        scope_key: &'static str,
+        provider: Rc<dyn CodeActionProvider>,
+    },
+}
+
+// dotnet-fork:
+impl CodeActionsMenuEntry {
+    pub(crate) fn menu_label(&self) -> String {
+        match self {
+            Self::Back { title } => format!("← {title}"),
+            Self::Leaf(item) => item.menu_label(),
+            Self::Group { title, .. } | Self::FixAll { title, .. } => title.to_string(),
+            Self::FixAllScope { label, .. } => label.to_string(),
+        }
+    }
+
+    pub(crate) fn has_submenu(&self) -> bool {
+        matches!(self, Self::Group { .. } | Self::FixAll { .. })
+    }
+}
+
+// dotnet-fork:
+pub(crate) fn is_refactor_action(action: &CodeAction) -> bool {
+    action
+        .lsp_action
+        .action_kind()
+        .is_some_and(|kind| kind.as_str().starts_with("refactor"))
+}
+
+// dotnet-fork:
+pub(crate) fn parse_available_code_action(available: &AvailableCodeAction) -> CodeActionsMenuEntry {
+    parse_lsp_code_action(&available.action, &available.provider)
+}
+
+// dotnet-fork:
+fn parse_lsp_code_action(
+    action: &CodeAction,
+    provider: &Rc<dyn CodeActionProvider>,
+) -> CodeActionsMenuEntry {
+    if let Some(command) = action.lsp_action.command() {
+        if command.command == "roslyn.client.nestedCodeAction"
+            && let Some(children) = extract_nested_code_actions(action, command, provider)
+            && !children.is_empty()
+        {
+            return CodeActionsMenuEntry::Group {
+                title: action.lsp_action.title().replace('\n', "").into(),
+                entries: Rc::from(children),
+            };
+        }
+        if command.command == "roslyn.client.fixAllCodeAction"
+            && let Some((params_template, scope_key, flavors)) =
+                extract_fix_all_payload(action, command)
+        {
+            return CodeActionsMenuEntry::FixAll {
+                title: action.lsp_action.title().replace('\n', "").into(),
+                server_id: action.server_id,
+                params_template,
+                scope_key,
+                flavors,
+                provider: provider.clone(),
+            };
+        }
+    }
+    CodeActionsMenuEntry::Leaf(CodeActionsItem::CodeAction {
+        action: action.clone(),
+        provider: provider.clone(),
+    })
+}
+
+// dotnet-fork:
+fn extract_nested_code_actions(
+    parent: &CodeAction,
+    command: &lsp::Command,
+    provider: &Rc<dyn CodeActionProvider>,
+) -> Option<Vec<CodeActionsMenuEntry>> {
+    let first_arg = command.arguments.as_ref()?.first()?;
+    let nested_array = first_arg
+        .get("NestedCodeActions")
+        .or_else(|| first_arg.get("nestedCodeActions"))?
+        .as_array()?;
+
+    let mut entries = Vec::with_capacity(nested_array.len());
+    for raw_child in nested_array {
+        if let Some(child_lsp) = deserialize_roslyn_code_action(raw_child) {
+            let child_action = CodeAction {
+                server_id: parent.server_id,
+                range: parent.range.clone(),
+                lsp_action: project::LspAction::Action(Box::new(child_lsp)),
+                resolved: false,
+            };
+            entries.push(parse_lsp_code_action(&child_action, provider));
+        }
+    }
+    Some(entries)
+}
+
+// dotnet-fork:
+fn deserialize_roslyn_code_action(value: &serde_json::Value) -> Option<lsp::CodeAction> {
+    if let Ok(action) = serde_json::from_value::<lsp::CodeAction>(value.clone()) {
+        return Some(action);
+    }
+    let obj = value.as_object()?;
+    let title = obj
+        .get("title")
+        .or_else(|| obj.get("Title"))
+        .and_then(|v| v.as_str())?
+        .to_string();
+    let kind = obj
+        .get("kind")
+        .or_else(|| obj.get("Kind"))
+        .and_then(|v| v.as_str())
+        .map(|kind| lsp::CodeActionKind::from(kind.to_string()));
+    let edit = obj
+        .get("edit")
+        .or_else(|| obj.get("Edit"))
+        .and_then(|v| serde_json::from_value::<lsp::WorkspaceEdit>(v.clone()).ok());
+    let command = obj
+        .get("command")
+        .or_else(|| obj.get("Command"))
+        .and_then(|v| serde_json::from_value::<lsp::Command>(v.clone()).ok());
+    let data = obj.get("data").or_else(|| obj.get("Data")).cloned();
+    Some(lsp::CodeAction {
+        title,
+        kind,
+        edit,
+        command,
+        data,
+        ..Default::default()
+    })
+}
+
+// dotnet-fork:
+fn extract_fix_all_payload(
+    parent: &CodeAction,
+    command: &lsp::Command,
+) -> Option<(serde_json::Value, &'static str, Vec<String>)> {
+    let first_arg = command.arguments.as_ref().and_then(|args| args.first());
+    let uses_pascal = first_arg
+        .and_then(|arg| arg.as_object())
+        .is_some_and(|obj| obj.contains_key("FixAllFlavors") || obj.contains_key("Title"));
+    let scope_key = if uses_pascal { "Scope" } else { "scope" };
+
+    let flavors: Vec<String> = first_arg
+        .and_then(|arg| {
+            arg.get("FixAllFlavors")
+                .or_else(|| arg.get("fixAllFlavors"))
+        })
+        .and_then(|v| v.as_array())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_str().map(str::to_string))
+                .collect::<Vec<_>>()
+        })
+        .filter(|flavors| !flavors.is_empty())
+        .unwrap_or_else(|| {
+            vec![
+                "Document".to_string(),
+                "Project".to_string(),
+                "Solution".to_string(),
+            ]
+        });
+
+    let mut template = match first_arg {
+        Some(arg) if arg.is_object() => arg.clone(),
+        _ => serde_json::json!({}),
+    };
+    if let Some(obj) = template.as_object_mut() {
+        let title_key = if uses_pascal { "Title" } else { "title" };
+        if !obj.contains_key("title") && !obj.contains_key("Title") {
+            obj.insert(
+                title_key.to_string(),
+                serde_json::Value::String(parent.lsp_action.title().to_string()),
+            );
+        }
+        if let project::LspAction::Action(lsp_action) = &parent.lsp_action
+            && let Some(data) = &lsp_action.data
+            && !obj.contains_key("data")
+            && !obj.contains_key("Data")
+        {
+            let data_key = if uses_pascal { "Data" } else { "data" };
+            obj.insert(data_key.to_string(), data.clone());
+        }
+    }
+
+    Some((template, scope_key, flavors))
 }
 
 impl CodeActionsMenu {
+    // dotnet-fork:
+    pub(crate) fn new(
+        buffer: Entity<Buffer>,
+        actions: CodeActionContents,
+        deployed_from: Option<CodeActionSource>,
+    ) -> Self {
+        let mut root_entries = Vec::new();
+        let mut refactor_entries = Vec::new();
+
+        if let Some(tasks) = &actions.tasks {
+            for (kind, task) in &tasks.templates {
+                root_entries.push(CodeActionsMenuEntry::Leaf(CodeActionsItem::Task(
+                    kind.clone(),
+                    task.clone(),
+                )));
+            }
+        }
+
+        if let Some(code_actions) = &actions.actions {
+            for available in code_actions.iter() {
+                let entry = parse_available_code_action(available);
+                if is_refactor_action(&available.action) {
+                    refactor_entries.push(entry);
+                } else {
+                    root_entries.push(entry);
+                }
+            }
+        }
+
+        if !refactor_entries.is_empty() {
+            let label = format!("Refactor ({})", refactor_entries.len());
+            root_entries.push(CodeActionsMenuEntry::Group {
+                title: label.into(),
+                entries: Rc::from(refactor_entries),
+            });
+        }
+
+        for scenario in &actions.debug_scenarios {
+            root_entries.push(CodeActionsMenuEntry::Leaf(CodeActionsItem::DebugScenario(
+                scenario.clone(),
+            )));
+        }
+
+        Self {
+            actions,
+            buffer,
+            scroll_handle: UniformListScrollHandle::default(),
+            deployed_from,
+            levels: vec![CodeActionsLevel {
+                title: None,
+                entries: Rc::from(root_entries),
+                selected_item: 0,
+            }],
+        }
+    }
+
+    // dotnet-fork:
+    pub(crate) fn current_level(&self) -> Option<&CodeActionsLevel> {
+        self.levels.last()
+    }
+
+    // dotnet-fork:
+    fn current_level_mut(&mut self) -> Option<&mut CodeActionsLevel> {
+        self.levels.last_mut()
+    }
+
+    // dotnet-fork:
+    pub(crate) fn selected_index(&self) -> usize {
+        self.current_level().map_or(0, |level| level.selected_item)
+    }
+
+    // dotnet-fork:
+    pub(crate) fn current_entries(&self) -> &[CodeActionsMenuEntry] {
+        self.current_level()
+            .map_or(&[], |level| level.entries.as_ref())
+    }
+
+    // dotnet-fork:
+    pub(crate) fn entry_at(&self, index: usize) -> Option<&CodeActionsMenuEntry> {
+        self.current_entries().get(index)
+    }
+
+    // dotnet-fork:
+    #[cfg(test)]
+    pub(crate) fn can_step_out(&self) -> bool {
+        self.levels.len() > 1
+    }
+
+    // dotnet-fork:
+    pub(crate) fn step_into_index(&mut self, index: usize, cx: &mut Context<Editor>) -> bool {
+        let Some(entry) = self.entry_at(index).cloned() else {
+            return false;
+        };
+        let child_level = match entry {
+            CodeActionsMenuEntry::Group { title, entries } => {
+                let mut child_entries = Vec::with_capacity(entries.len() + 1);
+                child_entries.push(CodeActionsMenuEntry::Back {
+                    title: title.clone(),
+                });
+                child_entries.extend(entries.iter().cloned());
+                let initial_selection = usize::from(child_entries.len() > 1);
+                CodeActionsLevel {
+                    title: Some(title),
+                    entries: Rc::from(child_entries),
+                    selected_item: initial_selection,
+                }
+            }
+            CodeActionsMenuEntry::FixAll {
+                title,
+                server_id,
+                params_template,
+                scope_key,
+                flavors,
+                provider,
+            } => {
+                let mut child_entries = Vec::with_capacity(flavors.len() + 1);
+                child_entries.push(CodeActionsMenuEntry::Back {
+                    title: title.clone(),
+                });
+                for flavor in flavors {
+                    let label = format!("Fix all in {flavor}").into();
+                    child_entries.push(CodeActionsMenuEntry::FixAllScope {
+                        label,
+                        scope: flavor,
+                        server_id,
+                        params_template: params_template.clone(),
+                        scope_key,
+                        provider: provider.clone(),
+                    });
+                }
+                let initial_selection = usize::from(child_entries.len() > 1);
+                CodeActionsLevel {
+                    title: Some(title),
+                    entries: Rc::from(child_entries),
+                    selected_item: initial_selection,
+                }
+            }
+            _ => return false,
+        };
+
+        if let Some(current) = self.current_level_mut() {
+            current.selected_item = index;
+        }
+        self.levels.push(child_level);
+        self.scroll_handle
+            .scroll_to_item(self.selected_index(), ScrollStrategy::Top);
+        cx.notify();
+        true
+    }
+
+    // dotnet-fork:
+    pub(crate) fn step_in(&mut self, cx: &mut Context<Editor>) -> bool {
+        let index = self.selected_index();
+        self.step_into_index(index, cx)
+    }
+
+    // dotnet-fork:
+    pub(crate) fn step_out(&mut self, cx: &mut Context<Editor>) -> bool {
+        if self.levels.len() <= 1 {
+            return false;
+        }
+        self.levels.pop();
+        self.scroll_handle
+            .scroll_to_item(self.selected_index(), ScrollStrategy::Top);
+        cx.notify();
+        true
+    }
+
     fn select_first(&mut self, cx: &mut Context<Editor>) {
-        self.selected_item = if self.scroll_handle.y_flipped() {
-            self.actions.len() - 1
+        let len = self.current_entries().len();
+        if len == 0 {
+            return;
+        }
+        let next = if self.scroll_handle.y_flipped() {
+            len - 1
         } else {
             0
         };
-        self.scroll_handle
-            .scroll_to_item(self.selected_item, ScrollStrategy::Top);
+        if let Some(level) = self.current_level_mut() {
+            level.selected_item = next;
+        }
+        self.scroll_handle.scroll_to_item(next, ScrollStrategy::Top);
         cx.notify()
     }
 
     fn select_last(&mut self, cx: &mut Context<Editor>) {
-        self.selected_item = if self.scroll_handle.y_flipped() {
+        let len = self.current_entries().len();
+        if len == 0 {
+            return;
+        }
+        let next = if self.scroll_handle.y_flipped() {
             0
         } else {
-            self.actions.len() - 1
+            len - 1
         };
-        self.scroll_handle
-            .scroll_to_item(self.selected_item, ScrollStrategy::Top);
+        if let Some(level) = self.current_level_mut() {
+            level.selected_item = next;
+        }
+        self.scroll_handle.scroll_to_item(next, ScrollStrategy::Top);
         cx.notify()
     }
 
     fn select_prev(&mut self, cx: &mut Context<Editor>) {
-        self.selected_item = if self.scroll_handle.y_flipped() {
+        let next = if self.scroll_handle.y_flipped() {
             self.next_match_index()
         } else {
             self.prev_match_index()
         };
-        self.scroll_handle
-            .scroll_to_item(self.selected_item, ScrollStrategy::Top);
+        if let Some(level) = self.current_level_mut() {
+            level.selected_item = next;
+        }
+        self.scroll_handle.scroll_to_item(next, ScrollStrategy::Top);
         cx.notify();
     }
 
     fn select_next(&mut self, cx: &mut Context<Editor>) {
-        self.selected_item = if self.scroll_handle.y_flipped() {
+        let next = if self.scroll_handle.y_flipped() {
             self.prev_match_index()
         } else {
             self.next_match_index()
         };
-        self.scroll_handle
-            .scroll_to_item(self.selected_item, ScrollStrategy::Top);
+        if let Some(level) = self.current_level_mut() {
+            level.selected_item = next;
+        }
+        self.scroll_handle.scroll_to_item(next, ScrollStrategy::Top);
         cx.notify();
     }
 
     fn prev_match_index(&self) -> usize {
-        if self.selected_item > 0 {
-            self.selected_item - 1
+        let len = self.current_entries().len();
+        let selected_item = self.selected_index();
+        if selected_item > 0 {
+            selected_item - 1
         } else {
-            self.actions.len() - 1
+            len.saturating_sub(1)
         }
     }
 
     fn next_match_index(&self) -> usize {
-        if self.selected_item + 1 < self.actions.len() {
-            self.selected_item + 1
+        let len = self.current_entries().len();
+        let selected_item = self.selected_index();
+        if selected_item + 1 < len {
+            selected_item + 1
         } else {
             0
         }
     }
 
     pub fn visible(&self) -> bool {
-        !self.actions.is_empty()
+        !self.current_entries().is_empty()
     }
 
     fn origin(&self) -> ContextMenuOrigin {
@@ -2058,70 +2468,90 @@ impl CodeActionsMenu {
         window: &mut Window,
         cx: &mut Context<Editor>,
     ) -> AnyElement {
-        let actions = self.actions.clone();
-        let selected_item = self.selected_item;
+        let entries: Rc<[CodeActionsMenuEntry]> = self
+            .current_level()
+            .map(|level| level.entries.clone())
+            .unwrap_or_else(|| Rc::from(Vec::new()));
+        let selected_item = self.selected_index();
         let is_quick_action_bar = matches!(self.origin(), ContextMenuOrigin::QuickActionBar);
 
         let list = uniform_list(
             "code_actions_menu",
-            self.actions.len(),
-            cx.processor(move |_this, range: Range<usize>, _, cx| {
-                actions
-                    .iter()
-                    .skip(range.start)
-                    .take(range.end - range.start)
-                    .enumerate()
-                    .map(|(ix, action)| {
-                        let item_ix = range.start + ix;
-                        let selected = item_ix == selected_item;
-                        let colors = cx.theme().colors();
+            entries.len(),
+            cx.processor({
+                let entries = entries.clone();
+                move |_this, range: Range<usize>, _, cx| {
+                    entries
+                        .iter()
+                        .skip(range.start)
+                        .take(range.end - range.start)
+                        .enumerate()
+                        .map(|(ix, entry)| {
+                            let item_ix = range.start + ix;
+                            let selected = item_ix == selected_item;
+                            let colors = cx.theme().colors();
+                            let has_submenu = entry.has_submenu();
 
-                        ListItem::new(item_ix)
-                            .inset(true)
-                            .toggle_state(selected)
-                            .overflow_x()
-                            .child(
-                                div()
-                                    .min_w(CODE_ACTION_MENU_MIN_WIDTH)
-                                    .max_w(CODE_ACTION_MENU_MAX_WIDTH)
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .when(is_quick_action_bar, |this| this.text_ui(cx))
-                                    .when(selected, |this| this.text_color(colors.text_accent))
-                                    .child(action.menu_label()),
-                            )
-                            .on_click(cx.listener(move |editor, _, window, cx| {
-                                cx.stop_propagation();
-                                if let Some(task) = editor.confirm_code_action(
-                                    &ConfirmCodeAction {
-                                        item_ix: Some(item_ix),
-                                    },
-                                    window,
-                                    cx,
-                                ) {
-                                    task.detach_and_log_err(cx)
-                                }
-                            }))
-                    })
-                    .collect()
+                            ListItem::new(item_ix)
+                                .inset(true)
+                                .toggle_state(selected)
+                                .overflow_x()
+                                .child(
+                                    h_flex()
+                                        .w_full()
+                                        .min_w(CODE_ACTION_MENU_MIN_WIDTH)
+                                        .max_w(CODE_ACTION_MENU_MAX_WIDTH)
+                                        .justify_between()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .overflow_hidden()
+                                                .text_ellipsis()
+                                                .when(is_quick_action_bar, |this| this.text_ui(cx))
+                                                .when(selected, |this| {
+                                                    this.text_color(colors.text_accent)
+                                                })
+                                                .child(entry.menu_label()),
+                                        )
+                                        .when(has_submenu, |row| {
+                                            row.child(
+                                                Icon::new(IconName::ChevronRight)
+                                                    .size(IconSize::XSmall)
+                                                    .color(if selected {
+                                                        Color::Accent
+                                                    } else {
+                                                        Color::Muted
+                                                    }),
+                                            )
+                                        }),
+                                )
+                                .on_click(cx.listener(move |editor, _, window, cx| {
+                                    cx.stop_propagation();
+                                    if let Some(task) = editor.confirm_code_action(
+                                        &ConfirmCodeAction {
+                                            item_ix: Some(item_ix),
+                                        },
+                                        window,
+                                        cx,
+                                    ) {
+                                        task.detach_and_log_err(cx)
+                                    }
+                                }))
+                        })
+                        .collect()
+                }
             }),
         )
         .occlude()
         .max_h(max_height_in_lines as f32 * window.line_height())
         .track_scroll(&self.scroll_handle)
         .with_width_from_item(
-            self.actions
+            entries
                 .iter()
                 .enumerate()
-                .max_by_key(|(_, action)| match action {
-                    CodeActionsItem::Task(_, task) => task.resolved_label.chars().count(),
-                    CodeActionsItem::CodeAction { action, .. } => {
-                        action.lsp_action.title().chars().count()
-                    }
-                    CodeActionsItem::DebugScenario(scenario) => {
-                        format!("debug: {}", scenario.label).chars().count()
-                    }
-                })
+                .max_by_key(|(_, entry)| entry.menu_label().chars().count())
                 .map(|(ix, _)| ix),
         )
         .with_sizing_behavior(ListSizingBehavior::Infer);
@@ -2135,11 +2565,9 @@ impl CodeActionsMenu {
         window: &mut Window,
         _cx: &mut Context<Editor>,
     ) -> Option<AnyElement> {
-        let Some(action) = self.actions.get(self.selected_item) else {
-            return None;
-        };
+        let entry = self.entry_at(self.selected_index())?;
 
-        let label = action.menu_label();
+        let label = entry.menu_label();
         let text_system = window.text_system();
         let mut line_wrapper = text_system.line_wrapper(
             window.text_style().font(),

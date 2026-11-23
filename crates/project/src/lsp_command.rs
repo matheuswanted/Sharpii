@@ -3701,13 +3701,18 @@ impl LspCommand for GetCodeActions {
                     lsp::CodeActionOrCommand::CodeAction(lsp_action) => {
                         if let Some(command) = lsp_action.command.as_ref()
                             && !available_commands.contains(&command.command)
+                            // dotnet-fork: preserve Roslyn/dotnet client-handled code action commands.
+                            && !is_allowed_client_command(&command.command)
                         {
                             return None;
                         }
                         (LspAction::Action(Box::new(lsp_action)), false)
                     }
                     lsp::CodeActionOrCommand::Command(command) => {
-                        if available_commands.contains(&command.command) {
+                        // dotnet-fork:
+                        if available_commands.contains(&command.command)
+                            || is_allowed_client_command(&command.command)
+                        {
                             (LspAction::Command(command), true)
                         } else {
                             return None;
@@ -3807,6 +3812,14 @@ impl LspCommand for GetCodeActions {
     fn buffer_id_from_proto(message: &proto::GetCodeActions) -> Result<BufferId> {
         BufferId::new(message.buffer_id)
     }
+}
+
+// dotnet-fork: client-handled commands emitted by Roslyn and .NET extensions.
+fn is_allowed_client_command(command: &str) -> bool {
+    matches!(
+        command,
+        "roslyn.client.nestedCodeAction" | "roslyn.client.fixAllCodeAction" | "dotnet.test.run"
+    )
 }
 
 impl GetCodeActions {

@@ -1428,9 +1428,25 @@ pub fn extend_row_menu(
         (RowRole::Project { .. }, Some(target @ BuildTarget::Project(project_file))) => {
             let menu = build_menu_group(menu, target).separator();
             let menu = test_entries(menu, &row.test_projects, true, &workspace);
-            let project_file = project_file.clone();
+            let project_file_for_open = project_file.clone();
+            let project_file_for_ns = project_file.clone();
+            let workspace_for_open = workspace.clone();
+            let workspace_for_ns = workspace;
             menu.entry("Open Project File", None, move |window, cx| {
-                open_in_editor(&workspace, project_file.clone(), window, cx)
+                open_in_editor(
+                    &workspace_for_open,
+                    project_file_for_open.clone(),
+                    window,
+                    cx,
+                )
+            })
+            .entry("Adjust Namespaces…", None, move |window, cx| {
+                crate::namespace_sync::adjust_namespaces_for_path(
+                    workspace_for_ns.clone(),
+                    project_file_for_ns.clone(),
+                    window,
+                    cx,
+                );
             })
             .separator()
         }

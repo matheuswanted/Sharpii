@@ -7,9 +7,18 @@ use crate::{
     selections_collection::SelectionsCollection,
 };
 // dotnet-fork:
-use crate::actions::{RevealInTestsPanel, SetNextStatement};
+use crate::{
+    CodeActionProvider, CodeActionsForSelection,
+    actions::{OrganizeImports, RevealInTestsPanel, SetNextStatement},
+    code_context_menus::{
+        CodeActionsItem, CodeActionsMenuEntry, is_refactor_action, parse_available_code_action,
+    },
+};
 use gpui::prelude::FluentBuilder;
-use gpui::{Context, DismissEvent, Entity, Focusable as _, Pixels, Point, Subscription, Window};
+use gpui::{
+    Context, DismissEvent, Entity, Focusable as _, Pixels, Point, Subscription, TaskExt as _,
+    Window,
+};
 use project::DisableAiSettings;
 use std::ops::Range;
 use text::PointUtf16;
@@ -55,6 +64,23 @@ pub fn register_context_menu_contributor(
     cx: &mut gpui::App,
 ) {
     cx.default_global::<ContextMenuContributors>()
+        .0
+        .push(Box::new(contributor));
+}
+
+// dotnet-fork:
+#[derive(Default)]
+struct RefactorMenuContributors(Vec<ContextMenuContributor>);
+
+// dotnet-fork:
+impl gpui::Global for RefactorMenuContributors {}
+
+// dotnet-fork: allows downstream crates to add entries into the second-level Refactor submenu.
+pub fn register_refactor_menu_contributor(
+    contributor: impl Fn(&ContextMenuRequest<'_>, &gpui::App) -> Vec<CustomContextMenuEntry> + 'static,
+    cx: &mut gpui::App,
+) {
+    cx.default_global::<RefactorMenuContributors>()
         .0
         .push(Box::new(contributor));
 }
@@ -295,34 +321,69 @@ pub fn deploy_context_menu(
                     .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"))
             });
 
-        // dotnet-fork: collect context menu items contributed by downstream crates for singleton buffers.
-        let custom_entries = if let Some(singleton_buffer) =
-            editor.buffer().read(cx).as_singleton()
+        // dotnet-fork: collect context menu items and second-level Refactor entries.
+        let workspace = editor
+            .workspace
+            .as_ref()
+            .and_then(|(workspace, _)| workspace.upgrade());
+        let singleton_buffer = editor.buffer().read(cx).as_singleton();
+        let (custom_entries, refactor_custom_entries) = if let Some(singleton_buffer) =
+            singleton_buffer.as_ref()
             && let Some((buffer_anchor, buffer_snapshot)) = buffer.anchor_to_buffer_anchor(anchor)
-            && let Some(contributors) = cx.try_global::<ContextMenuContributors>()
         {
-            let workspace = editor
-                .workspace
-                .as_ref()
-                .and_then(|(workspace, _)| workspace.upgrade());
             let code_lens_commands =
                 editor.code_lens_commands_for_buffer(buffer_snapshot.remote_id(), buffer_snapshot);
             let request = ContextMenuRequest {
                 workspace: workspace.as_ref(),
                 project: &project,
-                buffer: &singleton_buffer,
+                buffer: singleton_buffer,
                 position: buffer_anchor,
                 code_lens_commands: &code_lens_commands,
             };
-            contributors
-                .0
-                .iter()
-                .flat_map(|contributor| contributor(&request, cx))
-                .collect()
+            let top_entries = cx
+                .try_global::<ContextMenuContributors>()
+                .map(|contributors| {
+                    contributors
+                        .0
+                        .iter()
+                        .flat_map(|contributor| contributor(&request, cx))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let refactor_entries = cx
+                .try_global::<RefactorMenuContributors>()
+                .map(|contributors| {
+                    contributors
+                        .0
+                        .iter()
+                        .flat_map(|contributor| contributor(&request, cx))
+                        .collect()
+                })
+                .unwrap_or_default();
+            (top_entries, std::rc::Rc::new(refactor_entries))
         } else {
-            Vec::new()
+            (Vec::new(), std::rc::Rc::new(Vec::new()))
+        };
+        let refactor_lsp_entries: std::rc::Rc<[CodeActionsMenuEntry]> = if let Some(target_buffer) =
+            singleton_buffer.as_ref()
+            && let CodeActionsForSelection::Ready(ready) = &editor.code_actions_for_selection
+            && ready.location.buffer == *target_buffer
+        {
+            std::rc::Rc::from(
+                ready
+                    .actions
+                    .iter()
+                    .filter(|available| is_refactor_action(&available.action))
+                    .map(parse_available_code_action)
+                    .collect::<Vec<_>>(),
+            )
+        } else {
+            std::rc::Rc::from(Vec::new())
         };
         let has_custom_entries = !custom_entries.is_empty();
+        let editor_weak = cx.entity().downgrade();
+        let workspace_weak = workspace.as_ref().map(|workspace| workspace.downgrade());
+        let refactor_buffer = singleton_buffer;
 
         ui::ContextMenu::build(window, cx, |menu, _window, _cx| {
             let builder = menu
@@ -388,6 +449,49 @@ pub fn deploy_context_menu(
                 )
                 .separator()
                 .action("Rename Symbol", Box::new(Rename))
+                // dotnet-fork: group all refactoring actions into a second-level Refactor submenu.
+                .submenu("Refactor", {
+                    let refactor_custom_entries = refactor_custom_entries.clone();
+                    let refactor_lsp_entries = refactor_lsp_entries.clone();
+                    let editor_weak = editor_weak.clone();
+                    let workspace_weak = workspace_weak.clone();
+                    let refactor_buffer = refactor_buffer.clone();
+                    move |mut submenu, window, _cx| {
+                        submenu = submenu
+                            .action("Rename Symbol", Box::new(Rename))
+                            .action("Organize Imports", Box::new(OrganizeImports));
+                        if !refactor_custom_entries.is_empty() {
+                            submenu = submenu.separator();
+                            for custom_entry in refactor_custom_entries.iter() {
+                                let handler = custom_entry.handler.clone();
+                                submenu = submenu.entry(
+                                    custom_entry.label.clone(),
+                                    custom_entry
+                                        .action
+                                        .as_ref()
+                                        .map(|action| action.boxed_clone()),
+                                    move |window, cx| {
+                                        handler(window, cx);
+                                    },
+                                );
+                            }
+                        }
+                        if !refactor_lsp_entries.is_empty()
+                            && let Some(buffer) = refactor_buffer.as_ref()
+                        {
+                            submenu = submenu.separator();
+                            submenu = populate_refactor_submenu(
+                                submenu,
+                                refactor_lsp_entries.as_ref(),
+                                buffer,
+                                &editor_weak,
+                                &workspace_weak,
+                                window,
+                            );
+                        }
+                        submenu
+                    }
+                })
                 .action("Format Buffer", Box::new(Format))
                 .when(format_selections, |cx| {
                     cx.action("Format Selections", Box::new(FormatSelections))
@@ -466,6 +570,156 @@ pub fn deploy_context_menu(
         }
     };
     cx.notify();
+}
+
+// dotnet-fork: populates the right-click `Refactor` submenu and any nested Roslyn groups.
+fn populate_refactor_submenu(
+    mut menu: ui::ContextMenu,
+    entries: &[CodeActionsMenuEntry],
+    buffer: &Entity<language::Buffer>,
+    editor: &gpui::WeakEntity<Editor>,
+    workspace: &Option<gpui::WeakEntity<workspace::Workspace>>,
+    _window: &mut Window,
+) -> ui::ContextMenu {
+    for entry in entries {
+        match entry {
+            CodeActionsMenuEntry::Back { .. } => {}
+            CodeActionsMenuEntry::Leaf(CodeActionsItem::CodeAction { action, provider }) => {
+                let title = action.lsp_action.title().replace('\n', "");
+                let action = action.clone();
+                let provider = provider.clone();
+                let buffer = buffer.clone();
+                let editor = editor.clone();
+                let workspace = workspace.clone();
+                menu = menu.entry(title.clone(), None, move |window, cx| {
+                    execute_submenu_code_action(
+                        &title, &buffer, &action, &provider, &editor, &workspace, window, cx,
+                    );
+                });
+            }
+            CodeActionsMenuEntry::Leaf(_) => {}
+            CodeActionsMenuEntry::Group { title, entries } => {
+                let entries = entries.clone();
+                let buffer = buffer.clone();
+                let editor = editor.clone();
+                let workspace = workspace.clone();
+                menu = menu.submenu(title.clone(), move |child, window, _cx| {
+                    populate_refactor_submenu(
+                        child,
+                        entries.as_ref(),
+                        &buffer,
+                        &editor,
+                        &workspace,
+                        window,
+                    )
+                });
+            }
+            CodeActionsMenuEntry::FixAll {
+                title,
+                server_id,
+                params_template,
+                scope_key,
+                flavors,
+                provider,
+            } => {
+                let server_id = *server_id;
+                let params_template = params_template.clone();
+                let scope_key = *scope_key;
+                let flavors = flavors.clone();
+                let provider = provider.clone();
+                let editor = editor.clone();
+                let workspace = workspace.clone();
+                menu = menu.submenu(title.clone(), move |mut child, _, _| {
+                    for scope in &flavors {
+                        let scope_label = format!("Fix all in {scope}");
+                        let mut params = params_template.clone();
+                        if let Some(obj) = params.as_object_mut() {
+                            obj.insert(
+                                scope_key.to_string(),
+                                serde_json::Value::String(scope.clone()),
+                            );
+                        }
+                        let provider = provider.clone();
+                        let editor = editor.clone();
+                        let workspace = workspace.clone();
+                        child = child.entry(scope_label.clone(), None, move |window, cx| {
+                            let Some(workspace) = workspace.clone() else {
+                                return;
+                            };
+                            let apply = provider.resolve_fix_all_code_action(
+                                server_id,
+                                params.clone(),
+                                true,
+                                window,
+                                cx,
+                            );
+                            let editor = editor.clone();
+                            let title = scope_label.clone();
+                            window
+                                .spawn(cx, async move |cx| {
+                                    let transaction = apply.await?;
+                                    Editor::open_project_transaction(
+                                        &editor,
+                                        workspace,
+                                        transaction,
+                                        title,
+                                        cx,
+                                    )
+                                    .await
+                                })
+                                .detach_and_log_err(cx);
+                        });
+                    }
+                    child
+                });
+            }
+            CodeActionsMenuEntry::FixAllScope { .. } => {}
+        }
+    }
+    menu
+}
+
+// dotnet-fork:
+fn execute_submenu_code_action(
+    title: &str,
+    buffer: &Entity<language::Buffer>,
+    action: &project::CodeAction,
+    provider: &std::rc::Rc<dyn CodeActionProvider>,
+    editor: &gpui::WeakEntity<Editor>,
+    workspace: &Option<gpui::WeakEntity<workspace::Workspace>>,
+    window: &mut Window,
+    cx: &mut gpui::App,
+) {
+    let Some(workspace_weak) = workspace.clone() else {
+        return;
+    };
+    let Some(workspace_entity) = workspace_weak.upgrade() else {
+        return;
+    };
+    let handled_by_client = editor
+        .update(cx, |editor, cx| {
+            crate::code_lens::try_handle_client_command(
+                action,
+                editor,
+                &workspace_entity,
+                window,
+                cx,
+            )
+        })
+        .unwrap_or(false);
+    if handled_by_client {
+        return;
+    }
+
+    let apply = provider.apply_code_action(buffer.clone(), action.clone(), true, window, cx);
+    let editor = editor.clone();
+    let title = title.to_string();
+    window
+        .spawn(cx, async move |cx| {
+            let transaction = apply.await?;
+            Editor::open_project_transaction(&editor, workspace_weak, transaction, title, cx).await
+        })
+        .detach_and_log_err(cx);
 }
 
 #[cfg(test)]
@@ -614,6 +868,76 @@ mod tests {
         assert!(
             clicked.load(std::sync::atomic::Ordering::SeqCst),
             "clicking contributed menu item must invoke its handler"
+        );
+    }
+
+    // dotnet-fork:
+    #[gpui::test]
+    async fn test_mouse_context_menu_includes_refactor_submenu(cx: &mut gpui::TestAppContext) {
+        init_test(cx, |_| {});
+
+        let clicked = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let clicked_in_handler = clicked.clone();
+        cx.update(|cx| {
+            register_refactor_menu_contributor(
+                move |request, cx| {
+                    let text = request.buffer.read(cx).text();
+                    if !text.contains("refactor_marker") {
+                        return Vec::new();
+                    }
+                    let clicked = clicked_in_handler.clone();
+                    vec![CustomContextMenuEntry {
+                        label: "Custom Refactor Item".into(),
+                        action: None,
+                        handler: std::rc::Rc::new(move |_, _| {
+                            clicked.store(true, std::sync::atomic::Ordering::SeqCst);
+                        }),
+                    }]
+                },
+                cx,
+            );
+        });
+
+        let mut cx = EditorLspTestContext::new_rust(
+            lsp::ServerCapabilities {
+                code_action_provider: Some(lsp::CodeActionProviderCapability::Options(
+                    lsp::CodeActionOptions {
+                        code_action_kinds: Some(vec![lsp::CodeActionKind::REFACTOR]),
+                        ..Default::default()
+                    },
+                )),
+                ..Default::default()
+            },
+            cx,
+        )
+        .await;
+        cx.set_state("fn refactor_mˇarker() { let x = 1; }");
+        let point = cx.display_point("fn refactor_mˇarker() { let x = 1; }");
+
+        cx.update_editor(|editor, window, cx| {
+            deploy_context_menu(editor, Some(Default::default()), point, window, cx);
+        });
+        cx.run_until_parked();
+
+        let refactor_bounds = cx
+            .debug_bounds("MENU_ITEM-Refactor")
+            .expect("right-click context menu must expose second-level Refactor submenu");
+        cx.simulate_click(refactor_bounds.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+
+        assert!(
+            cx.debug_bounds("MENU_ITEM-Organize Imports").is_some(),
+            "Refactor submenu must expose Organize Imports"
+        );
+        let custom_refactor_bounds = cx
+            .debug_bounds("MENU_ITEM-Custom Refactor Item")
+            .expect("Refactor submenu must expose contributed refactor items");
+        cx.simulate_click(custom_refactor_bounds.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+
+        assert!(
+            clicked.load(std::sync::atomic::Ordering::SeqCst),
+            "clicking contributed refactor submenu item must invoke its handler"
         );
     }
 }

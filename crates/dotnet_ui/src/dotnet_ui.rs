@@ -1,4 +1,6 @@
+mod build_output_pane;
 mod build_problems;
+mod build_problems_panel;
 #[cfg(test)]
 mod build_problems_tests;
 mod endpoint_index;
@@ -11,6 +13,9 @@ mod launch_profiles;
 mod migrations;
 #[cfg(test)]
 mod migrations_tests;
+mod namespace_sync;
+#[cfg(test)]
+mod namespace_sync_tests;
 mod new_type;
 #[cfg(test)]
 mod new_type_tests;
@@ -40,18 +45,25 @@ pub fn init(cx: &mut App) {
     endpoint_links::init(cx);
     endpoint_picker::init(cx);
     build_problems::init(cx);
+    build_problems_panel::init(cx);
     migrations::init(cx);
+    namespace_sync::init(cx);
     new_type::init(cx);
     snippets::init(cx);
 }
 
+pub use build_output_pane::ShowBuildOutput;
 #[cfg(any(test, feature = "test-support"))]
 pub use build_problems::{BuildAction, RunBuildAction};
 pub use build_problems::{BuildTarget, has_dotnet_root};
+pub use build_problems_panel::{BuildProblemsPanel, ToggleBuildProblemsFocus};
 pub use dotnet::{LaunchSelection, ProjectFilesMode, RowState, effective_solution};
 pub use launch_profiles::{
     DebugProfile, LaunchProfiles, RunProfile, SelectLaunchProfile, ToggleSolutionView,
     render_launch_control,
+};
+pub use namespace_sync::{
+    AdjustNamespaces, adjust_namespaces_for_path, prompt_namespace_sync_after_move,
 };
 pub use new_type::{
     NewCSharpFile, NewClass, NewEnum, NewInterface, NewRecord, NewStruct,

@@ -18,8 +18,8 @@ use dotnet::{
 use fs::{Fs, MTime};
 use futures::StreamExt as _;
 use gpui::{
-    Action as _, App, AppContext as _, Context, Entity, InteractiveElement as _, Subscription,
-    Task, WeakEntity, Window, actions,
+    Action as _, App, AppContext as _, Context, Entity, EventEmitter, Global,
+    InteractiveElement as _, Subscription, Task, WeakEntity, Window, actions,
 };
 use language::{BufferSnapshot, DiagnosticSourceKind};
 use lsp::LanguageServerId;
@@ -31,6 +31,8 @@ use workspace::{Toast, Workspace, notifications::NotificationId};
 use worktree::{PathChange, UpdatedEntriesSet};
 
 use crate::{
+    build_output_pane::{BuildOutputPane, ShowBuildOutput},
+    build_problems_panel::{BuildProblemsPanel, ToggleBuildProblemsFocus},
     restore::{Restorer, restore_paths},
     solution_view::{root_file_names, stored_solution_file},
     test_runner::{DotnetInvocation, ProcessEvent, TestLauncher, project_environment},
@@ -207,6 +209,34 @@ pub(crate) fn dismiss_toast(workspace: &WeakEntity<Workspace>, id: NotificationI
     });
 }
 
+#[derive(Default)]
+struct WorkspaceBuildProblems(Vec<(WeakEntity<Workspace>, Entity<BuildProblems>)>);
+
+impl Global for WorkspaceBuildProblems {}
+
+pub(crate) fn problems_for_workspace(
+    workspace: &WeakEntity<Workspace>,
+    cx: &App,
+) -> Option<Entity<BuildProblems>> {
+    cx.try_global::<WorkspaceBuildProblems>()?
+        .0
+        .iter()
+        .find(|(candidate, _)| candidate == workspace)
+        .map(|(_, problems)| problems.clone())
+}
+
+pub(crate) fn output_for_workspace(
+    workspace: &WeakEntity<Workspace>,
+    cx: &App,
+) -> Option<Entity<BuildOutputPane>> {
+    problems_for_workspace(workspace, cx).map(|problems| problems.read(cx).output().clone())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BuildProblemsEvent {
+    Updated,
+}
+
 /// Local projects only: the diagnostics are merged into the language server store of this process.
 pub fn init(cx: &mut App) {
     cx.observe_new(|workspace: &mut Workspace, _, cx| {
@@ -216,6 +246,9 @@ pub fn init(cx: &mut App) {
         }
         let weak_workspace = cx.entity().downgrade();
         let problems = cx.new(|cx| BuildProblems::new(weak_workspace.clone(), project.clone(), cx));
+        let entries = &mut cx.default_global::<WorkspaceBuildProblems>().0;
+        entries.retain(|(existing, _)| existing.upgrade().is_some());
+        entries.push((weak_workspace.clone(), problems.clone()));
         let restorer = cx.new(|cx| Restorer::new(weak_workspace, project, cx));
         #[cfg(test)]
         cx.default_global::<TestProblems>().0.push(problems.clone());
@@ -226,57 +259,58 @@ pub fn init(cx: &mut App) {
             }
             div.on_action(cx.listener({
                 let problems = problems.clone();
-                move |_, _: &BuildSolution, _, cx| {
+                move |_, _: &BuildSolution, window, cx| {
                     problems.update(cx, |problems, cx| {
-                        problems.build_solution(BuildCommand::Build, cx)
+                        problems.build_solution(BuildCommand::Build, Some(window), cx)
                     })
                 }
             }))
             .on_action(cx.listener({
                 let problems = problems.clone();
-                move |_, _: &RebuildSolution, _, cx| {
+                move |_, _: &RebuildSolution, window, cx| {
                     problems.update(cx, |problems, cx| {
-                        problems.build_solution(BuildCommand::Rebuild, cx)
+                        problems.build_solution(BuildCommand::Rebuild, Some(window), cx)
                     })
                 }
             }))
             .on_action(cx.listener({
                 let problems = problems.clone();
-                move |workspace, _: &BuildProject, _, cx| {
+                move |workspace, _: &BuildProject, window, cx| {
                     let active = workspace
                         .active_item(cx)
                         .and_then(|item| item.project_path(cx));
                     problems.update(cx, |problems, cx| {
-                        problems.build_project(BuildCommand::Build, active, cx)
+                        problems.build_project(BuildCommand::Build, active, Some(window), cx)
                     })
                 }
             }))
             .on_action(cx.listener({
                 let problems = problems.clone();
-                move |workspace, _: &RebuildProject, _, cx| {
+                move |workspace, _: &RebuildProject, window, cx| {
                     let active = workspace
                         .active_item(cx)
                         .and_then(|item| item.project_path(cx));
                     problems.update(cx, |problems, cx| {
-                        problems.build_project(BuildCommand::Rebuild, active, cx)
+                        problems.build_project(BuildCommand::Rebuild, active, Some(window), cx)
                     })
                 }
             }))
             .on_action(cx.listener({
                 let problems = problems.clone();
                 let restorer = restorer.clone();
-                move |_, action: &RunBuildAction, _, cx| {
+                move |_, action: &RunBuildAction, window, cx| {
                     let command = match action.action {
                         BuildAction::Restore => {
                             let only = restore_paths(&action.target);
-                            return restorer.update(cx, |restorer, cx| restorer.run(only, cx));
+                            return restorer
+                                .update(cx, |restorer, cx| restorer.run(only, Some(window), cx));
                         }
                         BuildAction::Build => BuildCommand::Build,
                         BuildAction::Rebuild => BuildCommand::Rebuild,
                         BuildAction::Clean => BuildCommand::Clean,
                     };
                     problems.update(cx, |problems, cx| {
-                        problems.start(command, action.target.clone(), cx)
+                        problems.start(command, action.target.clone(), Some(window), cx)
                     })
                 }
             }))
@@ -287,9 +321,16 @@ pub fn init(cx: &mut App) {
                 }
             }))
             .on_action(cx.listener({
+                let problems = problems.clone();
+                move |_, _: &ShowBuildOutput, window, cx| {
+                    let output = problems.read(cx).output().clone();
+                    output.update(cx, |output, cx| output.reveal(true, window, cx));
+                }
+            }))
+            .on_action(cx.listener({
                 let restorer = restorer.clone();
-                move |_, _: &Restore, _, cx| {
-                    restorer.update(cx, |restorer, cx| restorer.run(None, cx))
+                move |_, _: &Restore, window, cx| {
+                    restorer.update(cx, |restorer, cx| restorer.run(None, Some(window), cx))
                 }
             }))
         });
@@ -308,6 +349,7 @@ pub fn has_dotnet_root(project: &Project, cx: &App) -> bool {
 pub(crate) struct BuildProblems {
     project: Entity<Project>,
     workspace: WeakEntity<Workspace>,
+    output: Entity<BuildOutputPane>,
     pub(crate) has_dotnet_root: bool,
     state: BuildState,
     /// Absolute path -> what the build diagnostics hold for it right now (after the duplicates of
@@ -321,6 +363,14 @@ pub(crate) struct BuildProblems {
     /// merge. An incremental build only prints the diagnostics of the projects it compiled, so
     /// what the others had stays here.
     known: Vec<BuildDiagnostic>,
+    /// Unattached errors without a project suffix, kept so the Build Problems panel shows them too.
+    unattached_errors: Vec<BuildDiagnostic>,
+    /// Open buffers with unsaved edits hidden until saved or rebuilt.
+    hidden_files: HashSet<PathBuf>,
+    last_target: Option<BuildTarget>,
+    last_directory: Option<String>,
+    last_summary: Option<String>,
+    last_succeeded: Option<bool>,
     /// Output assembly -> its modification time at the end of the last build that named it. The
     /// keys are looked at when the next build starts; the values are what `classify_output`
     /// compares with. Never cleared: after a Clean the files are absent, which reads as compiled.
@@ -330,6 +380,8 @@ pub(crate) struct BuildProblems {
     pending_removed_task: Option<Task<()>>,
     _subscription: Subscription,
 }
+
+impl EventEmitter<BuildProblemsEvent> for BuildProblems {}
 
 /// Everything `finish` needs from a run.
 struct FinishedBuild {
@@ -369,18 +421,63 @@ impl BuildProblems {
     ) -> Self {
         let subscription = cx.subscribe(&project, Self::on_project_event);
         let has_dotnet_root = has_dotnet_root(project.read(cx), cx);
+        let output = cx.new(|_| BuildOutputPane::new(workspace.clone()));
         Self {
             project,
             workspace,
+            output,
             has_dotnet_root,
             state: BuildState::Idle,
             published: HashMap::default(),
             stamps: HashMap::default(),
             known: Vec::new(),
+            unattached_errors: Vec::new(),
+            hidden_files: HashSet::default(),
+            last_target: None,
+            last_directory: None,
+            last_summary: None,
+            last_succeeded: None,
             output_stamps: HashMap::default(),
             pending_removed_paths: HashSet::default(),
             pending_removed_task: None,
             _subscription: subscription,
+        }
+    }
+
+    pub(crate) fn output(&self) -> &Entity<BuildOutputPane> {
+        &self.output
+    }
+
+    pub(crate) fn is_running(&self) -> bool {
+        matches!(self.state, BuildState::Running { .. })
+    }
+
+    pub(crate) fn last_summary(&self) -> Option<&str> {
+        self.last_summary.as_deref()
+    }
+
+    pub(crate) fn panel_diagnostics(&self) -> Vec<BuildDiagnostic> {
+        self.known
+            .iter()
+            .filter(|diagnostic| !self.hidden_files.contains(Path::new(&diagnostic.file)))
+            .cloned()
+            .chain(self.unattached_errors.iter().cloned())
+            .collect()
+    }
+
+    pub(crate) fn panel_base_directory(&self) -> Option<&str> {
+        self.last_directory.as_deref()
+    }
+
+    pub(crate) fn rebuild_last_or_solution(
+        &mut self,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(target) = self.last_target.clone() {
+            self.start(BuildCommand::Rebuild, target, window, cx);
+        } else {
+            self.build_solution(BuildCommand::Rebuild, window, cx);
         }
     }
 
@@ -595,7 +692,12 @@ impl BuildProblems {
         self.merge(updates, cx);
     }
 
-    fn build_solution(&mut self, command: BuildCommand, cx: &mut Context<Self>) {
+    fn build_solution(
+        &mut self,
+        command: BuildCommand,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
         let found = self
             .project
             .read(cx)
@@ -615,13 +717,14 @@ impl BuildProblems {
         let Some(file) = effective_solution(&files, chosen.as_deref()) else {
             return self.say("No solution file found in this project.", cx);
         };
-        self.start(command, BuildTarget::Solution(root.join(file)), cx);
+        self.start(command, BuildTarget::Solution(root.join(file)), window, cx);
     }
 
     fn build_project(
         &mut self,
         command: BuildCommand,
         active: Option<ProjectPath>,
+        window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
         let Some(active) = active else {
@@ -647,6 +750,7 @@ impl BuildProblems {
         self.start(
             command,
             BuildTarget::Project(snapshot.abs_path().join(project_file)),
+            window,
             cx,
         );
     }
@@ -671,7 +775,13 @@ impl BuildProblems {
             .collect()
     }
 
-    fn start(&mut self, command: BuildCommand, target: BuildTarget, cx: &mut Context<Self>) {
+    fn start(
+        &mut self,
+        command: BuildCommand,
+        target: BuildTarget,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
         if !matches!(self.state, BuildState::Idle) {
             return self.say("A build is already running.", cx);
         }
@@ -700,11 +810,17 @@ impl BuildProblems {
             (None, BuildTarget::Folder { solution, .. }) => solution.clone(),
         };
         let environment = project_environment(&self.project, &environment_file, cx);
-        let progress = match command {
-            BuildCommand::Build => format!("Building {label}..."),
-            BuildCommand::Rebuild => format!("Rebuilding {label}..."),
-            BuildCommand::Clean => format!("Cleaning {label}..."),
+        let (progress, output_title) = match command {
+            BuildCommand::Build => (format!("Building {label}..."), format!("Build {label}")),
+            BuildCommand::Rebuild => (format!("Rebuilding {label}..."), format!("Rebuild {label}")),
+            BuildCommand::Clean => (format!("Cleaning {label}..."), format!("Clean {label}")),
         };
+        let arguments = build_command_arguments(command, &build_file.to_string_lossy());
+        let command_text = dotnet::command_line("dotnet", &[], &arguments);
+        self.last_target = Some(target.clone());
+        self.output.update(cx, |output, cx| {
+            output.begin_run(&output_title, &command_text, window, cx);
+        });
         let initial_snapshots = self.snapshots(cx);
         let remembered: Vec<PathBuf> = self.output_stamps.keys().cloned().collect();
         let filesystem = self.project.read(cx).fs().clone();
@@ -730,6 +846,7 @@ impl BuildProblems {
             .iter()
             .map(|diagnostic| PathBuf::from(&diagnostic.file))
             .collect();
+        let output_pane = self.output.clone();
         let task = cx.spawn(async move |this, cx| {
             let baseline = cx
                 .background_spawn(async move { collect_stamps(&initial_snapshots) })
@@ -756,7 +873,7 @@ impl BuildProblems {
                 let directory = directory
                     .ok_or_else(|| anyhow::anyhow!("the build target has no directory"))?;
                 let invocation = DotnetInvocation {
-                    arguments: build_command_arguments(command, &build_file.to_string_lossy()),
+                    arguments,
                     directory,
                     environment,
                 };
@@ -771,6 +888,9 @@ impl BuildProblems {
                 while let Some(event) = process.events.next().await {
                     match event {
                         ProcessEvent::Line(line) => {
+                            let _ = cx.update(|cx| {
+                                output_pane.update(cx, |output, cx| output.append_line(&line, cx));
+                            });
                             if lines.len() < MAX_BUILD_OUTPUT_LINES {
                                 lines.push(line);
                             }
@@ -835,6 +955,7 @@ impl BuildProblems {
             cancelled: false,
             _task: task,
         };
+        cx.emit(BuildProblemsEvent::Updated);
     }
 
     fn is_cancelled(&self) -> bool {
@@ -879,10 +1000,13 @@ impl BuildProblems {
             cx,
         );
         log::error!("dotnet build problems: {error:#}");
-        self.say(
-            &format!("Could not start dotnet: {}", error.root_cause()),
-            cx,
-        );
+        let message = format!("Could not start dotnet: {}", error.root_cause());
+        self.last_summary = Some(message.clone());
+        self.last_succeeded = Some(false);
+        self.output
+            .update(cx, |output, cx| output.finish_run(&message, false, cx));
+        cx.emit(BuildProblemsEvent::Updated);
+        self.say(&message, cx);
     }
 
     /// `run` is `None` when the build was stopped before it started.
@@ -900,6 +1024,12 @@ impl BuildProblems {
             cx,
         );
         if cancelled {
+            self.last_summary = Some("Build stopped.".to_string());
+            self.last_succeeded = Some(false);
+            self.output.update(cx, |output, cx| {
+                output.finish_run("Build stopped.", false, cx)
+            });
+            cx.emit(BuildProblemsEvent::Updated);
             return self.say("Build stopped.", cx);
         }
         let Some(FinishedBuild {
@@ -916,14 +1046,22 @@ impl BuildProblems {
             project_files,
         }) = run
         else {
+            cx.emit(BuildProblemsEvent::Updated);
             return;
         };
         if command == BuildCommand::Clean {
+            let summary = clean_summary(exit_code);
+            let succeeded = exit_code == Some(0);
+            self.last_summary = Some(summary.clone());
+            self.last_succeeded = Some(succeeded);
+            self.output
+                .update(cx, |output, cx| output.finish_run(&summary, succeeded, cx));
+            cx.emit(BuildProblemsEvent::Updated);
             return show_toast(
                 &self.workspace,
                 NotificationId::unique::<BuildResult>(),
-                clean_summary(exit_code),
-                exit_code == Some(0),
+                summary,
+                succeeded,
                 None,
                 cx,
             );
@@ -937,6 +1075,7 @@ impl BuildProblems {
             .collect();
         let directory = build_directory(&target);
         let directory = directory.to_string_lossy();
+        self.last_directory = Some(directory.to_string());
         let current_report = build_report(current.clone(), &directory);
         let kept_previous = exit_code != Some(0)
             && current_report.files.is_empty()
@@ -1008,17 +1147,34 @@ impl BuildProblems {
             outcome.unknown_projects,
             exit_code
         );
+        let summary = build_summary(&outcome);
+        let succeeded = exit_code == Some(0);
+        self.last_summary = Some(summary.clone());
+        self.last_succeeded = Some(succeeded);
+        self.output
+            .update(cx, |output, cx| output.finish_run(&summary, succeeded, cx));
+        cx.emit(BuildProblemsEvent::Updated);
+        let workspace_for_toast = self.workspace.clone();
         let show_problems: Option<(&'static str, ToastAction)> = (outcome.errors > 0).then(|| {
-            let action: ToastAction = Arc::new(|window, cx| {
-                window.dispatch_action(diagnostics::Deploy.boxed_clone(), cx);
+            let action: ToastAction = Arc::new(move |window, cx| {
+                let has_panel = workspace_for_toast
+                    .read_with(cx, |workspace, cx| {
+                        workspace.panel::<BuildProblemsPanel>(cx).is_some()
+                    })
+                    .unwrap_or(false);
+                if has_panel {
+                    window.dispatch_action(ToggleBuildProblemsFocus.boxed_clone(), cx);
+                } else {
+                    window.dispatch_action(diagnostics::Deploy.boxed_clone(), cx);
+                }
             });
             ("Show problems", action)
         });
         show_toast(
             &self.workspace,
             NotificationId::unique::<BuildResult>(),
-            build_summary(&outcome),
-            exit_code == Some(0),
+            summary,
+            succeeded,
             show_problems,
             cx,
         );
@@ -1086,9 +1242,13 @@ impl BuildProblems {
         // text. A file with unsaved edits stays, hidden above: the disk still holds what the build
         // read, and the entries return when the edits are undone. An unattached diagnostic stays
         // when its project is known.
+        self.hidden_files.clear();
         let mut known = Vec::new();
         for file in &report.files {
             if !changed.contains(Path::new(&file.path)) {
+                if self.is_edited(Path::new(&file.path), changed, cx) {
+                    self.hidden_files.insert(PathBuf::from(&file.path));
+                }
                 known.extend(file.diagnostics.iter().cloned());
             }
         }
@@ -1100,6 +1260,14 @@ impl BuildProblems {
                 .cloned(),
         );
         self.known = known;
+        self.unattached_errors = report
+            .unattached
+            .iter()
+            .filter(|diagnostic| {
+                diagnostic.severity == BuildSeverity::Error && diagnostic.project.is_none()
+            })
+            .cloned()
+            .collect();
         outcome
     }
 
@@ -1254,29 +1422,53 @@ impl BuildProblems {
     /// The files changed on disk: what the build said about them is untrue, here and in the next
     /// merge.
     fn drop_files(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if paths.is_empty() {
+            return;
+        }
         let dropped: HashSet<&Path> = paths.iter().map(PathBuf::as_path).collect();
         self.known
             .retain(|diagnostic| !dropped.contains(Path::new(&diagnostic.file)));
+        self.hidden_files
+            .retain(|path| !dropped.contains(path.as_path()));
         self.hide_files(paths, cx);
     }
 
     /// One empty update per path that was published.
     fn hide_files(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let mut hidden_any = false;
+        for path in &paths {
+            if self.hidden_files.insert(path.clone()) {
+                hidden_any = true;
+            }
+        }
         let updates: Vec<_> = paths
             .into_iter()
             .filter(|path| self.published.remove(path).is_some())
             .map(|path| (path, Vec::new()))
             .collect();
+        let emitted = !updates.is_empty() || hidden_any;
         self.merge(updates, cx);
+        if emitted {
+            cx.emit(BuildProblemsEvent::Updated);
+        }
     }
 
-    fn clear(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn clear(&mut self, cx: &mut Context<Self>) {
+        let had_any = !self.known.is_empty()
+            || !self.unattached_errors.is_empty()
+            || !self.published.is_empty();
         self.known.clear();
+        self.unattached_errors.clear();
+        self.hidden_files.clear();
         if self.published.is_empty() {
+            if had_any {
+                cx.emit(BuildProblemsEvent::Updated);
+            }
             return;
         }
         let paths = self.published.keys().cloned().collect();
         self.drop_files(paths, cx);
+        cx.emit(BuildProblemsEvent::Updated);
         self.say("Build problems cleared.", cx);
     }
 

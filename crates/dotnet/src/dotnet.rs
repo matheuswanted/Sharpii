@@ -8,6 +8,7 @@ mod launch;
 mod launch_settings;
 mod leave_try;
 mod migrations;
+mod namespace_sync;
 mod project;
 mod route_template;
 mod scaffold;
@@ -56,6 +57,11 @@ pub use leave_try::leaves_try_with_finally;
 pub use migrations::{
     MigrationDesignerKind, VSLS_MIGRATIONS_TARGETS, VSLS_MIGRATIONS_TARGETS_FILE_NAME,
     classify_migration_designer, ensure_targets_file, format_pinned_file, write_pinned_file_atomic,
+};
+pub use namespace_sync::{
+    FileNamespaceChange, NamespaceDecl, NamespaceStyleDecl, NamespaceSyncPlan, TextSpanEdit,
+    UsingReferenceChange, apply_text_edits, find_namespace_declarations, is_syncable_csharp_path,
+    plan_namespace_sync,
 };
 pub use project::{
     ItemAction, ItemKind, PackageReference, ProjectFile, ProjectItem, nested_project_directories,
