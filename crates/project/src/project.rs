@@ -4903,6 +4903,19 @@ impl Project {
         })
     }
 
+    // dotnet-fork:
+    pub fn resolve_fix_all_code_action(
+        &self,
+        server_id: lsp::LanguageServerId,
+        params: serde_json::Value,
+        push_to_history: bool,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<ProjectTransaction>> {
+        self.lsp_store.update(cx, |lsp_store, cx| {
+            lsp_store.resolve_fix_all_code_action(server_id, params, push_to_history, cx)
+        })
+    }
+
     pub fn apply_code_action_kind(
         &self,
         buffers: HashSet<Entity<Buffer>>,

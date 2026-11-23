@@ -183,8 +183,8 @@ use gpui::{
     KeyContext, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, PaintQuad, ParentElement,
     Pixels, PressureStage, Render, ScrollHandle, SharedString, SharedUri, Size, Stateful, Styled,
     Subscription, Task, TextRun, TextStyle, TextStyleRefinement, UTF16Selection, UnderlineStyle,
-    UniformListScrollHandle, WeakEntity, WeakFocusHandle, Window, div, point, prelude::*,
-    pulsating_between, px, relative, size,
+    WeakEntity, WeakFocusHandle, Window, div, point, prelude::*, pulsating_between, px, relative,
+    size,
 };
 use hover_links::{HoverLink, HoveredLinkState, find_file};
 use hover_popover::{HoverState, hide_hover};
@@ -215,7 +215,7 @@ use mouse_context_menu::MouseContextMenu;
 // dotnet-fork:
 pub use mouse_context_menu::{
     CSHARP_LANGUAGE_NAME, ContextMenuRequest, CustomContextMenuEntry,
-    register_context_menu_contributor,
+    register_context_menu_contributor, register_refactor_menu_contributor,
 };
 use movement::TextLayoutDetails;
 use multi_buffer::{
@@ -3573,6 +3573,14 @@ impl Editor {
     pub fn cancel(&mut self, _: &Cancel, window: &mut Window, cx: &mut Context<Self>) {
         self.selection_mark_mode = false;
         self.selection_drag_state = SelectionDragState::None;
+
+        // dotnet-fork: Escape pops a nested CodeActionsMenu level before dismissing the menu.
+        if let Some(crate::code_context_menus::CodeContextMenu::CodeActions(menu)) =
+            self.context_menu.borrow_mut().as_mut()
+            && menu.step_out(cx)
+        {
+            return;
+        }
 
         if self.dismiss_menus_and_popups(true, window, cx) {
             cx.notify();

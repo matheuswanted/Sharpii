@@ -6,14 +6,16 @@ use std::{
 };
 
 use anyhow::{Result, anyhow};
-use gpui::{App, Context, Entity, Global, Subscription, WeakEntity};
+use gpui::{App, Context, Entity, Global, Subscription, WeakEntity, Window};
 use lsp::LanguageServer;
 use project::{LanguageServerLogType, Project};
 use serde::{Deserialize, Serialize};
 use util::ResultExt as _;
 use workspace::{Workspace, notifications::NotificationId};
 
-use crate::build_problems::{BuildTarget, ToastAction, dismiss_toast, show_toast};
+use crate::build_problems::{
+    BuildTarget, ToastAction, dismiss_toast, output_for_workspace, show_toast,
+};
 
 pub(crate) const ROSLYN_SERVER_NAME: &str = "roslyn";
 
@@ -157,9 +159,9 @@ impl Restorer {
             return;
         }
         let weak_restorer = cx.weak_entity();
-        let action: ToastAction = Arc::new(move |_, cx| {
+        let action: ToastAction = Arc::new(move |window, cx| {
             weak_restorer
-                .update(cx, |restorer, cx| restorer.run(None, cx))
+                .update(cx, |restorer, cx| restorer.run(None, Some(window), cx))
                 .log_err();
         });
         show_toast(
@@ -174,7 +176,12 @@ impl Restorer {
 
     /// `only` limits the restore to these project files; `None` restores every project the
     /// language server lists.
-    pub(crate) fn run(&mut self, only: Option<Vec<String>>, cx: &mut Context<Self>) {
+    pub(crate) fn run(
+        &mut self,
+        only: Option<Vec<String>>,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
         if self.running {
             return self.say("A restore is already running.", cx);
         }
@@ -183,6 +190,22 @@ impl Restorer {
             return self.say("The C# language server (roslyn) is not running.", cx);
         }
         self.running = true;
+        let output = output_for_workspace(&self.workspace, cx);
+        if let Some(output) = &output {
+            let scope = match &only {
+                Some(paths) if !paths.is_empty() => paths.join(", "),
+                _ => "all solution projects".to_string(),
+            };
+            output.update(cx, |output, cx| {
+                output.begin_run(
+                    "Restoring packages",
+                    "workspace/_roslyn_restore",
+                    window,
+                    cx,
+                );
+                output.append_info_line(&format!("Target: {scope}"), cx);
+            });
+        }
         dismiss_toast(
             &self.workspace,
             NotificationId::unique::<UnresolvedDependencies>(),
@@ -214,6 +237,7 @@ impl Restorer {
             this.update(cx, |this, cx| {
                 this.running = false;
                 dismiss_toast(&this.workspace, NotificationId::unique::<Restoring>(), cx);
+                let succeeded = error.is_none() && !failed;
                 let message = match (error, failed, restored) {
                     (Some(error), _, _) => format!("Restore failed: {error:#}"),
                     (None, true, _) => {
@@ -225,6 +249,11 @@ impl Restorer {
                     }
                     (None, false, false) => "Nothing to restore.".to_string(),
                 };
+                if let Some(output) = output_for_workspace(&this.workspace, cx) {
+                    output.update(cx, |output, cx| {
+                        output.finish_run(&message, succeeded, cx);
+                    });
+                }
                 this.say(&message, cx);
             })
             .log_err();

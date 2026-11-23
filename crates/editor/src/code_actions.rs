@@ -1,4 +1,5 @@
 use super::*;
+use crate::code_context_menus::CodeActionsMenuEntry;
 
 impl Editor {
     /// Toggles an action selection menu for the latest selection.
@@ -153,14 +154,9 @@ impl Editor {
                     return Task::ready(Ok(()));
                 }
 
-                *editor.context_menu.borrow_mut() =
-                    Some(CodeContextMenu::CodeActions(CodeActionsMenu {
-                        buffer,
-                        actions,
-                        selected_item: Default::default(),
-                        scroll_handle: UniformListScrollHandle::default(),
-                        deployed_from,
-                    }));
+                *editor.context_menu.borrow_mut() = Some(CodeContextMenu::CodeActions(
+                    CodeActionsMenu::new(buffer, actions, deployed_from),
+                ));
                 cx.notify();
                 if spawn_straight_away
                     && let Some(task) = editor.confirm_code_action(
@@ -196,23 +192,65 @@ impl Editor {
             return None;
         }
 
-        let actions_menu =
-            if let CodeContextMenu::CodeActions(menu) = self.hide_context_menu(window, cx)? {
-                menu
-            } else {
+        // dotnet-fork: handle drill-down into groups / FixAll scopes and stepping back
+        // without dismissing the code actions menu.
+        enum MenuSelection {
+            Handled,
+            Execute {
+                entry: CodeActionsMenuEntry,
+                buffer: Entity<Buffer>,
+                deployed_from: Option<CodeActionSource>,
+                task_context: task::TaskContext,
+            },
+        }
+
+        let selection = {
+            let mut context_menu = self.context_menu.borrow_mut();
+            let Some(CodeContextMenu::CodeActions(menu)) = context_menu.as_mut() else {
                 return None;
             };
+            let action_ix = action.item_ix.unwrap_or_else(|| menu.selected_index());
+            let entry = menu.entry_at(action_ix)?.clone();
+            match entry {
+                CodeActionsMenuEntry::Back { .. } => {
+                    menu.step_out(cx);
+                    MenuSelection::Handled
+                }
+                CodeActionsMenuEntry::Group { .. } | CodeActionsMenuEntry::FixAll { .. } => {
+                    menu.step_into_index(action_ix, cx);
+                    MenuSelection::Handled
+                }
+                entry => {
+                    let buffer = menu.buffer.clone();
+                    let deployed_from = menu.deployed_from.clone();
+                    let task_context = menu.actions.context.clone();
+                    *context_menu = None;
+                    cx.notify();
+                    MenuSelection::Execute {
+                        entry,
+                        buffer,
+                        deployed_from,
+                        task_context,
+                    }
+                }
+            }
+        };
 
-        let action_ix = action.item_ix.unwrap_or(actions_menu.selected_item);
-        let action = actions_menu.actions.get(action_ix)?;
-        let title = action.label();
-        let runnable_task_key =
-            self.runnable_task_key_for_source(&actions_menu.deployed_from, window, cx);
-        let buffer = actions_menu.buffer;
+        let MenuSelection::Execute {
+            entry,
+            buffer,
+            deployed_from,
+            task_context,
+        } = selection
+        else {
+            return Some(Task::ready(Ok(())));
+        };
+
+        let runnable_task_key = self.runnable_task_key_for_source(&deployed_from, window, cx);
         let workspace = self.workspace()?;
 
-        match action {
-            CodeActionsItem::Task(task_source_kind, resolved_task) => {
+        match entry {
+            CodeActionsMenuEntry::Leaf(CodeActionsItem::Task(task_source_kind, resolved_task)) => {
                 if let Some((buffer_id, buffer_row)) = runnable_task_key {
                     self.set_runnable_task_status(
                         buffer_id,
@@ -256,7 +294,8 @@ impl Editor {
                     Some(Task::ready(Ok(())))
                 })
             }
-            CodeActionsItem::CodeAction { action, provider } => {
+            CodeActionsMenuEntry::Leaf(CodeActionsItem::CodeAction { action, provider }) => {
+                let title = action.lsp_action.title().to_owned();
                 if code_lens::try_handle_client_command(&action, self, &workspace, window, cx) {
                     return Some(Task::ready(Ok(())));
                 }
@@ -276,8 +315,8 @@ impl Editor {
                     .await
                 }))
             }
-            CodeActionsItem::DebugScenario(scenario) => {
-                let context = actions_menu.actions.context.into();
+            CodeActionsMenuEntry::Leaf(CodeActionsItem::DebugScenario(scenario)) => {
+                let context = task_context.into();
 
                 workspace.update(cx, |workspace, cx| {
                     dap::send_telemetry(&scenario, TelemetrySpawnLocation::Gutter, cx);
@@ -292,6 +331,41 @@ impl Editor {
                 });
                 Some(Task::ready(Ok(())))
             }
+            CodeActionsMenuEntry::FixAllScope {
+                label,
+                scope,
+                server_id,
+                mut params_template,
+                scope_key,
+                provider,
+            } => {
+                if let Some(obj) = params_template.as_object_mut() {
+                    obj.insert(scope_key.to_string(), serde_json::Value::String(scope));
+                }
+                let apply_fix_all = provider.resolve_fix_all_code_action(
+                    server_id,
+                    params_template,
+                    true,
+                    window,
+                    cx,
+                );
+                let workspace = workspace.downgrade();
+                let title = label.to_string();
+                Some(cx.spawn_in(window, async move |editor, cx| {
+                    let project_transaction = apply_fix_all.await?;
+                    Self::open_project_transaction(
+                        &editor,
+                        workspace,
+                        project_transaction,
+                        title,
+                        cx,
+                    )
+                    .await
+                }))
+            }
+            CodeActionsMenuEntry::Back { .. }
+            | CodeActionsMenuEntry::Group { .. }
+            | CodeActionsMenuEntry::FixAll { .. } => Some(Task::ready(Ok(()))),
         }
     }
 
@@ -525,6 +599,18 @@ pub trait CodeActionProvider {
         window: &mut Window,
         cx: &mut App,
     ) -> Task<Result<ProjectTransaction>>;
+
+    // dotnet-fork:
+    fn resolve_fix_all_code_action(
+        &self,
+        _server_id: lsp::LanguageServerId,
+        _params: serde_json::Value,
+        _push_to_history: bool,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Task<Result<ProjectTransaction>> {
+        Task::ready(Ok(ProjectTransaction::default()))
+    }
 }
 
 impl CodeActionProvider for Entity<Project> {
@@ -571,5 +657,256 @@ impl CodeActionProvider for Entity<Project> {
         self.update(cx, |project, cx| {
             project.apply_code_action(buffer_handle, action, push_to_history, cx)
         })
+    }
+
+    // dotnet-fork:
+    fn resolve_fix_all_code_action(
+        &self,
+        server_id: lsp::LanguageServerId,
+        params: serde_json::Value,
+        push_to_history: bool,
+        _window: &mut Window,
+        cx: &mut App,
+    ) -> Task<Result<ProjectTransaction>> {
+        self.update(cx, |project, cx| {
+            project.resolve_fix_all_code_action(server_id, params, push_to_history, cx)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        actions::{ConfirmCodeAction, MoveLeft, MoveRight, ToggleCodeActions},
+        code_context_menus::CodeActionsMenuEntry,
+        editor_tests::init_test,
+        test::editor_lsp_test_context::EditorLspTestContext,
+    };
+    use futures::StreamExt as _;
+    use indoc::indoc;
+    use std::sync::{Arc, Mutex};
+
+    #[gpui::test]
+    async fn test_code_actions_menu_two_level_refactor_nested_and_fix_all(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        init_test(cx, |_| {});
+
+        let mut cx = EditorLspTestContext::new_rust(
+            lsp::ServerCapabilities {
+                code_action_provider: Some(lsp::CodeActionProviderCapability::Options(
+                    lsp::CodeActionOptions {
+                        code_action_kinds: Some(vec![
+                            lsp::CodeActionKind::QUICKFIX,
+                            lsp::CodeActionKind::REFACTOR,
+                        ]),
+                        resolve_provider: Some(true),
+                        ..Default::default()
+                    },
+                )),
+                ..Default::default()
+            },
+            cx,
+        )
+        .await;
+
+        cx.set_state("fn exaˇmple() { let x = 1; }");
+        let file_uri = lsp::Uri::from_file_path(util::path!("/root/dir/file.rs")).unwrap();
+
+        let mut code_action_requests = cx
+            .set_request_handler::<lsp::request::CodeActionRequest, _, _>({
+                let file_uri = file_uri.clone();
+                move |_, _, _| {
+                    let file_uri = file_uri.clone();
+                    async move {
+                        let nested_child = serde_json::json!({
+                            "title": "Introduce local",
+                            "kind": "refactor.extract",
+                            "edit": {
+                                "changes": {
+                                    file_uri.as_str(): [{
+                                        "range": {
+                                            "start": { "line": 0, "character": 0 },
+                                            "end": { "line": 0, "character": 0 }
+                                        },
+                                        "newText": "/* nested */ "
+                                    }]
+                                }
+                            }
+                        });
+                        Ok(Some(vec![
+                            lsp::CodeActionOrCommand::CodeAction(lsp::CodeAction {
+                                title: "Add missing using".to_string(),
+                                kind: Some(lsp::CodeActionKind::QUICKFIX),
+                                ..Default::default()
+                            }),
+                            lsp::CodeActionOrCommand::CodeAction(lsp::CodeAction {
+                                title: "Use explicit type".to_string(),
+                                kind: Some(lsp::CodeActionKind::QUICKFIX),
+                                command: Some(lsp::Command {
+                                    title: "Fix All".to_string(),
+                                    command: "roslyn.client.fixAllCodeAction".to_string(),
+                                    arguments: Some(vec![serde_json::json!({
+                                        "FixAllFlavors": ["Document", "Project", "Solution"],
+                                        "Data": { "id": "IDE0007" }
+                                    })]),
+                                }),
+                                ..Default::default()
+                            }),
+                            lsp::CodeActionOrCommand::CodeAction(lsp::CodeAction {
+                                title: "Extract method".to_string(),
+                                kind: Some(lsp::CodeActionKind::REFACTOR_EXTRACT),
+                                ..Default::default()
+                            }),
+                            lsp::CodeActionOrCommand::CodeAction(lsp::CodeAction {
+                                title: "Introduce variable".to_string(),
+                                kind: Some(lsp::CodeActionKind::REFACTOR),
+                                command: Some(lsp::Command {
+                                    title: "Nested".to_string(),
+                                    command: "roslyn.client.nestedCodeAction".to_string(),
+                                    arguments: Some(vec![serde_json::json!({
+                                        "NestedCodeActions": [nested_child]
+                                    })]),
+                                }),
+                                ..Default::default()
+                            }),
+                        ]))
+                    }
+                }
+            });
+
+        let received_fix_all = Arc::new(Mutex::new(None::<serde_json::Value>));
+        cx.lsp
+            .set_request_handler::<project::lsp_store::RoslynResolveFixAll, _, _>({
+                let received_fix_all = received_fix_all.clone();
+                let file_uri = file_uri.clone();
+                move |params, _| {
+                    *received_fix_all.lock().unwrap() = Some(params);
+                    let file_uri = file_uri.clone();
+                    async move {
+                        Ok(Some(lsp::CodeAction {
+                            title: "Fix all in Project".to_string(),
+                            edit: Some(lsp::WorkspaceEdit {
+                                changes: Some(std::collections::HashMap::from_iter([(
+                                    file_uri,
+                                    vec![lsp::TextEdit::new(
+                                        lsp::Range::new(
+                                            lsp::Position::new(0, 0),
+                                            lsp::Position::new(0, 0),
+                                        ),
+                                        "/* fixall */ ".to_string(),
+                                    )],
+                                )])),
+                                ..Default::default()
+                            }),
+                            ..Default::default()
+                        }))
+                    }
+                }
+            });
+
+        cx.run_until_parked();
+        code_action_requests.next().await;
+        cx.run_until_parked();
+
+        // Open Cmd+. menu and check level 1 grouping.
+        cx.update_editor(|editor, window, cx| {
+            editor.toggle_code_actions(
+                &ToggleCodeActions {
+                    deployed_from: None,
+                    quick_launch: false,
+                },
+                window,
+                cx,
+            );
+        });
+        cx.run_until_parked();
+
+        let root_labels: Vec<String> = cx.update_editor(|editor, _, _| {
+            let guard = editor.context_menu.borrow();
+            let Some(CodeContextMenu::CodeActions(menu)) = guard.as_ref() else {
+                panic!("expected code actions menu");
+            };
+            menu.current_entries()
+                .iter()
+                .map(CodeActionsMenuEntry::menu_label)
+                .collect()
+        });
+        assert_eq!(
+            root_labels,
+            vec!["Add missing using", "Use explicit type", "Refactor (2)"]
+        );
+
+        // Select "Refactor (2)" and drill in via MoveRight.
+        cx.update_editor(|editor, window, cx| {
+            editor.context_menu_next(&Default::default(), window, cx);
+            editor.context_menu_next(&Default::default(), window, cx);
+            editor.move_right(&MoveRight, window, cx);
+        });
+        let level2_labels: Vec<String> = cx.update_editor(|editor, _, _| {
+            let guard = editor.context_menu.borrow();
+            let Some(CodeContextMenu::CodeActions(menu)) = guard.as_ref() else {
+                panic!("expected code actions menu");
+            };
+            assert!(menu.can_step_out());
+            menu.current_entries()
+                .iter()
+                .map(CodeActionsMenuEntry::menu_label)
+                .collect()
+        });
+        assert_eq!(
+            level2_labels,
+            vec!["← Refactor (2)", "Extract method", "Introduce variable"]
+        );
+
+        // Step out via MoveLeft, then drill back into Refactor (2) and nested "Introduce variable",
+        // then confirm "Introduce local".
+        let apply_task = cx.update_editor(|editor, window, cx| {
+            editor.move_left(&MoveLeft, window, cx);
+            editor.move_right(&MoveRight, window, cx);
+            editor.context_menu_next(&Default::default(), window, cx);
+            editor.move_right(&MoveRight, window, cx);
+            editor.confirm_code_action(&ConfirmCodeAction { item_ix: None }, window, cx)
+        });
+        if let Some(task) = apply_task {
+            task.await.expect("apply nested action");
+        }
+        cx.assert_editor_state(indoc! {"/* nested */ fn exaˇmple() { let x = 1; }"});
+
+        // Wait for debounced code-action refresh after the edit before re-opening Cmd+.
+        cx.executor().advance_clock(CODE_ACTIONS_DEBOUNCE_TIMEOUT);
+        code_action_requests.next().await;
+        cx.run_until_parked();
+
+        // Re-open menu and execute FixAll ("Use explicit type" -> "Fix all in Project").
+        cx.update_editor(|editor, window, cx| {
+            editor.toggle_code_actions(
+                &ToggleCodeActions {
+                    deployed_from: None,
+                    quick_launch: false,
+                },
+                window,
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        let fix_all_task = cx.update_editor(|editor, window, cx| {
+            editor.context_menu_next(&Default::default(), window, cx);
+            editor.move_right(&MoveRight, window, cx);
+            editor.context_menu_next(&Default::default(), window, cx);
+            editor.confirm_code_action(&ConfirmCodeAction { item_ix: None }, window, cx)
+        });
+        if let Some(task) = fix_all_task {
+            task.await.expect("apply fix all action");
+        }
+        cx.run_until_parked();
+        let resolved_params = received_fix_all
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("resolveFixAll request sent");
+        assert_eq!(resolved_params["Scope"], "Project");
+        cx.assert_editor_state("/* fixall */ /* nested */ fn exaˇmple() { let x = 1; }");
     }
 }

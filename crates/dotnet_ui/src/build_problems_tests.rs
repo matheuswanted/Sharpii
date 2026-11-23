@@ -1292,13 +1292,14 @@ fn offered_actions(cx: &mut VisualTestContext) -> Vec<&'static str> {
     })
 }
 
-const SIX_ACTIONS: [&str; 6] = [
+const SEVEN_ACTIONS: [&str; 7] = [
     "dotnet::BuildProject",
     "dotnet::BuildSolution",
     "dotnet::ClearBuildProblems",
     "dotnet::RebuildProject",
     "dotnet::RebuildSolution",
     "dotnet::Restore",
+    "dotnet::ShowBuildOutput",
 ];
 
 #[gpui::test]
@@ -1318,7 +1319,7 @@ async fn the_actions_are_offered_only_when_a_worktree_has_a_dotnet_root(cx: &mut
         .add_window_view(|window, cx| MultiWorkspace::test_new(dotnet_project.clone(), window, cx));
     let _ = multi_workspace;
     dotnet_cx.run_until_parked();
-    assert_eq!(offered_actions(dotnet_cx), SIX_ACTIONS);
+    assert_eq!(offered_actions(dotnet_cx), SEVEN_ACTIONS);
 
     let plain_project = Project::test(fs.clone(), ["/plain".as_ref()], cx).await;
     let (_multi_workspace, plain_cx) = cx
@@ -1329,7 +1330,7 @@ async fn the_actions_are_offered_only_when_a_worktree_has_a_dotnet_root(cx: &mut
     fs.insert_file("/plain/P.csproj", b"<Project />".to_vec())
         .await;
     plain_cx.run_until_parked();
-    assert_eq!(offered_actions(plain_cx), SIX_ACTIONS);
+    assert_eq!(offered_actions(plain_cx), SEVEN_ACTIONS);
 
     fs.remove_file("/plain/P.csproj".as_ref(), Default::default())
         .await
@@ -2825,4 +2826,171 @@ async fn watcher_subtree_remove_and_readd_after_build_preserves_warnings_until_a
 
     assert_eq!(harness.build_paths(cx), vec!["Syntax/Program.cs"]);
     assert_eq!(harness.counts(cx), (3, 0));
+}
+
+#[gpui::test]
+async fn build_output_streams_to_terminal_tab_without_stealing_editor_focus(
+    cx: &mut TestAppContext,
+) {
+    let (harness, cx) = setup(cx, vec![Script::sample()]).await;
+    harness.workspace.update_in(cx, |workspace, window, cx| {
+        let terminal_panel =
+            cx.new(|cx| terminal_view::terminal_panel::TerminalPanel::new(workspace, window, cx));
+        workspace.add_panel(terminal_panel, window, cx);
+    });
+    let editor_item = harness
+        .workspace
+        .update_in(cx, |workspace, window, cx| {
+            let project_path = harness
+                .project
+                .read(cx)
+                .find_project_path(std::path::Path::new(GREETER), cx)
+                .expect("greeter path");
+            workspace.open_path(project_path, None, true, window, cx)
+        })
+        .await
+        .expect("open greeter");
+    cx.run_until_parked();
+
+    let editor_focus_before = harness
+        .workspace
+        .read_with(cx, |_, cx| editor_item.item_focus_handle(cx));
+    harness.workspace.update_in(cx, |_, window, cx| {
+        window.focus(&editor_focus_before, cx);
+    });
+
+    harness.build(cx);
+    cx.executor().advance_clock(Duration::from_millis(100));
+    cx.run_until_parked();
+
+    let problems = cx.read(|cx| {
+        cx.global::<TestProblems>()
+            .0
+            .last()
+            .expect("problems")
+            .clone()
+    });
+    let output_pane = problems.read_with(cx, |problems, _| problems.output().clone());
+    let history = output_pane.read_with(cx, |output, _| output.history_text());
+    assert!(history.contains("=== Build App.slnx ==="), "{history}");
+    assert!(history.contains("dotnet build"), "{history}");
+    assert!(history.contains("\x1b[31m"), "error colored: {history}");
+    assert!(history.contains("\x1b[33m"), "warning colored: {history}");
+    assert!(
+        history.contains("Build failed: 2 errors, 2 warnings"),
+        "{history}"
+    );
+
+    let focused_is_editor = harness
+        .workspace
+        .update_in(cx, |_, window, _| editor_focus_before.is_focused(window));
+    assert!(
+        focused_is_editor,
+        "starting a build must keep keyboard focus in the editor"
+    );
+
+    let used_lines = harness.workspace.update_in(cx, |_, window, cx| {
+        let terminal = output_pane
+            .read(cx)
+            .terminal()
+            .expect("terminal tab opened")
+            .clone();
+        terminal.update(cx, |terminal, cx| {
+            terminal.sync(window, cx);
+            terminal.used_lines()
+        })
+    });
+    assert!(
+        used_lines >= 4,
+        "expected streamed lines in terminal, got {used_lines}"
+    );
+
+    let tab_title = harness.workspace.read_with(cx, |workspace, cx| {
+        workspace
+            .panel::<terminal_view::terminal_panel::TerminalPanel>(cx)
+            .and_then(|panel| {
+                panel
+                    .read(cx)
+                    .panes()
+                    .first()
+                    .and_then(|pane| pane.read(cx).active_item())
+                    .map(|item| item.tab_content_text(0, cx).to_string())
+            })
+    });
+    assert_eq!(tab_title.as_deref(), Some("Build Output"));
+}
+
+#[gpui::test]
+async fn build_problems_panel_groups_filters_and_navigates_on_activation(cx: &mut TestAppContext) {
+    let (harness, cx) = setup(cx, vec![Script::both()]).await;
+    let load_task = harness.workspace.update_in(cx, |workspace, window, cx| {
+        crate::build_problems_panel::BuildProblemsPanel::load(
+            workspace.weak_handle(),
+            window.to_async(cx),
+        )
+    });
+    let panel = load_task.await.expect("load panel");
+    harness.workspace.update_in(cx, |workspace, window, cx| {
+        workspace.add_panel(panel.clone(), window, cx);
+    });
+    cx.run_until_parked();
+
+    harness.build(cx);
+    cx.run_until_parked();
+
+    let row_count = panel.update(cx, |panel, cx| panel.rows(cx).len());
+    assert!(row_count > 4, "expected grouped rows, got {row_count}");
+
+    panel.update(cx, |panel, cx| panel.toggle_errors(cx));
+    let warning_only_count = panel.update(cx, |panel, cx| {
+        panel
+            .rows(cx)
+            .iter()
+            .filter(|row| {
+                matches!(
+                    &row.kind,
+                    crate::build_problems_panel::ProblemRowKind::Diagnostic { .. }
+                )
+            })
+            .count()
+    });
+    assert_eq!(
+        warning_only_count, 2,
+        "only warnings remain when errors toggled off"
+    );
+
+    panel.update(cx, |panel, cx| panel.toggle_warnings(cx));
+    let none_count = panel.update(cx, |panel, cx| panel.rows(cx).len());
+    assert_eq!(none_count, 0);
+    panel.update(cx, |panel, cx| {
+        panel.toggle_errors(cx);
+        panel.toggle_warnings(cx);
+    });
+    panel.update_in(cx, |panel, window, cx| {
+        panel.set_filter_text("Greeter", window, cx)
+    });
+    let diag_index = panel.update(cx, |panel, cx| {
+        panel
+            .rows(cx)
+            .iter()
+            .position(|row| {
+                matches!(
+                    &row.kind,
+                    crate::build_problems_panel::ProblemRowKind::Diagnostic { .. }
+                )
+            })
+            .expect("diagnostic row for Greeter")
+    });
+
+    panel.update_in(cx, |panel, window, cx| {
+        panel.activate_index(diag_index, window, cx)
+    });
+    cx.run_until_parked();
+
+    let active_title = harness.workspace.update(cx, |workspace, cx| {
+        workspace
+            .active_item(cx)
+            .map(|item| item.tab_content_text(0, cx).to_string())
+    });
+    assert_eq!(active_title.as_deref(), Some("Greeter.cs"));
 }

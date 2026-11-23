@@ -1325,6 +1325,13 @@ impl ProjectPanel {
                             .unwrap_or_else(|| worktree.abs_path().to_path_buf())
                     }
                 });
+            let namespace_sync_target_path = (is_local
+                && dotnet_ui::has_dotnet_root(project, cx)
+                && (is_dir
+                    || entry.path.extension().is_some_and(|ext| {
+                        ext.eq_ignore_ascii_case("cs") || ext.eq_ignore_ascii_case("csproj")
+                    })))
+            .then(|| worktree.absolutize(&entry.path));
             let context_menu = ContextMenu::build(window, cx, |menu, _, _| {
                 let menu = menu.context(self.focus_handle.clone());
                 // dotnet-fork:
@@ -1353,6 +1360,7 @@ impl ProjectPanel {
                     } else {
                         // dotnet-fork:
                         let new_type_workspace = workspace.clone();
+                        let namespace_sync_workspace = workspace.clone();
                         menu.action("New File", Box::new(NewFile))
                             .action("New Folder", Box::new(NewDirectory))
                             .when_some(new_type_target_dir.clone(), |menu, target_directory| {
@@ -1367,6 +1375,16 @@ impl ProjectPanel {
                                             );
                                         })
                                         .log_err();
+                                })
+                            })
+                            .when_some(namespace_sync_target_path.clone(), |menu, target_path| {
+                                menu.entry("Adjust Namespaces…", None, move |window, cx| {
+                                    dotnet_ui::adjust_namespaces_for_path(
+                                        namespace_sync_workspace.clone(),
+                                        target_path.clone(),
+                                        window,
+                                        cx,
+                                    );
                                 })
                             })
                             .separator()
@@ -2562,6 +2580,23 @@ impl ProjectPanel {
                             let settings = ProjectPanelSettings::get_global(cx);
                             if settings.auto_open.should_open_on_create() {
                                 project_panel.open_entry(new_entry.id, true, false, cx);
+                            }
+                        } else if !is_new_entry && is_dir {
+                            // dotnet-fork: prompt to update namespaces after renaming a directory in a .NET project.
+                            let project = project_panel.project.read(cx);
+                            if project.is_local()
+                                && dotnet_ui::has_dotnet_root(project, cx)
+                                && let Some(abs_path) = project.absolute_path(
+                                    &(worktree_id, new_entry.path.clone()).into(),
+                                    cx,
+                                )
+                            {
+                                dotnet_ui::prompt_namespace_sync_after_move(
+                                    project_panel.workspace.clone(),
+                                    vec![abs_path],
+                                    window,
+                                    cx,
+                                );
                             }
                         }
                         cx.notify();
@@ -6278,6 +6313,7 @@ impl ProjectPanel {
             if folded_selection_info.is_empty() {
                 cx.spawn_in(window, async move |project_panel, mut cx| {
                     let mut changes = Vec::new();
+                    let mut moved_project_paths = Vec::new();
                     for (entry_id, names, task) in move_tasks {
                         if let Some(CreatedEntry::Included(new_entry)) = task
                             .await
@@ -6287,16 +6323,32 @@ impl ProjectPanel {
                             if let (Some(old_path), Some(worktree_id)) =
                                 (old_paths.get(&entry_id), destination_worktree_id)
                             {
-                                changes.push(Change::Renamed(
-                                    old_path.clone(),
-                                    (worktree_id, new_entry.path).into(),
-                                ));
+                                let new_project_path: project::ProjectPath =
+                                    (worktree_id, new_entry.path).into();
+                                moved_project_paths.push(new_project_path.clone());
+                                changes.push(Change::Renamed(old_path.clone(), new_project_path));
                             }
                         }
                     }
                     project_panel
-                        .update(cx, |this, _| {
+                        .update_in(cx, |this, window, cx| {
                             this.undo_manager.record(changes).log_err();
+                            // dotnet-fork: prompt to update namespaces when C# files/folders are moved.
+                            let project = this.project.read(cx);
+                            if project.is_local() && dotnet_ui::has_dotnet_root(project, cx) {
+                                let moved_abs_paths: Vec<PathBuf> = moved_project_paths
+                                    .iter()
+                                    .filter_map(|path| project.absolute_path(path, cx))
+                                    .collect();
+                                if !moved_abs_paths.is_empty() {
+                                    dotnet_ui::prompt_namespace_sync_after_move(
+                                        this.workspace.clone(),
+                                        moved_abs_paths,
+                                        window,
+                                        cx,
+                                    );
+                                }
+                            }
                         })
                         .ok();
                 })
@@ -6306,6 +6358,7 @@ impl ProjectPanel {
                     // Await all move tasks and collect successful results
                     let mut move_results: Vec<(ProjectEntryId, Entry)> = Vec::new();
                     let mut operations = Vec::new();
+                    let mut moved_project_paths = Vec::new();
                     for (entry_id, names, task) in move_tasks {
                         if let Some(CreatedEntry::Included(new_entry)) = task
                             .await
@@ -6315,10 +6368,11 @@ impl ProjectPanel {
                             if let (Some(old_path), Some(worktree_id)) =
                                 (old_paths.get(&entry_id), destination_worktree_id)
                             {
-                                operations.push(Change::Renamed(
-                                    old_path.clone(),
-                                    (worktree_id, new_entry.path.clone()).into(),
-                                ));
+                                let new_project_path: project::ProjectPath =
+                                    (worktree_id, new_entry.path.clone()).into();
+                                moved_project_paths.push(new_project_path.clone());
+                                operations
+                                    .push(Change::Renamed(old_path.clone(), new_project_path));
                             }
                             move_results.push((entry_id, new_entry));
                         }
@@ -6377,6 +6431,29 @@ impl ProjectPanel {
                                         || *entry == active_selection
                                 });
                                 cx.notify();
+                            })
+                            .ok();
+                    }
+
+                    // dotnet-fork: prompt to update namespaces when C# files/folders are moved.
+                    if !moved_project_paths.is_empty() {
+                        project_panel
+                            .update_in(cx, |this, window, cx| {
+                                let project = this.project.read(cx);
+                                if project.is_local() && dotnet_ui::has_dotnet_root(project, cx) {
+                                    let moved_abs_paths: Vec<PathBuf> = moved_project_paths
+                                        .iter()
+                                        .filter_map(|path| project.absolute_path(path, cx))
+                                        .collect();
+                                    if !moved_abs_paths.is_empty() {
+                                        dotnet_ui::prompt_namespace_sync_after_move(
+                                            this.workspace.clone(),
+                                            moved_abs_paths,
+                                            window,
+                                            cx,
+                                        );
+                                    }
+                                }
                             })
                             .ok();
                     }

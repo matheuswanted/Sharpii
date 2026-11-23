@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
 use async_trait::async_trait;
-use collections::{HashMap, HashSet};
+use collections::HashMap;
 use extension::{Extension, ExtensionLanguageServerProxy, WorktreeDelegate};
 use futures::{FutureExt, future::join_all, lock::OwnedMutexGuard};
 use gpui::{App, AppContext, AsyncApp, Task};
@@ -13,8 +13,7 @@ use language::{
     LanguageServerBinaryLocations, LspAdapter, LspAdapterDelegate, Toolchain,
 };
 use lsp::{
-    CodeActionKind, LanguageServerBinary, LanguageServerBinaryOptions, LanguageServerName,
-    LanguageServerSelector, Uri,
+    CodeActionKind, LanguageServerBinary, LanguageServerBinaryOptions, LanguageServerName, Uri,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -81,13 +80,8 @@ impl ExtensionLanguageServerProxy for LanguageServerRegistryProxy {
         match &self.lsp_access {
             LspAccess::ViaLspStore(lsp_store) => {
                 if let Ok(stop_task) = lsp_store.update(cx, |lsp_store, cx| {
-                    lsp_store.stop_language_servers_for_buffers(
-                        Vec::new(),
-                        HashSet::from_iter([LanguageServerSelector::Name(
-                            language_server_name.clone(),
-                        )]),
-                        cx,
-                    )
+                    // dotnet-fork: removing an extension adapter must not disable autostart on reload.
+                    lsp_store.stop_removed_language_server(language_server_name.clone(), cx)
                 }) {
                     tasks.push(stop_task);
                 }
@@ -96,13 +90,9 @@ impl ExtensionLanguageServerProxy for LanguageServerRegistryProxy {
                 if let Ok(lsp_stores) = lsp_store_provider(cx) {
                     for lsp_store in lsp_stores {
                         lsp_store.update(cx, |lsp_store, cx| {
-                            let stop_task = lsp_store.stop_language_servers_for_buffers(
-                                Vec::new(),
-                                HashSet::from_iter([LanguageServerSelector::Name(
-                                    language_server_name.clone(),
-                                )]),
-                                cx,
-                            );
+                            // dotnet-fork: removing an extension adapter must not disable autostart on reload.
+                            let stop_task = lsp_store
+                                .stop_removed_language_server(language_server_name.clone(), cx);
                             tasks.push(stop_task);
                         });
                     }
