@@ -1,0 +1,252 @@
+{
+  "Auto-implemented property": {
+    "prefix": "prop",
+    "body": "public ${1:int} ${2:MyProperty} { get; set; }$0",
+    "description": "Auto-implemented property"
+  },
+  "Init-only property": {
+    "prefix": "propi",
+    "body": "public ${1:string} ${2:MyProperty} { get; init; }$0",
+    "description": "Init-only property"
+  },
+  "Private-set property": {
+    "prefix": "propg",
+    "body": "public ${1:int} ${2:MyProperty} { get; private set; }$0",
+    "description": "Property with private setter"
+  },
+  "Required init property": {
+    "prefix": "propr",
+    "body": "public required ${1:string} ${2:MyProperty} { get; init; }$0",
+    "description": "Required init-only property"
+  },
+  "Property with backing field": {
+    "prefix": "propfull",
+    "body": [
+      "private ${1:int} _${2:field};",
+      "public ${1:int} ${3:MyProperty}",
+      "{",
+      "\tget => _${2:field};",
+      "\tset => _${2:field} = value;",
+      "}$0"
+    ],
+    "description": "Property with backing field"
+  },
+  "Read-only get property": {
+    "prefix": "propa",
+    "body": "public ${1:int} ${2:MyProperty} { get; }$0",
+    "description": "Get-only property"
+  },
+  "Constructor": {
+    "prefix": "ctor",
+    "body": [
+      "public ${1:ClassName}($2)",
+      "{",
+      "\t$0",
+      "}"
+    ],
+    "description": "Constructor"
+  },
+  "Class declaration": {
+    "prefix": "class",
+    "body": [
+      "public class ${1:MyClass}",
+      "{",
+      "\t$0",
+      "}"
+    ],
+    "description": "Class declaration"
+  },
+  "Interface declaration": {
+    "prefix": "interface",
+    "body": [
+      "public interface ${1:IMyInterface}",
+      "{",
+      "\t$0",
+      "}"
+    ],
+    "description": "Interface declaration"
+  },
+  "Record declaration": {
+    "prefix": "record",
+    "body": "public sealed record ${1:MyRecord}($0);",
+    "description": "Positional sealed record declaration"
+  },
+  "Struct declaration": {
+    "prefix": "struct",
+    "body": [
+      "public struct ${1:MyStruct}",
+      "{",
+      "\t$0",
+      "}"
+    ],
+    "description": "Struct declaration"
+  },
+  "Enum declaration": {
+    "prefix": "enum",
+    "body": [
+      "public enum ${1:MyEnum}",
+      "{",
+      "\t$0",
+      "}"
+    ],
+    "description": "Enum declaration"
+  },
+  "Console.WriteLine": {
+    "prefix": "cw",
+    "body": "Console.WriteLine($0);",
+    "description": "Write to standard output"
+  },
+  "foreach loop": {
+    "prefix": "foreach",
+    "body": [
+      "foreach (var ${1:item} in ${2:collection})",
+      "{",
+      "\t$0",
+      "}"
+    ],
+    "description": "foreach statement"
+  },
+  "for loop": {
+    "prefix": "for",
+    "body": [
+      "for (var ${1:i} = 0; ${1:i} < ${2:length}; ${1:i}++)",
+      "{",
+      "\t$0",
+      "}"
+    ],
+    "description": "for statement"
+  },
+  "Reverse for loop": {
+    "prefix": "forr",
+    "body": [
+      "for (var ${1:i} = ${2:length} - 1; ${1:i} >= 0; ${1:i}--)",
+      "{",
+      "\t$0",
+      "}"
+    ],
+    "description": "Reverse for statement"
+  },
+  "if statement": {
+    "prefix": "if",
+    "body": [
+      "if (${1:true})",
+      "{",
+      "\t$0",
+      "}"
+    ],
+    "description": "if statement"
+  },
+  "else statement": {
+    "prefix": "else",
+    "body": [
+      "else",
+      "{",
+      "\t$0",
+      "}"
+    ],
+    "description": "else statement"
+  },
+  "try-catch block": {
+    "prefix": "try",
+    "body": [
+      "try",
+      "{",
+      "\t$0",
+      "}",
+      "catch (${1:Exception} ${2:exception})",
+      "{",
+      "\tthrow;",
+      "}"
+    ],
+    "description": "try-catch statement"
+  },
+  "try-finally block": {
+    "prefix": "tryf",
+    "body": [
+      "try",
+      "{",
+      "\t$0",
+      "}",
+      "finally",
+      "{",
+      "\t",
+      "}"
+    ],
+    "description": "try-finally statement"
+  },
+  "switch statement": {
+    "prefix": "switch",
+    "body": [
+      "switch (${1:switchOn})",
+      "{",
+      "\tdefault:",
+      "\t\t$0",
+      "\t\tbreak;",
+      "}"
+    ],
+    "description": "switch statement"
+  },
+  "using statement": {
+    "prefix": "using",
+    "body": [
+      "using (${1:var resource = })",
+      "{",
+      "\t$0",
+      "}"
+    ],
+    "description": "using statement"
+  },
+  "lock statement": {
+    "prefix": "lock",
+    "body": [
+      "lock (${1:syncRoot})",
+      "{",
+      "\t$0",
+      "}"
+    ],
+    "description": "lock statement"
+  },
+  "#region block": {
+    "prefix": "region",
+    "body": [
+      "#region ${1:MyRegion}",
+      "$0",
+      "#endregion"
+    ],
+    "description": "#region directive"
+  },
+  "xUnit [Fact]": {
+    "prefix": "fact",
+    "body": [
+      "[Fact]",
+      "public void ${1:MethodName}_Should${2:Expected}_When${3:Condition}()",
+      "{",
+      "\t$0",
+      "}"
+    ],
+    "description": "xUnit [Fact] test method"
+  },
+  "Async xUnit [Fact]": {
+    "prefix": "afact",
+    "body": [
+      "[Fact]",
+      "public async Task ${1:MethodName}_Should${2:Expected}_When${3:Condition}()",
+      "{",
+      "\t$0",
+      "}"
+    ],
+    "description": "Async xUnit [Fact] test method"
+  },
+  "xUnit [Theory]": {
+    "prefix": "theory",
+    "body": [
+      "[Theory]",
+      "[InlineData(${1:value})]",
+      "public void ${2:MethodName}_Should${3:Expected}(${4:string} ${5:input})",
+      "{",
+      "\t$0",
+      "}"
+    ],
+    "description": "xUnit [Theory] parameterized test method"
+  }
+}

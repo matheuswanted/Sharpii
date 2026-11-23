@@ -1317,6 +1317,18 @@ impl ProjectPanel {
             let solution_row = self.state.solution.row(entry_id).cloned();
             // dotnet-fork:
             let workspace = self.workspace.clone();
+            let new_type_target_dir =
+                (is_local && dotnet_ui::has_dotnet_root(project, cx)).then(|| {
+                    let absolute = worktree.absolutize(&entry.path);
+                    if is_dir {
+                        absolute
+                    } else {
+                        absolute
+                            .parent()
+                            .map(Path::to_path_buf)
+                            .unwrap_or_else(|| worktree.abs_path().to_path_buf())
+                    }
+                });
             let context_menu = ContextMenu::build(window, cx, |menu, _, _| {
                 let menu = menu.context(self.focus_handle.clone());
                 // dotnet-fork:
@@ -1343,8 +1355,24 @@ impl ProjectPanel {
                             menu.action("Search Inside", Box::new(NewSearchInDirectory))
                         })
                     } else {
+                        // dotnet-fork:
+                        let new_type_workspace = workspace.clone();
                         menu.action("New File", Box::new(NewFile))
                             .action("New Folder", Box::new(NewDirectory))
+                            .when_some(new_type_target_dir.clone(), |menu, target_directory| {
+                                menu.entry("New C# Type…", None, move |window, cx| {
+                                    new_type_workspace
+                                        .update(cx, |workspace, cx| {
+                                            dotnet_ui::open_new_csharp_file_modal(
+                                                workspace,
+                                                Some(target_directory.clone()),
+                                                window,
+                                                cx,
+                                            );
+                                        })
+                                        .log_err();
+                                })
+                            })
                             .separator()
                             .when(is_local, |menu| {
                                 menu.action(
