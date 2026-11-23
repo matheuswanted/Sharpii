@@ -5147,6 +5147,7 @@ dependencies = [
  "serde",
  "serde_json",
  "settings",
+ "snippet_provider",
  "task",
  "terminal",
  "terminal_view",

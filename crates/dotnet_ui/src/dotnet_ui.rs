@@ -11,10 +11,14 @@ mod launch_profiles;
 mod migrations;
 #[cfg(test)]
 mod migrations_tests;
+mod new_type;
+#[cfg(test)]
+mod new_type_tests;
 mod restore;
 #[cfg(test)]
 mod restore_tests;
 mod result_pane;
+mod snippets;
 mod solution_view;
 mod test_lens;
 mod test_marks;
@@ -37,6 +41,8 @@ pub fn init(cx: &mut App) {
     endpoint_picker::init(cx);
     build_problems::init(cx);
     migrations::init(cx);
+    new_type::init(cx);
+    snippets::init(cx);
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -46,6 +52,10 @@ pub use dotnet::{LaunchSelection, ProjectFilesMode, RowState, effective_solution
 pub use launch_profiles::{
     DebugProfile, LaunchProfiles, RunProfile, SelectLaunchProfile, ToggleSolutionView,
     render_launch_control,
+};
+pub use new_type::{
+    NewCSharpFile, NewClass, NewEnum, NewInterface, NewRecord, NewStruct,
+    open_new_csharp_file_modal,
 };
 pub use solution_view::{
     LayoutRequest, RootToggle, RowInfo, RowRole, SelectChoice, SolutionChoice, SolutionEntry,

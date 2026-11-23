@@ -10,6 +10,7 @@ mod leave_try;
 mod migrations;
 mod project;
 mod route_template;
+mod scaffold;
 mod solution;
 mod solution_tree;
 mod test_discovery;
@@ -60,6 +61,11 @@ pub use project::{
     ItemAction, ItemKind, PackageReference, ProjectFile, ProjectItem, nested_project_directories,
 };
 pub use route_template::{InterpolatedSegment, RouteTemplate};
+pub use scaffold::{
+    CSharpTemplateKind, NamespaceStyle, ParsedTypeInput, RenderedCSharpFile, ScaffoldError,
+    compute_namespace, detect_namespace_style, parse_type_input, project_root_namespace,
+    render_csharp_file, sanitize_namespace_segment,
+};
 pub use solution::{
     Solution, SolutionFile, SolutionFolder, SolutionItem, SolutionProject, entry_line,
     find_solution_files,
