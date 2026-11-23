@@ -325,6 +325,9 @@ pub(crate) struct BuildProblems {
     /// keys are looked at when the next build starts; the values are what `classify_output`
     /// compares with. Never cleared: after a Clean the files are absent, which reads as compiled.
     output_stamps: HashMap<PathBuf, MTime>,
+    /// Files reported as `PathChange::Removed` whose on-disk existence is awaiting verification.
+    pending_removed_paths: HashSet<PathBuf>,
+    pending_removed_task: Option<Task<()>>,
     _subscription: Subscription,
 }
 
@@ -339,6 +342,12 @@ struct FinishedBuild {
     before: HashMap<PathBuf, MTime>,
     /// Stat at the end, for the paths of the `->` lines.
     after: HashMap<PathBuf, MTime>,
+    /// File modification times at the start of the build.
+    baseline: HashMap<PathBuf, MTime>,
+    /// On-disk modification times of source files named in the build or previous `known` set.
+    current_file_stamps: HashMap<PathBuf, MTime>,
+    /// Every path stat'd in `current_file_stamps` (so deletions appear as missing from the map).
+    checked_source_paths: Vec<PathBuf>,
     /// The absolute project files of every visible worktree, to map outputs to projects.
     project_files: Vec<String>,
 }
@@ -348,10 +357,6 @@ enum BuildState {
     Running {
         kill: Option<futures::channel::mpsc::UnboundedSender<()>>,
         cancelled: bool,
-        /// Paths edited or changed on disk since the build started: the build read an older file.
-        changed: HashSet<PathBuf>,
-        /// `stamps` as of the start of this build.
-        baseline: HashMap<PathBuf, MTime>,
         _task: Task<()>,
     },
 }
@@ -373,6 +378,8 @@ impl BuildProblems {
             stamps: HashMap::default(),
             known: Vec::new(),
             output_stamps: HashMap::default(),
+            pending_removed_paths: HashSet::default(),
+            pending_removed_task: None,
             _subscription: subscription,
         }
     }
@@ -417,8 +424,10 @@ impl BuildProblems {
     }
 
     /// A change on disk makes the build's diagnostics of that file untrue. The initial scan of a
-    /// worktree (`Loaded`) is not a change.
-    fn on_entries_changed(
+    /// worktree (`Loaded`) is not a change. A watcher-forced subtree rescan can also emit transient
+    /// `Removed` + `Added` pairs while the underlying file on disk did not change, so `Removed`
+    /// events for tracked diagnostic files are verified against the filesystem before dropping.
+    pub(crate) fn on_entries_changed(
         &mut self,
         worktree_id: WorktreeId,
         changes: &UpdatedEntriesSet,
@@ -430,51 +439,110 @@ impl BuildProblems {
         {
             self.refresh_root_flag(cx);
         }
-        if self.published.is_empty()
-            && self.known.is_empty()
-            && matches!(self.state, BuildState::Idle)
-        {
+        if self.published.is_empty() && self.known.is_empty() {
             return;
         }
         let Some(worktree) = self.project.read(cx).worktree_for_id(worktree_id, cx) else {
             return;
         };
         let worktree = worktree.read(cx);
-        let baseline = match &self.state {
-            BuildState::Running { baseline, .. } => Some(baseline),
-            BuildState::Idle => None,
-        };
+        let known_files: HashSet<&Path> = self
+            .known
+            .iter()
+            .map(|diagnostic| Path::new(&diagnostic.file))
+            .collect();
         let mut since_publish = Vec::new();
-        let mut since_start = Vec::new();
+        let mut suspect_removed = Vec::new();
         for (path, _, change) in changes.iter() {
-            let current = match change {
+            match change {
                 PathChange::Loaded => continue,
-                PathChange::Removed | PathChange::Added => None,
-                PathChange::Updated | PathChange::AddedOrUpdated => {
-                    match worktree.entry_for_path(path) {
+                PathChange::Removed => {
+                    let absolute = worktree.absolutize(path);
+                    if self.published.contains_key(&absolute)
+                        || known_files.contains(absolute.as_path())
+                    {
+                        suspect_removed.push(absolute);
+                    }
+                }
+                PathChange::Added | PathChange::Updated | PathChange::AddedOrUpdated => {
+                    let current = match worktree.entry_for_path(path) {
                         Some(entry) if entry.is_ignored || !entry.is_file() => continue,
                         Some(entry) => entry.mtime,
                         None => None,
+                    };
+                    let absolute = worktree.absolutize(path);
+                    let unchanged =
+                        current.is_some() && self.stamps.get(&absolute).copied() == current;
+                    if !unchanged
+                        && (self.published.contains_key(&absolute)
+                            || known_files.contains(absolute.as_path()))
+                    {
+                        since_publish.push(absolute);
                     }
                 }
-            };
-            let absolute = worktree.absolutize(path);
-            let unchanged = |known: &HashMap<PathBuf, MTime>| {
-                current.is_some() && known.get(&absolute).copied() == current
-            };
-            if baseline.is_some_and(|baseline| !unchanged(baseline)) {
-                since_start.push(absolute.clone());
-            }
-            if !unchanged(&self.stamps) {
-                since_publish.push(absolute);
             }
         }
-        self.record_changed(since_publish, since_start, cx);
+        self.drop_files(since_publish, cx);
+        if !suspect_removed.is_empty() {
+            self.verify_removed_files(suspect_removed, cx);
+        }
+    }
+
+    fn verify_removed_files(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        self.pending_removed_paths.extend(paths);
+        if self.pending_removed_task.is_some() {
+            return;
+        }
+        let filesystem = self.project.read(cx).fs().clone();
+        self.pending_removed_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let batch = this
+                    .update(cx, |this, _| {
+                        if this.pending_removed_paths.is_empty() {
+                            this.pending_removed_task = None;
+                            None
+                        } else {
+                            Some(this.pending_removed_paths.drain().collect::<Vec<_>>())
+                        }
+                    })
+                    .ok()
+                    .flatten();
+                let Some(batch) = batch else {
+                    break;
+                };
+                let on_disk = stat_paths(filesystem.as_ref(), batch.clone()).await;
+                let still_running = this
+                    .update(cx, |this, cx| {
+                        let truly_changed_or_removed: Vec<PathBuf> = batch
+                            .into_iter()
+                            .filter(|path| {
+                                let unchanged_on_disk =
+                                    on_disk.get(path).zip(this.stamps.get(path)).is_some_and(
+                                        |(disk_mtime, known_mtime)| disk_mtime == known_mtime,
+                                    );
+                                !unchanged_on_disk
+                            })
+                            .collect();
+                        this.drop_files(truly_changed_or_removed, cx);
+                        !this.pending_removed_paths.is_empty()
+                    })
+                    .unwrap_or(false);
+                if !still_running {
+                    this.update(cx, |this, _| {
+                        if this.pending_removed_paths.is_empty() {
+                            this.pending_removed_task = None;
+                        }
+                    })
+                    .ok();
+                    break;
+                }
+            }
+        }));
     }
 
     /// The event carries no buffer, so every open buffer with unsaved edits is looked at.
     fn on_buffer_edited(&mut self, cx: &mut Context<Self>) {
-        if self.published.is_empty() && matches!(self.state, BuildState::Idle) {
+        if self.published.is_empty() {
             return;
         }
         let paths: Vec<PathBuf> = self
@@ -488,9 +556,7 @@ impl BuildProblems {
                     return None;
                 }
                 let path = buffer.file()?.as_local()?.abs_path(cx);
-                (self.published.contains_key(&path)
-                    || matches!(self.state, BuildState::Running { .. }))
-                .then_some(path)
+                self.published.contains_key(&path).then_some(path)
             })
             .collect();
         if paths.is_empty() {
@@ -499,21 +565,6 @@ impl BuildProblems {
         // The file on disk is what `known` describes, and it did not change: the entries only go
         // from view, so an edit that is undone gets them back with the next build.
         self.hide_files(paths, cx);
-    }
-
-    /// The previous build's diagnostics of `since_publish` go at once, also while a new build runs:
-    /// the build's own result describes the files as it read them, so `changed` keeps it from being
-    /// published for `since_start`.
-    fn record_changed(
-        &mut self,
-        since_publish: Vec<PathBuf>,
-        since_start: Vec<PathBuf>,
-        cx: &mut Context<Self>,
-    ) {
-        if let BuildState::Running { changed, .. } = &mut self.state {
-            changed.extend(since_start);
-        }
-        self.drop_files(since_publish, cx);
     }
 
     /// Another language server reported on a path the build also reports: the build's copy of the
@@ -673,16 +724,16 @@ impl BuildProblems {
             )),
             cx,
         );
+        let report_directory = build_directory(&target).to_string_lossy().into_owned();
+        let known_files: Vec<PathBuf> = self
+            .known
+            .iter()
+            .map(|diagnostic| PathBuf::from(&diagnostic.file))
+            .collect();
         let task = cx.spawn(async move |this, cx| {
             let baseline = cx
                 .background_spawn(async move { collect_stamps(&initial_snapshots) })
                 .await;
-            this.update(cx, |this, _| {
-                if let BuildState::Running { baseline: slot, .. } = &mut this.state {
-                    *slot = baseline;
-                }
-            })
-            .ok();
             let result = async {
                 if let (
                     Some(file),
@@ -731,12 +782,20 @@ impl BuildProblems {
                     }
                 }
                 let snapshots = this.read_with(cx, |this, cx| this.snapshots(cx))?;
-                let (current, outputs, project_files) = cx
+                let (current, outputs, project_files, checked_source_paths) = cx
                     .background_spawn(async move {
                         let current = parse_build_output(&lines);
                         let outputs = parse_built_outputs(&lines);
                         let project_files = project_files(&snapshots);
-                        (current, outputs, project_files)
+                        let preliminary = build_report(current.clone(), &report_directory);
+                        let mut unique_paths: HashSet<PathBuf> = preliminary
+                            .files
+                            .into_iter()
+                            .map(|file| PathBuf::from(file.path))
+                            .collect();
+                        unique_paths.extend(known_files);
+                        let checked_source_paths: Vec<PathBuf> = unique_paths.into_iter().collect();
+                        (current, outputs, project_files, checked_source_paths)
                     })
                     .await;
                 let output_paths: Vec<PathBuf> = outputs
@@ -744,6 +803,8 @@ impl BuildProblems {
                     .map(|output| PathBuf::from(&output.path))
                     .collect();
                 let after = stat_paths(filesystem.as_ref(), output_paths).await;
+                let current_file_stamps =
+                    stat_paths(filesystem.as_ref(), checked_source_paths.clone()).await;
                 anyhow::Ok(Some(FinishedBuild {
                     command,
                     target,
@@ -752,6 +813,9 @@ impl BuildProblems {
                     exit_code,
                     before,
                     after,
+                    baseline,
+                    current_file_stamps,
+                    checked_source_paths,
                     project_files,
                 }))
             }
@@ -769,8 +833,6 @@ impl BuildProblems {
         self.state = BuildState::Running {
             kill: None,
             cancelled: false,
-            changed: HashSet::default(),
-            baseline: HashMap::default(),
             _task: task,
         };
     }
@@ -825,15 +887,13 @@ impl BuildProblems {
 
     /// `run` is `None` when the build was stopped before it started.
     fn finish(&mut self, run: Option<FinishedBuild>, cx: &mut Context<Self>) {
-        let BuildState::Running {
-            cancelled,
-            changed,
-            baseline,
-            ..
-        } = std::mem::replace(&mut self.state, BuildState::Idle)
+        let BuildState::Running { cancelled, .. } =
+            std::mem::replace(&mut self.state, BuildState::Idle)
         else {
             return;
         };
+        self.pending_removed_paths.clear();
+        self.pending_removed_task = None;
         dismiss_toast(
             &self.workspace,
             NotificationId::unique::<BuildProgress>(),
@@ -850,6 +910,9 @@ impl BuildProblems {
             exit_code,
             before,
             after,
+            baseline,
+            current_file_stamps,
+            checked_source_paths,
             project_files,
         }) = run
         else {
@@ -865,6 +928,13 @@ impl BuildProblems {
                 cx,
             );
         }
+        let changed: HashSet<PathBuf> = checked_source_paths
+            .into_iter()
+            .filter(|path| match baseline.get(path) {
+                Some(before_mtime) => current_file_stamps.get(path) != Some(before_mtime),
+                None => !current_file_stamps.contains_key(path),
+            })
+            .collect();
         let directory = build_directory(&target);
         let directory = directory.to_string_lossy();
         let current_report = build_report(current.clone(), &directory);
@@ -912,14 +982,23 @@ impl BuildProblems {
             );
             unknown_projects = unknown.len();
             let report = build_report(merged, &directory);
-            self.publish(&report, exit_code, &changed, cx)
+            self.publish(
+                &report,
+                exit_code,
+                &changed,
+                &baseline,
+                &current_file_stamps,
+                cx,
+            )
         };
         let mut outcome = outcome;
         outcome.unknown_projects = unknown_projects;
         // A failed build also names the outputs it did not touch.
         self.output_stamps.extend(after);
         if !outcome.kept_previous {
-            self.stamps = baseline;
+            let mut next_stamps = baseline;
+            next_stamps.extend(current_file_stamps);
+            self.stamps = next_stamps;
         }
         log::info!(
             "dotnet build problems: {} errors, {} warnings, {} hidden, {} unknown projects, exit {:?}",
@@ -952,6 +1031,8 @@ impl BuildProblems {
         report: &BuildReport,
         exit_code: Option<i32>,
         changed: &HashSet<PathBuf>,
+        baseline: &HashMap<PathBuf, MTime>,
+        current_file_stamps: &HashMap<PathBuf, MTime>,
         cx: &mut Context<Self>,
     ) -> BuildOutcome {
         let mut outcome = BuildOutcome {
@@ -974,7 +1055,13 @@ impl BuildProblems {
 
         let mut shown: HashMap<PathBuf, Vec<lsp::Diagnostic>> = HashMap::default();
         let mut updates: Vec<(PathBuf, Vec<lsp::Diagnostic>)> = Vec::new();
-        for file in self.list_files(&report.files, &mut outcome, cx) {
+        for file in self.list_files(
+            &report.files,
+            &mut outcome,
+            baseline,
+            current_file_stamps,
+            cx,
+        ) {
             let path = PathBuf::from(&file.path);
             if self.is_edited(&path, changed, cx) {
                 outcome.hidden += file.diagnostics.len();
@@ -1025,12 +1112,14 @@ impl BuildProblems {
         &self,
         files: &[FileProblems],
         outcome: &mut BuildOutcome,
+        baseline: &HashMap<PathBuf, MTime>,
+        current_file_stamps: &HashMap<PathBuf, MTime>,
         cx: &App,
     ) -> Vec<FileProblems> {
         let mut listed = Vec::new();
         let mut moved: Vec<(String, BuildDiagnostic)> = Vec::new();
         for file in files {
-            if self.is_listed(Path::new(&file.path), cx) {
+            if self.is_listed(Path::new(&file.path), baseline, current_file_stamps, cx) {
                 listed.push(file.clone());
                 continue;
             }
@@ -1039,10 +1128,9 @@ impl BuildProblems {
                     outcome.hidden += 1;
                     continue;
                 }
-                let project = diagnostic
-                    .project
-                    .as_ref()
-                    .filter(|project| self.is_listed(Path::new(project), cx));
+                let project = diagnostic.project.as_ref().filter(|project| {
+                    self.is_listed(Path::new(project), baseline, current_file_stamps, cx)
+                });
                 match project {
                     Some(project) => moved.push((project.clone(), diagnostic.clone())),
                     None => {
@@ -1071,15 +1159,26 @@ impl BuildProblems {
         listed
     }
 
-    fn is_listed(&self, path: &Path, cx: &App) -> bool {
+    fn is_listed(
+        &self,
+        path: &Path,
+        baseline: &HashMap<PathBuf, MTime>,
+        current_file_stamps: &HashMap<PathBuf, MTime>,
+        cx: &App,
+    ) -> bool {
         let Some((worktree, relative)) = self.project.read(cx).find_worktree(path, cx) else {
             return false;
         };
         let worktree = worktree.read(cx);
-        worktree.is_visible()
-            && worktree
-                .entry_for_path(&relative)
-                .is_some_and(|entry| !entry.is_ignored)
+        if !worktree.is_visible() {
+            return false;
+        }
+        if let Some(entry) = worktree.entry_for_path(&relative) {
+            return !entry.is_ignored;
+        }
+        // Transient mid-rescan eviction: the file was part of the worktree when the build started
+        // and is still present on disk.
+        baseline.contains_key(path) && current_file_stamps.contains_key(path)
     }
 
     /// The build no longer describes the file: it has unsaved edits, or it changed since the build

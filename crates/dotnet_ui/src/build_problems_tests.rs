@@ -2694,3 +2694,135 @@ async fn the_sample_replay_equals_a_full_rebuild_at_the_start_and_the_end(cx: &m
             .collect::<Vec<_>>()
     );
 }
+
+#[gpui::test]
+async fn watcher_subtree_remove_and_readd_during_build_does_not_hide_warnings(
+    cx: &mut TestAppContext,
+) {
+    let (script, release) = Script::both().held();
+    let (harness, cx) = setup(cx, vec![script]).await;
+    let worktree_id = harness.project.read_with(cx, |project, cx| {
+        project
+            .visible_worktrees(cx)
+            .next()
+            .expect("visible worktree")
+            .read(cx)
+            .id()
+    });
+    harness.build(cx);
+
+    let removed_changes: worktree::UpdatedEntriesSet = Arc::from([
+        (
+            Arc::from(util::rel_path::rel_path("Lib/Greeter.cs")),
+            worktree::ProjectEntryId::from_usize(9001),
+            worktree::PathChange::Removed,
+        ),
+        (
+            Arc::from(util::rel_path::rel_path("Syntax/Program.cs")),
+            worktree::ProjectEntryId::from_usize(9002),
+            worktree::PathChange::Removed,
+        ),
+    ]);
+    let readded_changes: worktree::UpdatedEntriesSet = Arc::from([
+        (
+            Arc::from(util::rel_path::rel_path("Lib/Greeter.cs")),
+            worktree::ProjectEntryId::from_usize(9003),
+            worktree::PathChange::Added,
+        ),
+        (
+            Arc::from(util::rel_path::rel_path("Syntax/Program.cs")),
+            worktree::ProjectEntryId::from_usize(9004),
+            worktree::PathChange::Added,
+        ),
+    ]);
+
+    cx.update(|_, cx| {
+        let problems = cx
+            .global::<TestProblems>()
+            .0
+            .last()
+            .expect("problems")
+            .clone();
+        problems.update(cx, |problems, cx| {
+            problems.on_entries_changed(worktree_id, &removed_changes, cx);
+            problems.on_entries_changed(worktree_id, &readded_changes, cx);
+        });
+    });
+    cx.run_until_parked();
+
+    release.send(()).ok();
+    cx.run_until_parked();
+
+    assert_eq!(
+        harness.build_paths(cx),
+        vec!["Lib/Greeter.cs", "Syntax/Program.cs"]
+    );
+    assert_eq!(harness.counts(cx), (5, 2));
+}
+
+#[gpui::test]
+async fn watcher_subtree_remove_and_readd_after_build_preserves_warnings_until_actual_delete(
+    cx: &mut TestAppContext,
+) {
+    let (harness, cx) = setup(cx, vec![Script::both()]).await;
+    let worktree_id = harness.project.read_with(cx, |project, cx| {
+        project
+            .visible_worktrees(cx)
+            .next()
+            .expect("visible worktree")
+            .read(cx)
+            .id()
+    });
+
+    harness.build(cx);
+    cx.run_until_parked();
+    assert_eq!(
+        harness.build_paths(cx),
+        vec!["Lib/Greeter.cs", "Syntax/Program.cs"]
+    );
+    assert_eq!(harness.counts(cx), (5, 2));
+
+    let removed_changes: worktree::UpdatedEntriesSet = Arc::from([(
+        Arc::from(util::rel_path::rel_path("Lib/Greeter.cs")),
+        worktree::ProjectEntryId::from_usize(9101),
+        worktree::PathChange::Removed,
+    )]);
+    let readded_changes: worktree::UpdatedEntriesSet = Arc::from([(
+        Arc::from(util::rel_path::rel_path("Lib/Greeter.cs")),
+        worktree::ProjectEntryId::from_usize(9102),
+        worktree::PathChange::Added,
+    )]);
+
+    // Transient watcher subtree rescan while Lib/Greeter.cs still exists untouched on disk.
+    cx.update(|_, cx| {
+        let problems = cx
+            .global::<TestProblems>()
+            .0
+            .last()
+            .expect("problems")
+            .clone();
+        problems.update(cx, |problems, cx| {
+            problems.on_entries_changed(worktree_id, &removed_changes, cx);
+            problems.on_entries_changed(worktree_id, &readded_changes, cx);
+        });
+    });
+    cx.run_until_parked();
+
+    assert_eq!(
+        harness.build_paths(cx),
+        vec!["Lib/Greeter.cs", "Syntax/Program.cs"],
+        "diagnostics stay when file still exists on disk with unchanged mtime"
+    );
+    assert_eq!(harness.counts(cx), (5, 2));
+
+    // Actual deletion on disk clears only the deleted file's diagnostics.
+    harness
+        .fs
+        .remove_file(GREETER.as_ref(), Default::default())
+        .await
+        .expect("remove Greeter.cs");
+    cx.run_until_parked();
+
+    assert_eq!(harness.build_paths(cx), vec!["Syntax/Program.cs"]);
+    assert_eq!(harness.counts(cx), (3, 0));
+}
