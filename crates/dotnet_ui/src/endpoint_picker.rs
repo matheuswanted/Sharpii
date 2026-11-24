@@ -14,6 +14,7 @@ use workspace::Workspace;
 
 use crate::{
     endpoint_index::{EndpointIndex, EndpointSnapshot, IndexStatus},
+    solution_view::active_dotnet_worktree,
     test_panel::open_location,
 };
 
@@ -45,6 +46,15 @@ pub fn init(cx: &mut App) {
                     Some(cx.observe_in(&index, window, |picker, _, window, cx| {
                         picker.refresh(window, cx)
                     }));
+                picker.delegate.project_subscription = Some(cx.subscribe_in(
+                    &picker.delegate.project.clone(),
+                    window,
+                    |picker, _, event: &project::Event, window, cx| {
+                        if matches!(event, project::Event::ActiveWorktreeChanged(_)) {
+                            picker.refresh(window, cx);
+                        }
+                    },
+                ));
                 picker
             });
         });
@@ -63,6 +73,7 @@ pub(crate) struct EndpointPickerDelegate {
     pub(crate) matches: Vec<EndpointMatch>,
     selected_index: usize,
     index_subscription: Option<Subscription>,
+    project_subscription: Option<Subscription>,
 }
 
 pub(crate) struct EndpointMatch {
@@ -86,6 +97,7 @@ impl EndpointPickerDelegate {
             matches: Vec::new(),
             selected_index: 0,
             index_subscription: None,
+            project_subscription: None,
         }
     }
 }
@@ -136,10 +148,20 @@ impl PickerDelegate for EndpointPickerDelegate {
         cx: &mut Context<Picker<Self>>,
     ) -> Task<()> {
         let snapshot = self.index.read(cx).snapshot();
+        let active_worktree_id = active_dotnet_worktree(self.project.read(cx), cx)
+            .map(|worktree| worktree.read(cx).id());
+        let in_active_worktree = move |snap: &EndpointSnapshot, endpoint_index: usize| {
+            active_worktree_id.is_none_or(|id| {
+                snap.origins
+                    .get(endpoint_index)
+                    .is_some_and(|origin| origin.worktree_id == id)
+            })
+        };
         let parsed = EndpointQuery::parse(&query);
         if parsed.browses() {
             let matches = browse(&parsed, &snapshot.endpoints)
                 .into_iter()
+                .filter(|&endpoint| in_active_worktree(&snapshot, endpoint))
                 .map(|endpoint| EndpointMatch {
                     endpoint,
                     positions: Vec::new(),
@@ -177,11 +199,16 @@ impl PickerDelegate for EndpointPickerDelegate {
                 .await
             };
 
+            let urls: Vec<_> = urls
+                .into_iter()
+                .filter(|found| in_active_worktree(&snapshot, found.index))
+                .collect();
             let already_listed: HashSet<usize> = urls.iter().map(|found| found.index).collect();
             let mut fuzzy_matches: Vec<_> = fuzzy_matches
                 .into_iter()
                 .filter(|found| {
                     !already_listed.contains(&found.candidate_id)
+                        && in_active_worktree(&snapshot, found.candidate_id)
                         && snapshot
                             .endpoints
                             .get(found.candidate_id)

@@ -547,10 +547,17 @@ fn dotnet_panel_action(
         &mut Context<ProjectPanel>,
     ) -> bool,
 ) {
+    // dotnet-fork:
     let active = workspace
-        .active_item(cx)
-        .and_then(|item| item.project_path(cx))
-        .map(|project_path| project_path.worktree_id);
+        .project()
+        .read(cx)
+        .active_worktree_id(cx)
+        .or_else(|| {
+            workspace
+                .active_item(cx)
+                .and_then(|item| item.project_path(cx))
+                .map(|project_path| project_path.worktree_id)
+        });
     let handled = workspace
         .panel::<ProjectPanel>(cx)
         .is_some_and(|panel| panel.update(cx, |panel, cx| act(panel, active, window, cx)));

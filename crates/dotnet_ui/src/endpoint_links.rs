@@ -142,9 +142,24 @@ pub(crate) fn resolve_endpoint_link(
                 .any(|hole| hole.contains(&offset))
     })?;
 
-    let matched_indices = match_client_url(url, &snapshot.endpoints);
+    let mut matched_indices = match_client_url(url, &snapshot.endpoints);
     if matched_indices.is_empty() {
         return None;
+    }
+    if let Some(buffer_worktree_id) = buffer.file().map(|file| file.worktree_id(cx)) {
+        let same_worktree: Vec<usize> = matched_indices
+            .iter()
+            .copied()
+            .filter(|&endpoint_index| {
+                snapshot
+                    .origins
+                    .get(endpoint_index)
+                    .is_some_and(|origin| origin.worktree_id == buffer_worktree_id)
+            })
+            .collect();
+        if !same_worktree.is_empty() {
+            matched_indices = same_worktree;
+        }
     }
 
     let mut targets = Vec::with_capacity(matched_indices.len());

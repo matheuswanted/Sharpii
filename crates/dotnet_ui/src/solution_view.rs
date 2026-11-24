@@ -17,7 +17,7 @@ use file_icons::FileIcons;
 use fs::Fs;
 use gpui::{AnyElement, App, ClipboardItem, Entity, SharedString, WeakEntity, Window};
 use project::{
-    Entry, EntryKind, GitEntry, GitTraversal, ProjectEntryId, ProjectPath, WorktreeId,
+    Entry, EntryKind, GitEntry, GitTraversal, Project, ProjectEntryId, ProjectPath, WorktreeId,
     git_store::{RepositoryId, RepositorySnapshot},
 };
 use ui::{ContextMenu, IconPosition, PopoverMenu, Tooltip, VisibleOnHover as _, prelude::*};
@@ -1390,6 +1390,7 @@ fn test_entries(
     test_projects: &[String],
     with_debug: bool,
     workspace: &WeakEntity<Workspace>,
+    target_path: Option<PathBuf>,
 ) -> ContextMenu {
     if test_projects.is_empty() {
         return menu;
@@ -1397,9 +1398,22 @@ fn test_entries(
     let run = |debug: bool| {
         let workspace = workspace.clone();
         let test_projects = test_projects.to_vec();
+        let target_path = target_path.clone();
         move |window: &mut Window, cx: &mut App| {
             workspace
                 .update(cx, |workspace, cx| {
+                    if let Some(target_path) = target_path.as_ref() {
+                        let worktree_id = workspace
+                            .project()
+                            .read(cx)
+                            .find_worktree(target_path, cx)
+                            .map(|(worktree, _)| worktree.read(cx).id());
+                        if let Some(worktree_id) = worktree_id {
+                            workspace.project().update(cx, |project, cx| {
+                                project.set_active_worktree(worktree_id, cx);
+                            });
+                        }
+                    }
                     run_project_tests(workspace, &test_projects, debug, window, cx)
                 })
                 .log_err();
@@ -1410,6 +1424,13 @@ fn test_entries(
         menu = menu.entry("Debug Tests", None, run(true));
     }
     menu.separator()
+}
+
+fn target_root_path(target: Option<&BuildTarget>) -> Option<PathBuf> {
+    match target? {
+        BuildTarget::Solution(path) | BuildTarget::Project(path) => Some(path.clone()),
+        BuildTarget::Folder { solution, .. } => Some(solution.clone()),
+    }
 }
 
 /// Appends the entries of the build actions to the stock menu of a row that has a worktree
@@ -1427,7 +1448,13 @@ pub fn extend_row_menu(
         }
         (RowRole::Project { .. }, Some(target @ BuildTarget::Project(project_file))) => {
             let menu = build_menu_group(menu, target).separator();
-            let menu = test_entries(menu, &row.test_projects, true, &workspace);
+            let menu = test_entries(
+                menu,
+                &row.test_projects,
+                true,
+                &workspace,
+                target_root_path(row.target.as_ref()),
+            );
             let project_file_for_open = project_file.clone();
             let project_file_for_ns = project_file.clone();
             let workspace_for_open = workspace.clone();
@@ -1507,12 +1534,24 @@ pub fn virtual_row_menu(
             if row.test_projects.is_empty() {
                 menu
             } else {
-                test_entries(menu.separator(), &row.test_projects, false, &workspace)
+                test_entries(
+                    menu.separator(),
+                    &row.test_projects,
+                    false,
+                    &workspace,
+                    target_root_path(row.target.as_ref()),
+                )
             }
         }
         (RowRole::Project { .. }, Some(target @ BuildTarget::Project(project_file))) => {
             let menu = build_menu_group(menu, target).separator();
-            let menu = test_entries(menu, &row.test_projects, true, &workspace);
+            let menu = test_entries(
+                menu,
+                &row.test_projects,
+                true,
+                &workspace,
+                target_root_path(row.target.as_ref()),
+            );
             let open = project_file.clone();
             let reveal = project_file.clone();
             let copy = project_file.clone();
@@ -1541,6 +1580,58 @@ pub fn solution_icon(solution_file: &str, cx: &App) -> Option<SharedString> {
 
 pub fn project_icon(project_file_name: &str, cx: &App) -> Option<SharedString> {
     FileIcons::get_icon(Path::new(project_file_name), cx)
+}
+
+/// Returns visible worktrees with the project's active worktree ordered first, followed by the
+/// remaining visible worktrees without duplicates.
+pub(crate) fn ordered_visible_worktrees(
+    project: &Project,
+    cx: &App,
+) -> Vec<Entity<worktree::Worktree>> {
+    let mut ordered = Vec::new();
+    let active_id = project.active_worktree(cx).map(|worktree| {
+        let id = worktree.read(cx).id();
+        ordered.push(worktree);
+        id
+    });
+    for worktree in project.visible_worktrees(cx) {
+        if active_id != Some(worktree.read(cx).id()) {
+            ordered.push(worktree);
+        }
+    }
+    ordered
+}
+
+/// Returns the active visible worktree if it is a .NET directory, or the first visible .NET
+/// worktree otherwise.
+pub(crate) fn active_dotnet_worktree(
+    project: &Project,
+    cx: &App,
+) -> Option<Entity<worktree::Worktree>> {
+    ordered_visible_worktrees(project, cx)
+        .into_iter()
+        .find(|worktree| {
+            let snapshot = worktree.read(cx).snapshot();
+            dotnet::is_dotnet_directory(&root_file_names(&snapshot))
+        })
+}
+
+/// Returns the active visible worktree (or first visible fallback) that has solution files.
+pub(crate) fn active_solution_worktree(
+    project: &Project,
+    cx: &App,
+) -> Option<(WorktreeId, Snapshot, Vec<String>)> {
+    ordered_visible_worktrees(project, cx)
+        .into_iter()
+        .find_map(|worktree| {
+            let worktree = worktree.read(cx);
+            let snapshot = worktree.snapshot();
+            let files: Vec<String> = find_solution_files(&root_file_names(&snapshot))
+                .into_iter()
+                .map(str::to_string)
+                .collect();
+            (!files.is_empty()).then(|| (worktree.id(), snapshot, files))
+        })
 }
 
 /// Opens a project file in the editor without going through the panel's `OpenedEntry` event.

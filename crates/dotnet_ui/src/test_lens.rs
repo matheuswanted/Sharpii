@@ -6,9 +6,7 @@ use dotnet::{
     SourcePosition, SourceSymbol, SourceSymbolKind, TestTarget, nearest_project,
     test_target_in_syntax_tree, test_target_with_row,
 };
-use editor::{
-    ClientCommandRequest, ContextMenuRequest, CustomContextMenuEntry, Editor,
-};
+use editor::{ClientCommandRequest, ContextMenuRequest, CustomContextMenuEntry, Editor};
 use gpui::{Action as _, App, AsyncWindowContext, Context, Entity, SharedString, Window};
 use language::{Buffer, SymbolKind};
 use project::{DocumentSymbol, Project, WorktreeId};
@@ -170,11 +168,23 @@ pub(crate) fn reveal_in_tests_panel(
             workspace.update_in(cx, |workspace, window, cx| {
                 let resolved =
                     resolve_test_run(workspace, buffer.read(cx), position, &symbols, cx)?;
+                let should_switch = workspace.project().read(cx).active_worktree_id(cx)
+                    != Some(resolved.worktree_id);
+                if should_switch {
+                    workspace.project().update(cx, |project, cx| {
+                        project.set_active_worktree(resolved.worktree_id, cx);
+                    });
+                }
                 let panel = workspace
                     .panel::<TestPanel>(cx)
                     .context("The test explorer is not set up")?;
                 let key = resolved.key();
-                let found = panel.update(cx, |panel, cx| panel.reveal(&key, window, cx));
+                let found = panel.update(cx, |panel, cx| {
+                    if should_switch {
+                        panel.sync_active_solution(cx);
+                    }
+                    panel.reveal(&key, window, cx)
+                });
                 if found {
                     workspace.focus_panel::<TestPanel>(window, cx);
                 } else {
@@ -239,10 +249,18 @@ async fn execute_resolved_test(
         cx.update(|_, cx| installed_debug_adapter(cx))??;
     }
     Workspace::save_for_task(&workspace.downgrade(), SaveStrategy::All, cx).await;
+    workspace.update(cx, |workspace, cx| {
+        if workspace.project().read(cx).active_worktree_id(cx) != Some(resolved.worktree_id) {
+            workspace.project().update(cx, |project, cx| {
+                project.set_active_worktree(resolved.worktree_id, cx);
+            });
+        }
+    });
     let panel = workspace
         .read_with(cx, |workspace, cx| workspace.panel::<TestPanel>(cx))
         .context("The test explorer is not set up")?;
     panel.update_in(cx, |panel, window, cx| {
+        panel.sync_active_solution(cx);
         let key = resolved.key();
         panel.note_anchor(resolved.file, resolved.row, key, cx);
         panel.start_run(
@@ -298,7 +316,6 @@ struct ResolvedTest {
     target: TestTarget,
     /// The project file relative to the worktree, `/` separators: how the Tests panel names it.
     project: String,
-    #[allow(dead_code)]
     worktree_id: WorktreeId,
     /// The file the lens is in and the row of the test's name in it.
     file: PathBuf,

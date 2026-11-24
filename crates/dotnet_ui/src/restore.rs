@@ -13,8 +13,9 @@ use serde::{Deserialize, Serialize};
 use util::ResultExt as _;
 use workspace::{Workspace, notifications::NotificationId};
 
-use crate::build_problems::{
-    BuildTarget, ToastAction, dismiss_toast, output_for_workspace, show_toast,
+use crate::{
+    build_problems::{BuildTarget, ToastAction, dismiss_toast, output_for_workspace, show_toast},
+    solution_view::active_dotnet_worktree,
 };
 
 pub(crate) const ROSLYN_SERVER_NAME: &str = "roslyn";
@@ -189,12 +190,25 @@ impl Restorer {
         if servers.is_empty() {
             return self.say("The C# language server (roslyn) is not running.", cx);
         }
+        let root_filter = if only.is_none() {
+            let project = self.project.read(cx);
+            (project.visible_worktrees(cx).count() > 1)
+                .then(|| active_dotnet_worktree(project, cx))
+                .flatten()
+                .map(|worktree| worktree.read(cx).abs_path().to_path_buf())
+        } else {
+            None
+        };
         self.running = true;
         let output = output_for_workspace(&self.workspace, cx);
         if let Some(output) = &output {
             let scope = match &only {
                 Some(paths) if !paths.is_empty() => paths.join(", "),
-                _ => "all solution projects".to_string(),
+                _ => root_filter
+                    .as_ref()
+                    .and_then(|root| root.file_name())
+                    .map(|name| format!("{} projects", name.to_string_lossy()))
+                    .unwrap_or_else(|| "all solution projects".to_string()),
             };
             output.update(cx, |output, cx| {
                 output.begin_run(
@@ -224,7 +238,7 @@ impl Restorer {
             let mut restored = false;
             let mut error = None;
             for server in servers {
-                match restore(server, only.as_deref()).await {
+                match restore(server, only.as_deref(), root_filter.as_deref()).await {
                     Ok(RestoreOutcome::Restored) => restored = true,
                     Ok(RestoreOutcome::NothingToRestore) => {}
                     Ok(RestoreOutcome::Failed) => failed = true,
@@ -285,13 +299,26 @@ pub(crate) fn roslyn_servers(project: &Project, cx: &App) -> Vec<Arc<LanguageSer
 
 /// The project files are poked only after the restore succeeded: reloading after a failed restore
 /// would load the same stale state.
-async fn restore(server: Arc<LanguageServer>, only: Option<&[String]>) -> Result<RestoreOutcome> {
+async fn restore(
+    server: Arc<LanguageServer>,
+    only: Option<&[String]>,
+    root_filter: Option<&Path>,
+) -> Result<RestoreOutcome> {
     let mut projects = server
         .request::<RestorableProjects>((), Duration::from_secs(60))
         .await
         .into_response()?;
     if let Some(only) = only {
         projects.retain(|project| only.contains(project));
+    } else if let Some(root) = root_filter {
+        let matching: Vec<String> = projects
+            .iter()
+            .filter(|project| Path::new(project.as_str()).starts_with(root))
+            .cloned()
+            .collect();
+        if !matching.is_empty() {
+            projects = matching;
+        }
     }
     if projects.is_empty() {
         return Ok(RestoreOutcome::NothingToRestore);

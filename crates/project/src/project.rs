@@ -37,7 +37,8 @@ use itertools::{Either, Itertools};
 
 use crate::{
     bookmark_store::BookmarkStore,
-    git_store::GitStore,
+    // dotnet-fork:
+    git_store::{GitStore, GitStoreEvent},
     lsp_store::{SymbolLocation, log_store::LogKind},
     project_search::SearchResultsHandle,
     trusted_worktrees::{PathTrust, TrustedWorktrees},
@@ -217,6 +218,8 @@ pub enum ProjectHost<'a> {
 /// Can be either local (for the project opened on the same host) or remote.(for collab projects, browsed by multiple remote users).
 pub struct Project {
     active_entry: Option<ProjectEntryId>,
+    // dotnet-fork:
+    active_worktree: Option<WorktreeId>,
     buffer_ordered_messages_tx: mpsc::UnboundedSender<BufferOrderedMessage>,
     languages: Arc<LanguageRegistry>,
     dap_store: Entity<DapStore>,
@@ -370,6 +373,8 @@ pub enum Event {
     LanguageServerShowDocument(LanguageServerShowDocumentRequest),
     LanguageNotFound(Entity<Buffer>),
     ActiveEntryChanged(Option<ProjectEntryId>),
+    // dotnet-fork:
+    ActiveWorktreeChanged(Option<WorktreeId>),
     ActivateProjectPanel,
     WorktreeAdded(WorktreeId),
     WorktreeOrderChanged,
@@ -1411,6 +1416,8 @@ impl Project {
             });
             cx.subscribe(&settings_observer, Self::on_settings_observer_event)
                 .detach();
+            // dotnet-fork:
+            cx.subscribe(&git_store, Self::on_git_store_event).detach();
 
             let lsp_store = cx.new(|cx| {
                 LspStore::new_local(
@@ -1457,6 +1464,8 @@ impl Project {
                 client_subscriptions: Vec::new(),
                 _subscriptions: vec![cx.on_release(Self::release)],
                 active_entry: None,
+                // dotnet-fork:
+                active_worktree: None,
                 snippets,
                 languages,
                 collab_client: client,
@@ -1658,6 +1667,8 @@ impl Project {
             });
             cx.subscribe(&settings_observer, Self::on_settings_observer_event)
                 .detach();
+            // dotnet-fork:
+            cx.subscribe(&git_store, Self::on_git_store_event).detach();
 
             let agent_server_store = cx.new(|_| {
                 AgentServerStore::remote(
@@ -1705,6 +1716,8 @@ impl Project {
                     }),
                 ],
                 active_entry: None,
+                // dotnet-fork:
+                active_worktree: None,
                 snippets,
                 languages,
                 collab_client: client,
@@ -1973,8 +1986,12 @@ impl Project {
             cx.subscribe(&lsp_store, Self::on_lsp_store_event).detach();
             cx.subscribe(&settings_observer, Self::on_settings_observer_event)
                 .detach();
+            // dotnet-fork:
+            cx.subscribe(&git_store, Self::on_git_store_event).detach();
 
             cx.subscribe(&dap_store, Self::on_dap_store_event).detach();
+            // dotnet-fork:
+            cx.subscribe(&git_store, Self::on_git_store_event).detach();
 
             let mut project = Self {
                 buffer_ordered_messages_tx: tx,
@@ -1984,6 +2001,8 @@ impl Project {
                 lsp_store: lsp_store.clone(),
                 context_server_store,
                 active_entry: None,
+                // dotnet-fork:
+                active_worktree: None,
                 collaborators: Default::default(),
                 join_project_response_message_id: response.message_id,
                 languages,
@@ -4069,6 +4088,12 @@ impl Project {
                 self.emit_group_key_changed_if_needed(cx);
             }
             WorktreeStoreEvent::WorktreeRemoved(_, id) => {
+                // dotnet-fork:
+                if self.active_worktree == Some(*id) {
+                    self.active_worktree = None;
+                    let next_active = self.active_worktree_id(cx);
+                    cx.emit(Event::ActiveWorktreeChanged(next_active));
+                }
                 cx.emit(Event::WorktreeRemoved(*id));
                 self.emit_group_key_changed_if_needed(cx);
             }
@@ -5554,6 +5579,94 @@ impl Project {
             });
             cx.emit(Event::ActiveEntryChanged(new_active_entry));
         }
+    }
+
+    // dotnet-fork:
+    fn on_git_store_event(
+        &mut self,
+        _: Entity<GitStore>,
+        event: &GitStoreEvent,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(event, GitStoreEvent::ActiveRepositoryChanged(_)) {
+            return;
+        }
+        let Some(repo) = self.active_repository(cx) else {
+            return;
+        };
+        let repo_path = repo.read(cx).work_directory_abs_path.clone();
+        if let Some(current_id) = self.active_worktree
+            && let Some(current_worktree) = self
+                .visible_worktrees(cx)
+                .find(|worktree| worktree.read(cx).id() == current_id)
+        {
+            let current_path = current_worktree.read(cx).abs_path();
+            if current_path == repo_path || current_path.starts_with(repo_path.as_ref()) {
+                return;
+            }
+        }
+        let matching_id = self
+            .visible_worktrees(cx)
+            .find(|worktree| {
+                let worktree_path = worktree.read(cx).abs_path();
+                worktree_path == repo_path || worktree_path.starts_with(repo_path.as_ref())
+            })
+            .map(|matching| matching.read(cx).id());
+        if let Some(matching_id) = matching_id {
+            if self.active_worktree != Some(matching_id) {
+                self.active_worktree = Some(matching_id);
+                cx.emit(Event::ActiveWorktreeChanged(Some(matching_id)));
+            }
+        }
+    }
+
+    /// Selects the active visible worktree (used by the top-left folder switcher and .NET panes)
+    /// and synchronizes the active git repository to match it.
+    // dotnet-fork:
+    pub fn set_active_worktree(&mut self, worktree_id: WorktreeId, cx: &mut Context<Self>) {
+        if !self
+            .visible_worktrees(cx)
+            .any(|worktree| worktree.read(cx).id() == worktree_id)
+        {
+            return;
+        }
+        if self.active_worktree != Some(worktree_id) {
+            self.active_worktree = Some(worktree_id);
+            cx.emit(Event::ActiveWorktreeChanged(Some(worktree_id)));
+        }
+        self.git_store.update(cx, |git_store, cx| {
+            git_store.set_active_repo_for_worktree(worktree_id, cx);
+        });
+    }
+
+    /// Returns the currently active visible worktree, preferring explicit worktree selection,
+    /// then the worktree owning the active git repository, then the first visible worktree.
+    // dotnet-fork:
+    pub fn active_worktree(&self, cx: &App) -> Option<Entity<Worktree>> {
+        if let Some(active_id) = self.active_worktree
+            && let Some(worktree) = self
+                .visible_worktrees(cx)
+                .find(|worktree| worktree.read(cx).id() == active_id)
+        {
+            return Some(worktree);
+        }
+        if let Some(repo) = self.active_repository(cx) {
+            let repo_path = &repo.read(cx).work_directory_abs_path;
+            if let Some(worktree) = self.visible_worktrees(cx).find(|worktree| {
+                let worktree_path = worktree.read(cx).abs_path();
+                worktree_path == *repo_path || worktree_path.starts_with(repo_path.as_ref())
+            }) {
+                return Some(worktree);
+            }
+        }
+        self.visible_worktrees(cx).next()
+    }
+
+    /// Returns the [`WorktreeId`] of the currently active visible worktree.
+    // dotnet-fork:
+    pub fn active_worktree_id(&self, cx: &App) -> Option<WorktreeId> {
+        self.active_worktree(cx)
+            .map(|worktree| worktree.read(cx).id())
     }
 
     pub fn language_servers_running_disk_based_diagnostics<'a>(
@@ -7666,5 +7779,91 @@ mod debug_hover_expression_tests {
             hovered_debug_expression(&snapshot, item_pos).map(|(expr, _)| expr),
             Some("item".to_string())
         );
+    }
+}
+
+// dotnet-fork:
+#[cfg(test)]
+mod active_worktree_tests {
+    use super::*;
+    use gpui::TestAppContext;
+    use serde_json::json;
+    use std::path::Path;
+    use std::sync::{Arc, Mutex};
+    use util::path;
+
+    #[gpui::test]
+    async fn test_active_worktree_selection_and_removal(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings_store = SettingsStore::test(cx);
+            cx.set_global(settings_store);
+        });
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            path!("/solutions"),
+            json!({
+                "First": {
+                    ".git": {},
+                    "First.sln": ""
+                },
+                "Second": {
+                    "Second.sln": ""
+                }
+            }),
+        )
+        .await;
+
+        let project = Project::test(
+            fs.clone(),
+            [
+                Path::new(path!("/solutions/First")),
+                Path::new(path!("/solutions/Second")),
+            ],
+            cx,
+        )
+        .await;
+        cx.run_until_parked();
+
+        let (wt1, wt2) = project.read_with(cx, |project, cx| {
+            let mut worktrees = project.visible_worktrees(cx);
+            let first = worktrees.next().expect("first worktree").read(cx).id();
+            let second = worktrees.next().expect("second worktree").read(cx).id();
+            (first, second)
+        });
+
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let recorded = events.clone();
+        let _subscription = cx.update(|cx| {
+            cx.subscribe(&project, move |_, event, _| {
+                if let Event::ActiveWorktreeChanged(id) = event {
+                    recorded.lock().unwrap().push(*id);
+                }
+            })
+        });
+
+        // Default falls back to the first visible worktree.
+        assert_eq!(
+            project.read_with(cx, |project, cx| project.active_worktree_id(cx)),
+            Some(wt1)
+        );
+
+        // Selecting a folder without its own git repo still switches active_worktree cleanly.
+        project.update(cx, |project, cx| project.set_active_worktree(wt2, cx));
+        assert_eq!(
+            project.read_with(cx, |project, cx| project.active_worktree_id(cx)),
+            Some(wt2)
+        );
+        assert_eq!(*events.lock().unwrap(), vec![Some(wt2)]);
+
+        // Removing the selected worktree clears the stale selection and falls back to wt1.
+        project.update(cx, |project, cx| {
+            project.remove_worktree(wt2, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            project.read_with(cx, |project, cx| project.active_worktree_id(cx)),
+            Some(wt1)
+        );
+        assert_eq!(*events.lock().unwrap(), vec![Some(wt2), Some(wt1)]);
     }
 }

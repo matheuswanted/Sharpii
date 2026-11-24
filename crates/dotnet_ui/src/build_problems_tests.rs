@@ -2994,3 +2994,140 @@ async fn build_problems_panel_groups_filters_and_navigates_on_activation(cx: &mu
     });
     assert_eq!(active_title.as_deref(), Some("Greeter.cs"));
 }
+
+#[gpui::test]
+async fn build_solution_and_problems_panel_follow_active_worktree(cx: &mut TestAppContext) {
+    let second_log = "\
+  /second/App2/Program.cs(1,1): warning CS0219: Unused in second [/second/App2/App2.csproj]\n";
+    let (harness, cx) = setup(
+        cx,
+        vec![Script::both(), Script::of(second_log, 0), Script::both()],
+    )
+    .await;
+
+    harness
+        .fs
+        .insert_tree(
+            "/second",
+            json!({
+                "Second.slnx": "<Solution><Project Path=\"App2/App2.csproj\" /></Solution>",
+                "App2": {
+                    "App2.csproj": "<Project Sdk=\"Microsoft.NET.Sdk\"></Project>",
+                    "Program.cs": "class SecondProgram {}",
+                },
+            }),
+        )
+        .await;
+    let second_wt = harness
+        .project
+        .update(cx, |project, cx| {
+            project.find_or_create_worktree(std::path::Path::new("/second"), true, cx)
+        })
+        .await
+        .expect("add second worktree")
+        .0;
+    let wt2 = second_wt.read_with(cx, |wt, _| wt.id());
+    let wt1 = harness.project.read_with(cx, |project, cx| {
+        project
+            .visible_worktrees(cx)
+            .find(|wt| wt.read(cx).id() != wt2)
+            .expect("first worktree")
+            .read(cx)
+            .id()
+    });
+
+    let load_task = harness.workspace.update_in(cx, |workspace, window, cx| {
+        crate::build_problems_panel::BuildProblemsPanel::load(
+            workspace.weak_handle(),
+            window.to_async(cx),
+        )
+    });
+    let panel = load_task.await.expect("load panel");
+    harness.workspace.update_in(cx, |workspace, window, cx| {
+        workspace.add_panel(panel.clone(), window, cx);
+    });
+    cx.run_until_parked();
+
+    // 1. Build first solution.
+    harness.build(cx);
+    cx.run_until_parked();
+    assert_eq!(harness.launched().len(), 1);
+    assert!(
+        harness.launched()[0]
+            .arguments
+            .iter()
+            .any(|arg| arg == "/root/App.slnx")
+    );
+    assert!(
+        panel.update(cx, |panel, cx| panel.rows(cx).iter().any(|row| {
+            matches!(
+                &row.kind,
+                crate::build_problems_panel::ProblemRowKind::Project { title, .. }
+                    if title.as_ref() == "Lib"
+            )
+        }))
+    );
+
+    // 2. Switch top-left folder to wt2: panel hides Solution 1's problems until Solution 2 is built.
+    harness.project.update(cx, |project, cx| {
+        project.set_active_worktree(wt2, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(panel.update(cx, |panel, cx| panel.rows(cx).len()), 0);
+
+    // 3. BuildSolution now builds /second/Second.slnx and populates Solution 2 diagnostics.
+    harness.build(cx);
+    cx.run_until_parked();
+    assert_eq!(harness.launched().len(), 2);
+    assert!(
+        harness.launched()[1]
+            .arguments
+            .iter()
+            .any(|arg| arg == "/second/Second.slnx")
+    );
+    let second_rows: Vec<String> = panel.update(cx, |panel, cx| {
+        panel
+            .rows(cx)
+            .iter()
+            .filter_map(|row| match &row.kind {
+                crate::build_problems_panel::ProblemRowKind::Project { title, .. } => {
+                    Some(title.to_string())
+                }
+                _ => None,
+            })
+            .collect()
+    });
+    assert_eq!(second_rows, vec!["App2".to_string()]);
+
+    // 4. Switch back to wt1: Solution 1 diagnostics are still preserved and Rebuild targets Solution 1.
+    harness.project.update(cx, |project, cx| {
+        project.set_active_worktree(wt1, cx);
+    });
+    cx.run_until_parked();
+    let first_rows: Vec<String> = panel.update(cx, |panel, cx| {
+        panel
+            .rows(cx)
+            .iter()
+            .filter_map(|row| match &row.kind {
+                crate::build_problems_panel::ProblemRowKind::Project { title, .. } => {
+                    Some(title.to_string())
+                }
+                _ => None,
+            })
+            .collect()
+    });
+    assert_eq!(first_rows, vec!["Lib".to_string(), "Syntax".to_string()]);
+
+    let problems = cx.read(|cx| cx.global::<TestProblems>().0[0].clone());
+    problems.update(cx, |problems, cx| {
+        problems.rebuild_last_or_solution(None, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(harness.launched().len(), 3);
+    assert!(
+        harness.launched()[2]
+            .arguments
+            .iter()
+            .any(|arg| arg == "/root/App.slnx")
+    );
+}

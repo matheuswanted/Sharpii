@@ -4490,9 +4490,7 @@ async fn debug_tests_of_a_project_starts_the_debugger(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn repeat_run_without_edits_uses_no_build_until_source_edit(
-    cx: &mut TestAppContext,
-) {
+async fn repeat_run_without_edits_uses_no_build_until_source_edit(cx: &mut TestAppContext) {
     let make_run = || {
         Script {
             lines: progress_lines(PHONE_CONSOLE, 13),
@@ -4518,13 +4516,21 @@ async fn repeat_run_without_edits_uses_no_build_until_source_edit(
     harness.run_selection(&phone_class(), false, cx);
     let launched_after_first = harness.launched();
     assert_eq!(launched_after_first.len(), 3);
-    assert!(!launched_after_first[1].arguments.contains(&"--no-build".to_string()));
+    assert!(
+        !launched_after_first[1]
+            .arguments
+            .contains(&"--no-build".to_string())
+    );
 
     // 2nd run with no edits uses `--no-build`.
     harness.run_selection(&phone_class(), false, cx);
     let launched_after_second = harness.launched();
     assert_eq!(launched_after_second.len(), 5);
-    assert!(launched_after_second[3].arguments.contains(&"--no-build".to_string()));
+    assert!(
+        launched_after_second[3]
+            .arguments
+            .contains(&"--no-build".to_string())
+    );
 
     // Dirtying an opened .cs buffer invalidates `built_projects` so 3rd run builds again.
     let cs_path = harness
@@ -4546,7 +4552,11 @@ async fn repeat_run_without_edits_uses_no_build_until_source_edit(
     harness.run_selection(&phone_class(), false, cx);
     let launched_after_edit = harness.launched();
     assert_eq!(launched_after_edit.len(), 7);
-    assert!(!launched_after_edit[5].arguments.contains(&"--no-build".to_string()));
+    assert!(
+        !launched_after_edit[5]
+            .arguments
+            .contains(&"--no-build".to_string())
+    );
 }
 
 #[gpui::test]
@@ -4590,7 +4600,11 @@ async fn fresh_assets_use_no_restore_and_netsdk1004_retries_with_full_restore(
 
     harness.run_selection(&phone_class(), false, cx);
     let launched = harness.launched();
-    assert_eq!(launched.len(), 4, "list, --no-restore attempt, full retry, relist");
+    assert_eq!(
+        launched.len(),
+        4,
+        "list, --no-restore attempt, full retry, relist"
+    );
     assert!(launched[1].arguments.contains(&"--no-restore".to_string()));
     assert!(!launched[2].arguments.contains(&"--no-restore".to_string()));
     assert!(!launched[2].arguments.contains(&"--no-build".to_string()));
@@ -4694,7 +4708,10 @@ async fn narrow_panel_marks_long_test_names_truncated_for_hover_tooltip(cx: &mut
         ),
     };
     let row_index = harness.panel.update_in(cx, |panel, window, cx| {
-        assert!(panel.reveal(&long_method, window, cx), "long method revealed");
+        assert!(
+            panel.reveal(&long_method, window, cx),
+            "long method revealed"
+        );
         panel.ensure_rows(cx);
         panel
             .rows
@@ -4711,6 +4728,90 @@ async fn narrow_panel_marks_long_test_names_truncated_for_hover_tooltip(cx: &mut
         Some(true),
         "canvas measured long method label truncation for visible row {row_index}"
     );
+}
+
+#[gpui::test]
+async fn switches_solution_when_active_worktree_changes(cx: &mut TestAppContext) {
+    let second_solution =
+        "<Solution><Project Path=\"tests/SecondTests/SecondTests.csproj\" /></Solution>";
+    let (harness, cx) = setup_open(cx, vec![Script::printing(UNIT_LIST)]).await;
+    harness
+        .fs
+        .insert_tree(
+            path!("/second"),
+            json!({
+                "Second.slnx": second_solution,
+                "tests": {
+                    "SecondTests": {
+                        "SecondTests.csproj": TEST_PROJECT,
+                        "SecondTests.cs": "public class SecondTests {}"
+                    }
+                }
+            }),
+        )
+        .await;
+    let second_task = harness.project.update(cx, |project, cx| {
+        project.find_or_create_worktree(std::path::Path::new(path!("/second")), true, cx)
+    });
+    let (second_wt, _) = second_task.await.expect("add second solution worktree");
+    let wt2 = second_wt.read_with(cx, |worktree, _| worktree.id());
+    let wt1 = harness.project.read_with(cx, |project, cx| {
+        project
+            .visible_worktrees(cx)
+            .find(|wt| wt.read(cx).id() != wt2)
+            .expect("first worktree")
+            .read(cx)
+            .id()
+    });
+    cx.run_until_parked();
+
+    harness.panel.read_with(cx, |panel, _| {
+        let solution = panel.solution.as_ref().expect("first solution loaded");
+        assert_eq!(solution.worktree_id, wt1);
+        assert_eq!(solution.solution_file, "App.slnx");
+    });
+
+    harness
+        .launcher
+        .scripts
+        .lock()
+        .unwrap()
+        .push_back(Script::printing("<TestRun />"));
+    harness.project.update(cx, |project, cx| {
+        project.set_active_worktree(wt2, cx);
+    });
+    cx.run_until_parked();
+
+    harness.panel.read_with(cx, |panel, _| {
+        let solution = panel.solution.as_ref().expect("second solution loaded");
+        assert_eq!(solution.worktree_id, wt2);
+        assert_eq!(solution.solution_file, "Second.slnx");
+        assert_eq!(
+            solution
+                .projects
+                .iter()
+                .map(|entry| entry.path.as_str())
+                .collect::<Vec<_>>(),
+            vec!["tests/SecondTests/SecondTests.csproj"]
+        );
+    });
+
+    harness
+        .launcher
+        .scripts
+        .lock()
+        .unwrap()
+        .push_back(Script::printing(UNIT_LIST));
+    harness.project.update(cx, |project, cx| {
+        project.set_active_worktree(wt1, cx);
+    });
+    cx.run_until_parked();
+
+    harness.panel.read_with(cx, |panel, _| {
+        let solution = panel.solution.as_ref().expect("switched back to first");
+        assert_eq!(solution.worktree_id, wt1);
+        assert_eq!(solution.solution_file, "App.slnx");
+    });
 }
 
 #[path = "test_source_discovery_tests.rs"]

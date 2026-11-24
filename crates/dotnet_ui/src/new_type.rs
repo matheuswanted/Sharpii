@@ -150,7 +150,7 @@ fn resolve_target_context(
 
     let resolved = resolved_from_explicit
         .or_else(|| resolve_from_active_editor(workspace, project_ref, cx))
-        .or_else(|| resolve_from_first_worktree(project_ref, cx))?;
+        .or_else(|| resolve_from_active_worktree(project_ref, cx))?;
 
     let (worktree_id, worktree_abs, target_dir_rel) = resolved;
     let worktree = project_ref.worktree_for_id(worktree_id, cx)?;
@@ -254,6 +254,11 @@ fn resolve_from_active_editor(
     let buffer = editor.read(cx).buffer().read(cx).as_singleton()?;
     let file = buffer.read(cx).file()?;
     let worktree_id = file.worktree_id(cx);
+    if let Some(active_worktree_id) = project.active_worktree_id(cx)
+        && active_worktree_id != worktree_id
+    {
+        return None;
+    }
     let worktree = project.worktree_for_id(worktree_id, cx)?;
     let worktree_abs = worktree.read(cx).snapshot().abs_path().to_path_buf();
     let target_dir_rel = file
@@ -264,11 +269,13 @@ fn resolve_from_active_editor(
     Some((worktree_id, worktree_abs, target_dir_rel))
 }
 
-fn resolve_from_first_worktree(
+fn resolve_from_active_worktree(
     project: &Project,
     cx: &App,
 ) -> Option<(WorktreeId, PathBuf, String)> {
-    let worktree = project.visible_worktrees(cx).next()?;
+    let worktree = project
+        .active_worktree(cx)
+        .or_else(|| project.visible_worktrees(cx).next())?;
     let worktree_ref = worktree.read(cx);
     let worktree_id = worktree_ref.id();
     let worktree_abs = worktree_ref.snapshot().abs_path().to_path_buf();
