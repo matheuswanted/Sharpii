@@ -1057,3 +1057,63 @@ async fn the_palette_debug_profile_reaches_the_launcher_of_the_selected_project(
         "exactly one toast: the adapter is not installed in this workspace"
     );
 }
+
+#[gpui::test]
+async fn toggle_solution_view_follows_active_worktree_across_multiple_solutions(
+    cx: &mut TestAppContext,
+) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(path!("/first"), solution_tree()).await;
+    fs.insert_tree(path!("/second"), solution_tree()).await;
+    let project = Project::test(
+        fs,
+        [Path::new(path!("/first")), Path::new(path!("/second"))],
+        cx,
+    )
+    .await;
+    let window = cx.open_window(size(px(800.), px(600.)), |window, cx| {
+        MultiWorkspace::test_new(project.clone(), window, cx)
+    });
+    let workspace = window
+        .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+        .expect("window is open");
+    let window = AnyWindowHandle::from(window);
+    let panel = new_panel(&workspace, window, cx);
+    let setup = Setup {
+        workspace,
+        panel: panel.clone(),
+        worktree_id: project.read_with(cx, |project, cx| {
+            project.visible_worktrees(cx).next().unwrap().read(cx).id()
+        }),
+    };
+    dock_panel(&setup, window, cx);
+    cx.run_until_parked();
+
+    let cx = &mut VisualTestContext::from_window(window, cx);
+    let wt2 = project.read_with(cx, |project, cx| {
+        project.visible_worktrees(cx).nth(1).unwrap().read(cx).id()
+    });
+    project.update(cx, |project, cx| {
+        project.set_active_worktree(wt2, cx);
+    });
+    cx.run_until_parked();
+
+    cx.dispatch_action(dotnet_ui::ToggleSolutionView);
+    cx.run_until_parked();
+
+    panel.read_with(cx, |panel, _| {
+        assert!(
+            panel.solution_view.choice(setup.worktree_id).is_none(),
+            "inactive first solution stays in file-system view"
+        );
+        assert_eq!(
+            panel
+                .solution_view
+                .choice(wt2)
+                .map(|choice| choice.solution_file.as_str()),
+            Some("App.slnx"),
+            "active second solution toggled to solution view"
+        );
+    });
+}

@@ -12,8 +12,8 @@ use collections::{HashMap, HashSet};
 use dotnet::{
     BuildCommand, BuildDiagnostic, BuildOutcome, BuildPosition, BuildReport, BuildSeverity,
     FileProblems, build_command_arguments, build_report, build_summary, classify_output,
-    clean_summary, effective_solution, find_solution_files, is_dotnet_directory, is_project_file,
-    merge_incremental, nearest_project, parse_build_output, parse_built_outputs,
+    clean_summary, effective_solution, is_dotnet_directory, is_project_file, merge_incremental,
+    nearest_project, parse_build_output, parse_built_outputs,
 };
 use fs::{Fs, MTime};
 use futures::StreamExt as _;
@@ -34,7 +34,9 @@ use crate::{
     build_output_pane::{BuildOutputPane, ShowBuildOutput},
     build_problems_panel::{BuildProblemsPanel, ToggleBuildProblemsFocus},
     restore::{Restorer, restore_paths},
-    solution_view::{root_file_names, stored_solution_file},
+    solution_view::{
+        active_dotnet_worktree, active_solution_worktree, root_file_names, stored_solution_file,
+    },
     test_runner::{DotnetInvocation, ProcessEvent, TestLauncher, project_environment},
 };
 
@@ -363,13 +365,15 @@ pub(crate) struct BuildProblems {
     /// merge. An incremental build only prints the diagnostics of the projects it compiled, so
     /// what the others had stays here.
     known: Vec<BuildDiagnostic>,
-    /// Unattached errors without a project suffix, kept so the Build Problems panel shows them too.
-    unattached_errors: Vec<BuildDiagnostic>,
+    /// Unattached errors without a project suffix per root, kept so the Build Problems panel shows them too.
+    unattached_errors_by_root: HashMap<PathBuf, Vec<BuildDiagnostic>>,
     /// Open buffers with unsaved edits hidden until saved or rebuilt.
     hidden_files: HashSet<PathBuf>,
-    last_target: Option<BuildTarget>,
-    last_directory: Option<String>,
-    last_summary: Option<String>,
+    last_target_by_root: HashMap<PathBuf, BuildTarget>,
+    last_directory_by_root: HashMap<PathBuf, String>,
+    last_summary_by_root: HashMap<PathBuf, String>,
+    last_started_root: Option<PathBuf>,
+    last_fallback_root: Option<PathBuf>,
     last_succeeded: Option<bool>,
     /// Output assembly -> its modification time at the end of the last build that named it. The
     /// keys are looked at when the next build starts; the values are what `classify_output`
@@ -383,10 +387,19 @@ pub(crate) struct BuildProblems {
 
 impl EventEmitter<BuildProblemsEvent> for BuildProblems {}
 
+fn diagnostic_belongs_to_root(diagnostic: &BuildDiagnostic, root: &Path) -> bool {
+    Path::new(&diagnostic.file).starts_with(root)
+        || diagnostic
+            .project
+            .as_deref()
+            .is_some_and(|project| Path::new(project).starts_with(root))
+}
+
 /// Everything `finish` needs from a run.
 struct FinishedBuild {
     command: BuildCommand,
     target: BuildTarget,
+    target_root: PathBuf,
     current: Vec<BuildDiagnostic>,
     outputs: Vec<dotnet::BuiltOutput>,
     exit_code: Option<i32>,
@@ -431,11 +444,13 @@ impl BuildProblems {
             published: HashMap::default(),
             stamps: HashMap::default(),
             known: Vec::new(),
-            unattached_errors: Vec::new(),
+            unattached_errors_by_root: HashMap::default(),
             hidden_files: HashSet::default(),
-            last_target: None,
-            last_directory: None,
-            last_summary: None,
+            last_target_by_root: HashMap::default(),
+            last_directory_by_root: HashMap::default(),
+            last_summary_by_root: HashMap::default(),
+            last_started_root: None,
+            last_fallback_root: None,
             last_succeeded: None,
             output_stamps: HashMap::default(),
             pending_removed_paths: HashSet::default(),
@@ -453,20 +468,83 @@ impl BuildProblems {
     }
 
     pub(crate) fn last_summary(&self) -> Option<&str> {
-        self.last_summary.as_deref()
+        self.last_fallback_root
+            .as_ref()
+            .and_then(|root| self.last_summary_by_root.get(root))
+            .map(String::as_str)
     }
 
-    pub(crate) fn panel_diagnostics(&self) -> Vec<BuildDiagnostic> {
-        self.known
+    pub(crate) fn last_summary_for_root(&self, root: Option<&Path>) -> Option<&str> {
+        match root {
+            Some(root) => self.last_summary_by_root.get(root).map(String::as_str),
+            None => self.last_summary(),
+        }
+    }
+
+    pub(crate) fn panel_diagnostics_for_root(&self, root: Option<&Path>) -> Vec<BuildDiagnostic> {
+        let base = self
+            .known
             .iter()
-            .filter(|diagnostic| !self.hidden_files.contains(Path::new(&diagnostic.file)))
-            .cloned()
-            .chain(self.unattached_errors.iter().cloned())
-            .collect()
+            .filter(|diagnostic| {
+                !self.hidden_files.contains(Path::new(&diagnostic.file))
+                    && root.is_none_or(|root| diagnostic_belongs_to_root(diagnostic, root))
+            })
+            .cloned();
+        match root {
+            Some(root) => base
+                .chain(
+                    self.unattached_errors_by_root
+                        .get(root)
+                        .into_iter()
+                        .flatten()
+                        .cloned(),
+                )
+                .collect(),
+            None => base
+                .chain(self.unattached_errors_by_root.values().flatten().cloned())
+                .collect(),
+        }
     }
 
     pub(crate) fn panel_base_directory(&self) -> Option<&str> {
-        self.last_directory.as_deref()
+        self.last_fallback_root
+            .as_ref()
+            .and_then(|root| self.last_directory_by_root.get(root))
+            .map(String::as_str)
+    }
+
+    pub(crate) fn panel_base_directory_for_root(&self, root: Option<&Path>) -> Option<&str> {
+        match root {
+            Some(root) => self.last_directory_by_root.get(root).map(String::as_str),
+            None => self.panel_base_directory(),
+        }
+    }
+
+    fn root_for_directory(&self, directory: &Path, cx: &App) -> PathBuf {
+        self.project
+            .read(cx)
+            .find_worktree(directory, cx)
+            .map(|(worktree, _)| worktree.read(cx).abs_path().to_path_buf())
+            .unwrap_or_else(|| directory.to_path_buf())
+    }
+
+    fn active_root(&self, cx: &App) -> Option<PathBuf> {
+        let project = self.project.read(cx);
+        let active_worktree = project.active_worktree(cx);
+        if let Some(worktree) = active_worktree {
+            let root = worktree.read(cx).abs_path().to_path_buf();
+            let snapshot = worktree.read(cx).snapshot();
+            if is_dotnet_directory(&root_file_names(&snapshot))
+                || self.last_summary_by_root.contains_key(&root)
+                || self.last_directory_by_root.contains_key(&root)
+                || self.last_target_by_root.contains_key(&root)
+            {
+                return Some(root);
+            }
+        }
+        active_dotnet_worktree(project, cx)
+            .map(|worktree| worktree.read(cx).abs_path().to_path_buf())
+            .or_else(|| self.last_fallback_root.clone())
     }
 
     pub(crate) fn rebuild_last_or_solution(
@@ -474,7 +552,9 @@ impl BuildProblems {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
-        if let Some(target) = self.last_target.clone() {
+        if let Some(root) = self.active_root(cx)
+            && let Some(target) = self.last_target_by_root.get(&root).cloned()
+        {
             self.start(BuildCommand::Rebuild, target, window, cx);
         } else {
             self.build_solution(BuildCommand::Rebuild, window, cx);
@@ -495,6 +575,9 @@ impl BuildProblems {
         match event {
             project::Event::WorktreeAdded(_) | project::Event::WorktreeRemoved(_) => {
                 self.refresh_root_flag(cx);
+            }
+            project::Event::ActiveWorktreeChanged(_) => {
+                cx.emit(BuildProblemsEvent::Updated);
             }
             project::Event::WorktreeUpdatedEntries(worktree_id, changes) => {
                 self.on_entries_changed(*worktree_id, changes, cx);
@@ -698,18 +781,8 @@ impl BuildProblems {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
-        let found = self
-            .project
-            .read(cx)
-            .visible_worktrees(cx)
-            .find_map(|worktree| {
-                let snapshot = worktree.read(cx).snapshot();
-                let files: Vec<String> = find_solution_files(&root_file_names(&snapshot))
-                    .into_iter()
-                    .map(str::to_string)
-                    .collect();
-                (!files.is_empty()).then(|| (snapshot.abs_path().to_path_buf(), files))
-            });
+        let found = active_solution_worktree(self.project.read(cx), cx)
+            .map(|(_, snapshot, files)| (snapshot.abs_path().to_path_buf(), files));
         let Some((root, files)) = found else {
             return self.say("No solution file found in this project.", cx);
         };
@@ -817,7 +890,12 @@ impl BuildProblems {
         };
         let arguments = build_command_arguments(command, &build_file.to_string_lossy());
         let command_text = dotnet::command_line("dotnet", &[], &arguments);
-        self.last_target = Some(target.clone());
+        let target_dir = build_directory(&target);
+        let target_root = self.root_for_directory(&target_dir, cx);
+        self.last_target_by_root
+            .insert(target_root.clone(), target.clone());
+        self.last_started_root = Some(target_root.clone());
+        self.last_fallback_root = Some(target_root.clone());
         self.output.update(cx, |output, cx| {
             output.begin_run(&output_title, &command_text, window, cx);
         });
@@ -840,7 +918,7 @@ impl BuildProblems {
             )),
             cx,
         );
-        let report_directory = build_directory(&target).to_string_lossy().into_owned();
+        let report_directory = target_dir.to_string_lossy().into_owned();
         let known_files: Vec<PathBuf> = self
             .known
             .iter()
@@ -928,6 +1006,7 @@ impl BuildProblems {
                 anyhow::Ok(Some(FinishedBuild {
                     command,
                     target,
+                    target_root,
                     current,
                     outputs,
                     exit_code,
@@ -1001,7 +1080,13 @@ impl BuildProblems {
         );
         log::error!("dotnet build problems: {error:#}");
         let message = format!("Could not start dotnet: {}", error.root_cause());
-        self.last_summary = Some(message.clone());
+        if let Some(root) = self
+            .last_started_root
+            .take()
+            .or_else(|| self.last_fallback_root.clone())
+        {
+            self.last_summary_by_root.insert(root, message.clone());
+        }
         self.last_succeeded = Some(false);
         self.output
             .update(cx, |output, cx| output.finish_run(&message, false, cx));
@@ -1016,6 +1101,7 @@ impl BuildProblems {
         else {
             return;
         };
+        let started_root = self.last_started_root.take();
         self.pending_removed_paths.clear();
         self.pending_removed_task = None;
         dismiss_toast(
@@ -1024,17 +1110,20 @@ impl BuildProblems {
             cx,
         );
         if cancelled {
-            self.last_summary = Some("Build stopped.".to_string());
+            let message = "Build stopped.".to_string();
+            if let Some(root) = started_root.or_else(|| self.last_fallback_root.clone()) {
+                self.last_summary_by_root.insert(root, message.clone());
+            }
             self.last_succeeded = Some(false);
-            self.output.update(cx, |output, cx| {
-                output.finish_run("Build stopped.", false, cx)
-            });
+            self.output
+                .update(cx, |output, cx| output.finish_run(&message, false, cx));
             cx.emit(BuildProblemsEvent::Updated);
             return self.say("Build stopped.", cx);
         }
         let Some(FinishedBuild {
             command,
             target,
+            target_root,
             current,
             outputs,
             exit_code,
@@ -1049,10 +1138,12 @@ impl BuildProblems {
             cx.emit(BuildProblemsEvent::Updated);
             return;
         };
+        self.last_fallback_root = Some(target_root.clone());
         if command == BuildCommand::Clean {
             let summary = clean_summary(exit_code);
             let succeeded = exit_code == Some(0);
-            self.last_summary = Some(summary.clone());
+            self.last_summary_by_root
+                .insert(target_root, summary.clone());
             self.last_succeeded = Some(succeeded);
             self.output
                 .update(cx, |output, cx| output.finish_run(&summary, succeeded, cx));
@@ -1075,7 +1166,8 @@ impl BuildProblems {
             .collect();
         let directory = build_directory(&target);
         let directory = directory.to_string_lossy();
-        self.last_directory = Some(directory.to_string());
+        self.last_directory_by_root
+            .insert(target_root.clone(), directory.to_string());
         let current_report = build_report(current.clone(), &directory);
         let kept_previous = exit_code != Some(0)
             && current_report.files.is_empty()
@@ -1105,9 +1197,12 @@ impl BuildProblems {
                     )
                 })
                 .collect();
-            let previous =
+            let previous: Vec<BuildDiagnostic> =
                 if command == BuildCommand::Rebuild && matches!(target, BuildTarget::Solution(_)) {
-                    Vec::new()
+                    std::mem::take(&mut self.known)
+                        .into_iter()
+                        .filter(|diagnostic| !diagnostic_belongs_to_root(diagnostic, &target_root))
+                        .collect()
                 } else {
                     std::mem::take(&mut self.known)
                 };
@@ -1123,6 +1218,7 @@ impl BuildProblems {
             let report = build_report(merged, &directory);
             self.publish(
                 &report,
+                &target_root,
                 exit_code,
                 &changed,
                 &baseline,
@@ -1149,7 +1245,8 @@ impl BuildProblems {
         );
         let summary = build_summary(&outcome);
         let succeeded = exit_code == Some(0);
-        self.last_summary = Some(summary.clone());
+        self.last_summary_by_root
+            .insert(target_root, summary.clone());
         self.last_succeeded = Some(succeeded);
         self.output
             .update(cx, |output, cx| output.finish_run(&summary, succeeded, cx));
@@ -1185,6 +1282,7 @@ impl BuildProblems {
     fn publish(
         &mut self,
         report: &BuildReport,
+        target_root: &Path,
         exit_code: Option<i32>,
         changed: &HashSet<PathBuf>,
         baseline: &HashMap<PathBuf, MTime>,
@@ -1232,17 +1330,21 @@ impl BuildProblems {
             }
         }
         for path in self.published.keys() {
-            if !updates.iter().any(|(updated, _)| updated == path) {
+            if path.starts_with(target_root) && !updates.iter().any(|(updated, _)| updated == path)
+            {
                 updates.push((path.clone(), Vec::new()));
             }
         }
         self.merge(updates, cx);
-        self.published = shown;
+        self.published
+            .retain(|path, _| !path.starts_with(target_root));
+        self.published.extend(shown);
         // A file that changed on disk since the build began is left out: the build read another
         // text. A file with unsaved edits stays, hidden above: the disk still holds what the build
         // read, and the entries return when the edits are undone. An unattached diagnostic stays
         // when its project is known.
-        self.hidden_files.clear();
+        self.hidden_files
+            .retain(|path| !path.starts_with(target_root));
         let mut known = Vec::new();
         for file in &report.files {
             if !changed.contains(Path::new(&file.path)) {
@@ -1260,14 +1362,16 @@ impl BuildProblems {
                 .cloned(),
         );
         self.known = known;
-        self.unattached_errors = report
+        let unattached = report
             .unattached
             .iter()
             .filter(|diagnostic| {
                 diagnostic.severity == BuildSeverity::Error && diagnostic.project.is_none()
             })
             .cloned()
-            .collect();
+            .collect::<Vec<_>>();
+        self.unattached_errors_by_root
+            .insert(target_root.to_path_buf(), unattached);
         outcome
     }
 
@@ -1454,11 +1558,48 @@ impl BuildProblems {
     }
 
     pub(crate) fn clear(&mut self, cx: &mut Context<Self>) {
+        let multi_worktree = self.project.read(cx).visible_worktrees(cx).count() > 1;
+        let scoped_root = if multi_worktree {
+            self.active_root(cx)
+        } else {
+            None
+        };
+        if let Some(root) = scoped_root {
+            let had_known = self
+                .known
+                .iter()
+                .any(|diagnostic| diagnostic_belongs_to_root(diagnostic, &root));
+            let had_unattached = self
+                .unattached_errors_by_root
+                .get(&root)
+                .is_some_and(|errors| !errors.is_empty());
+            let paths: Vec<PathBuf> = self
+                .published
+                .keys()
+                .filter(|path| path.starts_with(&root))
+                .cloned()
+                .collect();
+            let had_any = had_known || had_unattached || !paths.is_empty();
+            self.known
+                .retain(|diagnostic| !diagnostic_belongs_to_root(diagnostic, &root));
+            self.unattached_errors_by_root.remove(&root);
+            self.hidden_files.retain(|path| !path.starts_with(&root));
+            if paths.is_empty() {
+                if had_any {
+                    cx.emit(BuildProblemsEvent::Updated);
+                }
+                return;
+            }
+            self.drop_files(paths, cx);
+            cx.emit(BuildProblemsEvent::Updated);
+            self.say("Build problems cleared.", cx);
+            return;
+        }
         let had_any = !self.known.is_empty()
-            || !self.unattached_errors.is_empty()
+            || !self.unattached_errors_by_root.is_empty()
             || !self.published.is_empty();
         self.known.clear();
-        self.unattached_errors.clear();
+        self.unattached_errors_by_root.clear();
         self.hidden_files.clear();
         if self.published.is_empty() {
             if had_any {

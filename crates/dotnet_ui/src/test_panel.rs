@@ -17,8 +17,8 @@ use dotnet::{
     ProjectTests, ProjectView, RunFailure, RunFailureKind, RunPlan, Solution, SourceTest, Summary,
     TestBuildMode, TestLocation, TestResult, TestRowKey, TestState, TestTarget, TranscriptLeaf,
     TreeSource, command_line, compiler_errors, effective_solution, find_declaration_in_text,
-    find_solution_files, format_duration, group_transcript, is_host_abort, is_test_run_start,
-    leaf_transcript, merge_results, needs_restore_fallback, no_tests_ran_message, parse_discovery,
+    format_duration, group_transcript, is_host_abort, is_test_run_start, leaf_transcript,
+    merge_results, needs_restore_fallback, no_tests_ran_message, parse_discovery,
     parse_progress_line, parse_trx, process_ids, run_failure, run_output_header, short_test_name,
     sole_test_console_lines, test_list_arguments, test_run_arguments_with_mode, visible_rows,
 };
@@ -54,7 +54,7 @@ use crate::{
     build_problems::show_toast,
     launch_profiles::{FileStamp, fingerprint},
     result_pane::{CopyKind, DetailsTarget, ResultPane},
-    solution_view::{root_file_names, stored_solution_file},
+    solution_view::stored_solution_file,
     test_lens::{attach_scenario, debug_adapter},
     test_marks::{self, MarkInput},
     test_problems::{Failure, TestProblems},
@@ -301,6 +301,7 @@ struct SolutionTests {
     projects: Vec<ProjectEntry>,
     watched: Vec<String>,
     stamps: Vec<FileStamp>,
+    loading: bool,
     _load_task: Option<Task<()>>,
 }
 
@@ -464,6 +465,7 @@ pub fn run_project_tests(
     };
     workspace.focus_panel::<TestPanel>(window, cx);
     panel.update(cx, |panel, cx| {
+        panel.refresh_solution(false, cx);
         for project_file in project_files {
             panel.start_run(
                 RunRequest::Row(TestRowKey::Project(project_file.clone())),
@@ -512,6 +514,7 @@ impl TestPanel {
                     project::Event::WorktreeAdded(_) | project::Event::WorktreeRemoved(_) => {
                         this.refresh_solution(false, cx)
                     }
+                    project::Event::ActiveWorktreeChanged(_) => this.refresh_solution(true, cx),
                     project::Event::WorktreeUpdatedEntries(worktree_id, updates) => {
                         this.refresh_solution(false, cx);
                         this.on_worktree_entries_updated(*worktree_id, updates, cx);
@@ -612,6 +615,13 @@ impl TestPanel {
     /// own project (the project panel's Run Tests can ask before the list exists), and is not held
     /// back by listings of other projects.
     fn waits_for_listings(&self, request: &RunRequest) -> bool {
+        if self
+            .solution
+            .as_ref()
+            .is_some_and(|solution| solution.loading)
+        {
+            return true;
+        }
         match request {
             RunRequest::Row(TestRowKey::Project(path))
             | RunRequest::Row(TestRowKey::Node { project: path, .. }) => self
@@ -664,24 +674,21 @@ impl TestPanel {
         self.start_source_discovery(cx);
     }
 
-    /// The first visible worktree with a solution file, its chosen (or first) solution, and the
-    /// test projects of it. Starts a load only when the watched files changed. The stored choice of
-    /// the project panel is read when `reread_choice` is set or the solution files changed.
+    pub(crate) fn sync_active_solution(&mut self, cx: &mut Context<Self>) {
+        self.refresh_solution(false, cx);
+    }
+
+    /// The active visible worktree with a solution file (falling back to the first visible one),
+    /// its chosen (or first) solution, and the test projects of it. Starts a load only when the
+    /// watched files changed. The stored choice of the project panel is read when `reread_choice`
+    /// is set or the solution files changed.
     fn refresh_solution(&mut self, reread_choice: bool, cx: &mut Context<Self>) {
         let project = self.project.clone();
         let project = project.read(cx);
         if !project.is_local() {
             return self.forget_solution(cx);
         }
-        let found = project.visible_worktrees(cx).find_map(|worktree| {
-            let worktree = worktree.read(cx);
-            let snapshot = worktree.snapshot();
-            let files: Vec<String> = find_solution_files(&root_file_names(&snapshot))
-                .into_iter()
-                .map(str::to_string)
-                .collect();
-            (!files.is_empty()).then(|| (worktree.id(), snapshot, files))
-        });
+        let found = crate::solution_view::active_solution_worktree(project, cx);
         let Some((worktree_id, snapshot, files)) = found else {
             return self.forget_solution(cx);
         };
@@ -715,6 +722,7 @@ impl TestPanel {
                 solution_file: solution_file.clone(),
                 projects: Vec::new(),
                 stamps: Vec::new(),
+                loading: true,
                 _load_task: None,
             });
             self.expanded.clear();
@@ -740,6 +748,7 @@ impl TestPanel {
             return;
         }
         solution.stamps = stamps;
+        solution.loading = true;
         let fs = self.fs.clone();
         solution._load_task = Some(cx.spawn(async move |this, cx| {
             let loaded = cx
@@ -749,6 +758,7 @@ impl TestPanel {
                 this.apply_loaded_projects(worktree_id, loaded, cx)
             })
             .log_err();
+            Self::start_queued_in_window(&this, cx);
         }));
     }
 
@@ -797,6 +807,7 @@ impl TestPanel {
         if solution.worktree_id != worktree_id {
             return;
         }
+        solution.loading = false;
         solution.watched = watched;
         solution.stamps = stamps;
         let mut previous: HashMap<String, ProjectEntry> = solution
@@ -3165,9 +3176,12 @@ impl ProjectRun {
         let mut watchdogs: Vec<Task<()>> = Vec::new();
         let result = async {
             let filter_count = filters.len();
-            let restore_fresh =
-                can_skip_restore(self.fs.as_ref(), &self.absolute, self.worktree_root.as_deref())
-                    .await;
+            let restore_fresh = can_skip_restore(
+                self.fs.as_ref(),
+                &self.absolute,
+                self.worktree_root.as_deref(),
+            )
+            .await;
             let initial_build_mode = if self.skip_build {
                 TestBuildMode::NoBuild
             } else if restore_fresh {
@@ -3214,13 +3228,7 @@ impl ProjectRun {
                                 })?;
                             }
                             self.panel.update(cx, |panel, cx| {
-                                panel.set_run_failure(
-                                    &self.path,
-                                    failure,
-                                    &command,
-                                    exit_code,
-                                    cx,
-                                )
+                                panel.set_run_failure(&self.path, failure, &command, exit_code, cx)
                             })?;
                             return anyhow::Ok(false);
                         }
@@ -3363,8 +3371,7 @@ impl ProjectRun {
                 .update(cx, |panel, cx| panel.on_output(&self.path, line, cx))?;
         }
         log::info!("dotnet test exited with {exit_code:?}: {command}");
-        let results =
-            read_results(&self.panel, &self.fs, &self.path, results_directory, cx).await;
+        let results = read_results(&self.panel, &self.fs, &self.path, results_directory, cx).await;
         let ran_one_test = filter_count == 1 && matches!(results, Ok((1, _)));
         let cancelled = self.panel.update(cx, |panel, cx| {
             if let Some(run) = panel.run.as_mut() {

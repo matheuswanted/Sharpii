@@ -6975,6 +6975,10 @@ impl Workspace {
                 .active_item(cx)
                 .is_some_and(|item| item.buffer_kind(cx) == ItemBufferKind::Singleton)
         {
+            // dotnet-fork:
+            self.project.update(cx, |project, cx| {
+                project.set_active_worktree(project_path.worktree_id, cx);
+            });
             let git_store_entity = self.project.read(cx).git_store().clone();
             git_store_entity.update(cx, |git_store, cx| {
                 git_store.set_active_repo_for_path(project_path, cx);

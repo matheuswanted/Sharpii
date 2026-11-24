@@ -209,3 +209,75 @@ public class OrderModel
     cx.run_until_parked();
     assert!(take_last_modal(cx).is_none());
 }
+
+#[gpui::test]
+async fn adjust_namespaces_command_follows_active_worktree_over_other_editor(
+    cx: &mut TestAppContext,
+) {
+    let (harness, cx) = setup_workspace(
+        cx,
+        json!({
+            "First": {
+                "First.csproj": "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><RootNamespace>Acme.First</RootNamespace></PropertyGroup></Project>",
+                "Ok.cs": "namespace Acme.First;\n\npublic class Ok {}\n"
+            }
+        }),
+    )
+    .await;
+
+    harness
+        .fs
+        .insert_tree(
+            path!("/second"),
+            json!({
+                "Second": {
+                    "Second.csproj": "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><RootNamespace>Acme.Second</RootNamespace></PropertyGroup></Project>",
+                    "Item.cs": "namespace Wrong.Old;\n\npublic class Item {}\n"
+                }
+            }),
+        )
+        .await;
+    let project = harness
+        .workspace
+        .read_with(cx, |workspace, _| workspace.project().clone());
+    let wt2_task = project.update(cx, |project, cx| {
+        project.find_or_create_worktree(std::path::Path::new(path!("/second")), true, cx)
+    });
+    let (wt2, _) = wt2_task.await.expect("add second worktree");
+    let wt2_id = wt2.read_with(cx, |worktree, _| worktree.id());
+    cx.run_until_parked();
+
+    // Open an already-valid file in worktree 1, then switch active worktree to worktree 2.
+    let open_task = harness.workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_abs_path(
+            PathBuf::from(path!("/root/First/Ok.cs")),
+            OpenOptions::default(),
+            window,
+            cx,
+        )
+    });
+    let _ = open_task.await.expect("open Ok.cs");
+    cx.run_until_parked();
+
+    project.update(cx, |project, cx| {
+        project.set_active_worktree(wt2_id, cx);
+    });
+    cx.run_until_parked();
+
+    cx.dispatch_action(AdjustNamespaces);
+    cx.run_until_parked();
+
+    let _modal = take_last_modal(cx).expect("expected NamespaceSyncModal for active worktree");
+    cx.dispatch_action(menu::Confirm);
+    cx.run_until_parked();
+
+    let updated = harness
+        .fs
+        .load(std::path::Path::new(path!("/second/Second/Item.cs")))
+        .await
+        .expect("Item.cs updated");
+    assert!(
+        updated.contains("namespace Acme.Second;"),
+        "expected namespace updated in active second worktree, got:\n{updated}"
+    );
+}

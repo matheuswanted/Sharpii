@@ -26,6 +26,7 @@ use workspace::{
 use crate::{
     build_output_pane::ShowBuildOutput,
     build_problems::{BuildProblems, BuildProblemsEvent, has_dotnet_root, problems_for_workspace},
+    solution_view::active_dotnet_worktree,
     test_panel::open_location,
 };
 
@@ -444,6 +445,9 @@ impl BuildProblemsPanel {
                     | project::Event::WorktreeUpdatedEntries(_, _) => {
                         this.refresh_dotnet_root(cx);
                     }
+                    project::Event::ActiveWorktreeChanged(_) => {
+                        this.sync_from_problems(cx);
+                    }
                     _ => {}
                 }),
             ];
@@ -504,14 +508,22 @@ impl BuildProblemsPanel {
         }
     }
 
+    fn active_root(&self, cx: &App) -> Option<PathBuf> {
+        active_dotnet_worktree(self.project.read(cx), cx)
+            .map(|worktree| worktree.read(cx).abs_path().to_path_buf())
+    }
+
     fn sync_from_problems(&mut self, cx: &mut Context<Self>) {
         let Some(problems) = &self.problems else {
             return;
         };
+        let active_root = self.active_root(cx);
         let (diagnostics, base_directory, has_root) = problems.read_with(cx, |problems, _| {
             (
-                problems.panel_diagnostics(),
-                problems.panel_base_directory().map(str::to_string),
+                problems.panel_diagnostics_for_root(active_root.as_deref()),
+                problems
+                    .panel_base_directory_for_root(active_root.as_deref())
+                    .map(str::to_string),
                 problems.has_dotnet_root,
             )
         });
@@ -978,6 +990,7 @@ impl BuildProblemsPanel {
 
     fn render_list(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if self.rows.is_empty() {
+            let active_root = self.active_root(cx);
             let (is_running, summary) = self
                 .problems
                 .as_ref()
@@ -985,7 +998,9 @@ impl BuildProblemsPanel {
                     let problems = problems.read(cx);
                     (
                         problems.is_running(),
-                        problems.last_summary().map(str::to_string),
+                        problems
+                            .last_summary_for_root(active_root.as_deref())
+                            .map(str::to_string),
                     )
                 })
                 .unwrap_or((false, None));

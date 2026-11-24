@@ -520,6 +520,12 @@ impl TitleBar {
                 cx.notify();
             }));
         }
+        // dotnet-fork:
+        subscriptions.push(cx.subscribe(&project, |_, _, event: &project::Event, cx| {
+            if matches!(event, project::Event::ActiveWorktreeChanged(_)) {
+                cx.notify();
+            }
+        }));
 
         let update_version = cx.new(|cx| UpdateVersion::new(cx));
         let platform_titlebar = cx.new(|cx| {
@@ -563,24 +569,11 @@ impl TitleBar {
     }
 
     /// Returns the worktree to display in the title bar.
-    /// - Prefer the worktree owning the project's active repository
+    /// - Prefer the project's explicitly active worktree (or active repository's worktree)
     /// - Fall back to the first visible worktree
     pub fn effective_active_worktree(&self, cx: &App) -> Option<Entity<project::Worktree>> {
-        let project = self.project.read(cx);
-
-        if let Some(repo) = project.active_repository(cx) {
-            let repo = repo.read(cx);
-            let repo_path = &repo.work_directory_abs_path;
-
-            for worktree in project.visible_worktrees(cx) {
-                let worktree_path = worktree.read(cx).abs_path();
-                if worktree_path == *repo_path || worktree_path.starts_with(repo_path.as_ref()) {
-                    return Some(worktree);
-                }
-            }
-        }
-
-        project.visible_worktrees(cx).next()
+        // dotnet-fork:
+        self.project.read(cx).active_worktree(cx)
     }
 
     fn get_repository_for_worktree(

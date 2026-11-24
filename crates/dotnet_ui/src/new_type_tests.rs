@@ -265,3 +265,75 @@ async fn new_type_refuses_overwrite_and_invalid_name(cx: &mut TestAppContext) {
         .expect("Existing.cs still present");
     assert_eq!(current_content, original_content);
 }
+
+#[gpui::test]
+async fn new_type_uses_active_worktree_over_open_editor_from_other_solution(
+    cx: &mut TestAppContext,
+) {
+    let (harness, cx) = setup_workspace(
+        cx,
+        json!({
+            "Billing.slnx": "<Solution><Project Path=\"Billing/Billing.csproj\" /></Solution>",
+            "Billing": {
+                "Billing.csproj": "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><RootNamespace>Acme.Billing</RootNamespace></PropertyGroup></Project>",
+                "Existing.cs": "namespace Acme.Billing;\n\npublic class Existing {}\n"
+            }
+        }),
+    )
+    .await;
+
+    harness
+        .fs
+        .insert_tree(
+            path!("/second"),
+            json!({
+                "Catalog.slnx": "<Solution><Project Path=\"Catalog.csproj\" /></Solution>",
+                "Catalog.csproj": "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><RootNamespace>Acme.Catalog</RootNamespace></PropertyGroup></Project>",
+                "Product.cs": "namespace Acme.Catalog;\n\npublic class Product {}\n"
+            }),
+        )
+        .await;
+    let project = harness
+        .workspace
+        .read_with(cx, |workspace, _| workspace.project().clone());
+    let wt2_task = project.update(cx, |project, cx| {
+        project.find_or_create_worktree(std::path::Path::new(path!("/second")), true, cx)
+    });
+    let (wt2, _) = wt2_task.await.expect("add second worktree");
+    let wt2_id = wt2.read_with(cx, |worktree, _| worktree.id());
+    cx.run_until_parked();
+
+    // Open a file in the first worktree, then explicitly switch the top-left folder to wt2.
+    open_file_in_workspace(&harness, path!("/root/Billing/Existing.cs"), cx).await;
+    project.update(cx, |project, cx| {
+        project.set_active_worktree(wt2_id, cx);
+    });
+    cx.run_until_parked();
+
+    let picker = open_modal_via(&harness, NewClass, cx);
+    picker.update_in(cx, |picker, window, cx| {
+        picker.set_query("SecondModel", window, cx);
+    });
+    cx.run_until_parked();
+    cx.dispatch_action(menu::Confirm);
+    cx.run_until_parked();
+
+    let created_path = std::path::Path::new(path!("/second/SecondModel.cs"));
+    let created = harness
+        .fs
+        .load(created_path)
+        .await
+        .expect("SecondModel.cs created in active second worktree");
+    assert!(
+        created.contains("namespace Acme.Catalog;"),
+        "expected namespace from second worktree, got:\n{created}"
+    );
+    assert!(
+        harness
+            .fs
+            .load(std::path::Path::new(path!("/root/SecondModel.cs")))
+            .await
+            .is_err(),
+        "must not create file in inactive first worktree"
+    );
+}

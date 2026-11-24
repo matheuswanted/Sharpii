@@ -100,15 +100,17 @@ fn active_target_path(workspace: &Workspace, cx: &App) -> Option<PathBuf> {
     if !project.is_local() {
         return None;
     }
+    let active_worktree_id = project.active_worktree_id(cx);
     if let Some(item) = workspace.active_item(cx)
         && let Some(project_path) = item.project_path(cx)
+        && active_worktree_id.is_none_or(|id| id == project_path.worktree_id)
         && let Some(abs) = project.absolute_path(&project_path, cx)
     {
         return Some(abs);
     }
     project
-        .visible_worktrees(cx)
-        .next()
+        .active_worktree(cx)
+        .or_else(|| project.visible_worktrees(cx).next())
         .map(|worktree| worktree.read(cx).snapshot().abs_path().to_path_buf())
 }
 

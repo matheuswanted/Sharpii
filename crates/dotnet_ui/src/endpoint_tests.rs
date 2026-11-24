@@ -755,7 +755,28 @@ async fn a_second_worktree_gets_its_own_origin(cx: &mut TestAppContext) {
     .await;
     let picker = open_picker(&harness.workspace, cx);
     settle(cx);
-    assert_eq!(rows(&picker, cx).len(), FILES_COUNT + 1);
+    assert_eq!(
+        index_of(&picker, cx).read_with(cx, |index, _| index.snapshot().endpoints.len()),
+        FILES_COUNT + 1
+    );
+    assert_eq!(rows(&picker, cx).len(), FILES_COUNT);
+
+    let wt2 = harness.workspace.read_with(cx, |workspace, cx| {
+        workspace
+            .project()
+            .read(cx)
+            .visible_worktrees(cx)
+            .nth(1)
+            .unwrap()
+            .read(cx)
+            .id()
+    });
+    harness.workspace.update(cx, |workspace, cx| {
+        workspace
+            .project()
+            .update(cx, |project, cx| project.set_active_worktree(wt2, cx));
+    });
+    cx.run_until_parked();
 
     type_query(&picker, "/second-only", cx);
     picker.read_with(cx, |picker, _| {
@@ -1860,7 +1881,10 @@ async fn endpoint_tooltip_link_and_cmd_click_navigate_to_endpoint_definition(
         })
         .expect("PUT link resolves");
     let tooltip = link.tooltip.expect("tooltip present");
-    let uri_start = tooltip.find("](file://").expect("markdown file link in tooltip") + 2;
+    let uri_start = tooltip
+        .find("](file://")
+        .expect("markdown file link in tooltip")
+        + 2;
     let uri_end = tooltip[uri_start..]
         .find(')')
         .map(|rel| uri_start + rel)
@@ -1893,7 +1917,11 @@ async fn endpoint_tooltip_link_and_cmd_click_navigate_to_endpoint_definition(
             .as_unix_str()
             .to_string();
         let snapshot = editor.display_snapshot(cx);
-        let row = editor.selections.newest::<text::Point>(&snapshot).head().row;
+        let row = editor
+            .selections
+            .newest::<text::Point>(&snapshot)
+            .head()
+            .row;
         (path, row)
     });
     assert_eq!(opened_path, "Api/TicketsController.cs");
@@ -1922,7 +1950,9 @@ async fn endpoint_tooltip_link_and_cmd_click_navigate_to_endpoint_definition(
             .buffer_snapshot()
             .offset_to_point(editor::MultiBufferOffset(get_offset));
         let display_point = snapshot.point_to_display_point(point, language::Bias::Left);
-        let text_origin = editor.test_text_origin().expect("editor text origin painted");
+        let text_origin = editor
+            .test_text_origin()
+            .expect("editor text origin painted");
         let pixel_point = editor
             .display_to_pixel_point(display_point, &snapshot, window, cx)
             .expect("display point in viewport");
@@ -1953,9 +1983,71 @@ async fn endpoint_tooltip_link_and_cmd_click_navigate_to_endpoint_definition(
             .as_unix_str()
             .to_string();
         let snapshot = editor.display_snapshot(cx);
-        let row = editor.selections.newest::<text::Point>(&snapshot).head().row;
+        let row = editor
+            .selections
+            .newest::<text::Point>(&snapshot)
+            .head()
+            .row;
         (path, row)
     });
     assert_eq!(opened_path, "Api/TicketsController.cs");
     assert_eq!(opened_row, 5);
+}
+
+#[gpui::test]
+async fn endpoint_picker_filters_by_active_worktree(cx: &mut TestAppContext) {
+    let first_controller = synthetic_controller("First", &[("HttpGet", "first/items".into())]);
+    let second_controller = synthetic_controller("Second", &[("HttpGet", "second/orders".into())]);
+    let (harness, cx) = setup(
+        cx,
+        vec![
+            (
+                path!("/first"),
+                json!({
+                    "First.slnx": "<Solution><Project Path=\"Api/Api.csproj\" /></Solution>",
+                    "Api": {
+                        "Api.csproj": "<Project Sdk=\"Microsoft.NET.Sdk.Web\" />",
+                        "FirstController.cs": first_controller,
+                    },
+                }),
+            ),
+            (
+                path!("/second"),
+                json!({
+                    "Second.slnx": "<Solution><Project Path=\"Api2/Api2.csproj\" /></Solution>",
+                    "Api2": {
+                        "Api2.csproj": "<Project Sdk=\"Microsoft.NET.Sdk.Web\" />",
+                        "SecondController.cs": second_controller,
+                    },
+                }),
+            ),
+        ],
+    )
+    .await;
+
+    let project = harness
+        .workspace
+        .read_with(cx, |workspace, _| workspace.project().clone());
+    let (wt1, wt2) = project.read_with(cx, |project, cx| {
+        let mut worktrees = project.visible_worktrees(cx);
+        let first = worktrees.next().expect("first worktree").read(cx).id();
+        let second = worktrees.next().expect("second worktree").read(cx).id();
+        (first, second)
+    });
+
+    let picker = open_picker(&harness.workspace, cx);
+    type_query(&picker, "", cx);
+    assert_eq!(rows(&picker, cx), vec!["GET first/items"]);
+
+    project.update(cx, |project, cx| {
+        project.set_active_worktree(wt2, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(rows(&picker, cx), vec!["GET second/orders"]);
+
+    project.update(cx, |project, cx| {
+        project.set_active_worktree(wt1, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(rows(&picker, cx), vec!["GET first/items"]);
 }
