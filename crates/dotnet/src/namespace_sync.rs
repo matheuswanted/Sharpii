@@ -90,6 +90,7 @@ struct UsingDirective {
 enum Token<'a> {
     Ident(&'a str, usize, usize),
     Punct(char, usize),
+    Interpolated(&'a str, usize),
 }
 
 fn lex_csharp(source: &str) -> Vec<Token<'_>> {
@@ -130,9 +131,11 @@ fn lex_csharp(source: &str) -> Vec<Token<'_>> {
             || (b == b'$' && i + 2 < len && bytes[i + 1] == b'@' && bytes[i + 2] == b'"')
             || (b == b'@' && i + 2 < len && bytes[i + 1] == b'$' && bytes[i + 2] == b'"')
         {
+            let start = i;
             while i < len && bytes[i] != b'"' {
                 i += 1;
             }
+            let interpolated = source[start..i.min(len)].contains('$');
             i += 1; // opening quote
             while i < len {
                 if bytes[i] == b'"' {
@@ -145,10 +148,17 @@ fn lex_csharp(source: &str) -> Vec<Token<'_>> {
                 }
                 i += 1;
             }
+            let end = i.min(len);
+            if interpolated {
+                tokens.push(Token::Interpolated(&source[start..end], start));
+            }
             continue;
         }
         // Raw string literal """..."""
-        if b == b'"' && i + 2 < len && bytes[i + 1] == b'"' && bytes[i + 2] == b'"' {
+        let dollars = bytes[i..].iter().take_while(|&&byte| byte == b'$').count();
+        if bytes[i + dollars..].starts_with(b"\"\"\"") {
+            let start = i;
+            i += dollars;
             let mut quotes = 0;
             while i < len && bytes[i] == b'"' {
                 quotes += 1;
@@ -168,24 +178,60 @@ fn lex_csharp(source: &str) -> Vec<Token<'_>> {
                     i += 1;
                 }
             }
+            if dollars > 0 {
+                tokens.push(Token::Interpolated(&source[start..i], start));
+            }
             continue;
         }
         // Regular or interpolated string literal
         if b == b'"' || (b == b'$' && i + 1 < len && bytes[i + 1] == b'"') {
-            if b == b'$' {
+            let start = i;
+            let interpolated = b == b'$';
+            if interpolated {
                 i += 1;
             }
             i += 1;
+            let mut hole_depth = 0usize;
             while i < len {
-                if bytes[i] == b'\\' {
+                let byte = bytes[i];
+                if hole_depth > 0 {
+                    match byte {
+                        b'{' => hole_depth += 1,
+                        b'}' => hole_depth -= 1,
+                        b'"' | b'\'' => {
+                            i += 1;
+                            while i < len && bytes[i] != byte {
+                                if bytes[i] == b'\\' {
+                                    i += 1;
+                                }
+                                i += 1;
+                            }
+                        }
+                        _ => {}
+                    }
+                    i += 1;
+                    continue;
+                }
+                if byte == b'\\' {
                     i = (i + 2).min(len);
                     continue;
                 }
-                if bytes[i] == b'"' {
+                if byte == b'"' {
                     i += 1;
                     break;
                 }
+                if interpolated && byte == b'{' {
+                    if bytes.get(i + 1) == Some(&b'{') {
+                        i += 2;
+                        continue;
+                    }
+                    hole_depth = 1;
+                }
                 i += 1;
+            }
+            let end = i.min(len);
+            if interpolated {
+                tokens.push(Token::Interpolated(&source[start..end], start));
             }
             continue;
         }
@@ -240,6 +286,16 @@ fn lex_csharp(source: &str) -> Vec<Token<'_>> {
     }
 
     tokens
+}
+
+fn mentions_identifier(text: &str, identifier: &str) -> bool {
+    text.match_indices(identifier).any(|(start, _)| {
+        let bytes = text.as_bytes();
+        let before = start.checked_sub(1).and_then(|index| bytes.get(index));
+        let after = bytes.get(start + identifier.len());
+        !before.is_some_and(|&byte| is_ident_continue(byte) || byte == b'.')
+            && !after.is_some_and(|&byte| is_ident_continue(byte))
+    })
 }
 
 fn is_ident_start(b: u8) -> bool {
@@ -683,6 +739,12 @@ pub fn plan_namespace_sync(
         for ((old_namespace, new_namespace), types) in &moved_types {
             let mut references_type = false;
             for (index, token) in tokens.iter().enumerate() {
+                if let Token::Interpolated(text, _) = *token {
+                    references_type |= types
+                        .iter()
+                        .any(|type_name| mentions_identifier(text, type_name));
+                    continue;
+                }
                 let Token::Ident(name, start, _) = *token else {
                     continue;
                 };
@@ -792,7 +854,9 @@ pub fn plan_namespace_sync(
             let first_token_start = tokens
                 .first()
                 .map(|token| match *token {
-                    Token::Ident(_, start, _) | Token::Punct(_, start) => start,
+                    Token::Ident(_, start, _)
+                    | Token::Punct(_, start)
+                    | Token::Interpolated(_, start) => start,
                 })
                 .unwrap_or_default();
             for namespace in &usings_to_add {
@@ -1096,6 +1160,47 @@ public class OrderService {}
             results[Path::new("/r/App/A.cs")],
             "// header\nusing Lib.Services;\n\nnamespace App;\n\npublic class A { Pricing p; }\n"
         );
+    }
+
+    #[test]
+    fn a_type_used_only_inside_an_interpolated_string_counts_as_a_use() {
+        let uses = [
+            r#"$"{Pricing.Of(1)} total""#,
+            r#"$"{names["a"]} {Pricing.Of(1)}""#,
+            r#"$@"{Pricing.Of(1)}""#,
+            "$\"\"\"{Pricing.Of(1)}\"\"\"",
+        ];
+        for usage in uses {
+            let source = format!("namespace App;\n\nclass A {{ string s = {usage}; }}\n");
+            let files = vec![
+                ("/r/Lib/Services/Pricing.cs", PRICING),
+                (
+                    "/r/Lib/Models/Order.cs",
+                    "namespace Lib.Models;\n\npublic class Order {}\n",
+                ),
+                ("/r/App/A.cs", source.as_str()),
+            ];
+            let (_, results) = plan_for(
+                &[("/r/Lib/Services/Pricing.cs", PRICING, "Lib.Services")],
+                &files,
+            );
+            assert_eq!(
+                results[Path::new("/r/App/A.cs")],
+                format!("using Lib.Services;\n\n{source}"),
+                "{usage}"
+            );
+        }
+
+        let source = "namespace App;\n\nclass A { string s = \"Pricing\"; }\n";
+        let files = vec![
+            ("/r/Lib/Services/Pricing.cs", PRICING),
+            ("/r/App/A.cs", source),
+        ];
+        let (_, results) = plan_for(
+            &[("/r/Lib/Services/Pricing.cs", PRICING, "Lib.Services")],
+            &files,
+        );
+        assert_eq!(results[Path::new("/r/App/A.cs")], source);
     }
 
     #[test]
