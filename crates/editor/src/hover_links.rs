@@ -477,13 +477,14 @@ impl Editor {
             _ => true,
         });
         // dotnet-fork: do not let LSP definitions hijack or delay custom links.
-        let definitions = (!is_custom_link && refresh && self.lsp_data_enabled() && point.as_valid().is_some())
-            .then(|| {
-                self.semantics_provider
-                    .as_ref()?
-                    .definitions(&buffer, anchor, kind, cx)
-            })
-            .flatten();
+        let definitions =
+            (!is_custom_link && refresh && self.lsp_data_enabled() && point.as_valid().is_some())
+                .then(|| {
+                    self.semantics_provider
+                        .as_ref()?
+                        .definitions(&buffer, anchor, kind, cx)
+                })
+                .flatten();
         if let Some(definitions) = definitions {
             let workspace = self.workspace().map(|workspace| workspace.downgrade());
             cx.spawn_in(window, async move |editor, cx| {

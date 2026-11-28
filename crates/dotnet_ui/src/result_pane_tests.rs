@@ -2207,9 +2207,7 @@ async fn selection_moved_during_run_is_not_overwritten_when_run_finishes(cx: &mu
 }
 
 #[gpui::test]
-async fn single_clicking_a_row_opens_details_without_stealing_panel_focus(
-    cx: &mut TestAppContext,
-) {
+async fn single_clicking_a_row_opens_details_without_stealing_panel_focus(cx: &mut TestAppContext) {
     let (harness, cx) = demo_after_a_run(cx).await;
     harness.workspace.update_in(cx, |workspace, window, cx| {
         workspace.close_panel::<TerminalPanel>(window, cx);
@@ -2252,7 +2250,10 @@ async fn single_clicking_a_row_opens_details_without_stealing_panel_focus(
     let panel_focused = harness
         .panel
         .update_in(cx, |panel, window, _| panel.focus_handle.is_focused(window));
-    assert!(panel_focused, "single-clicking keeps focus in Test Explorer");
+    assert!(
+        panel_focused,
+        "single-clicking keeps focus in Test Explorer"
+    );
 }
 
 async fn setup_csharp_editor<'a>(
@@ -2311,9 +2312,7 @@ fn open_context_menu_at(harness: &Harness, needle: &str, cx: &mut VisualTestCont
 }
 
 #[gpui::test]
-async fn context_menu_in_test_method_offers_run_and_debug_for_that_method(
-    cx: &mut TestAppContext,
-) {
+async fn context_menu_in_test_method_offers_run_and_debug_for_that_method(cx: &mut TestAppContext) {
     cx.update(|cx| {
         dap::DapRegistry::global(cx).add_adapter(Arc::new(AdapterStandIn("sharpdbg")));
     });
@@ -2330,11 +2329,7 @@ async fn context_menu_in_test_method_offers_run_and_debug_for_that_method(
     )
     .await;
 
-    open_context_menu_at(
-        &harness,
-        "var once = PhoneNumberUtils.ToCanonical",
-        cx,
-    );
+    open_context_menu_at(&harness, "var once = PhoneNumberUtils.ToCanonical", cx);
 
     let run_bounds = cx
         .debug_bounds("MENU_ITEM-Run Test")
@@ -2353,11 +2348,7 @@ async fn context_menu_in_test_method_offers_run_and_debug_for_that_method(
         Some(format!("FullyQualifiedName={PHONE_CLASS}.{IDEMPOTENT}"))
     );
 
-    open_context_menu_at(
-        &harness,
-        "var once = PhoneNumberUtils.ToCanonical",
-        cx,
-    );
+    open_context_menu_at(&harness, "var once = PhoneNumberUtils.ToCanonical", cx);
     let debug_bounds = cx
         .debug_bounds("MENU_ITEM-Debug Test")
         .expect("Debug Test menu item rendered");

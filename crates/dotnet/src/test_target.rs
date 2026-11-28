@@ -241,7 +241,11 @@ fn attribute_simple_base<'a>(attribute: tree_sitter::Node<'_>, source: &'a str) 
     let name_node = attribute.child_by_field_name("name")?;
     let raw = node_text(name_node, source)?;
     let before_generic = raw.split('<').next().unwrap_or(raw).trim();
-    let simple = before_generic.rsplit('.').next().unwrap_or(before_generic).trim();
+    let simple = before_generic
+        .rsplit('.')
+        .next()
+        .unwrap_or(before_generic)
+        .trim();
     Some(crate::without_attribute_suffix(simple))
 }
 
@@ -310,12 +314,14 @@ fn type_contains_test(
 }
 
 fn type_arity(type_node: tree_sitter::Node<'_>) -> usize {
-    let params = type_node.child_by_field_name("type_parameters").or_else(|| {
-        let mut cursor = type_node.walk();
-        type_node
-            .children(&mut cursor)
-            .find(|child| child.kind() == "type_parameter_list")
-    });
+    let params = type_node
+        .child_by_field_name("type_parameters")
+        .or_else(|| {
+            let mut cursor = type_node.walk();
+            type_node
+                .children(&mut cursor)
+                .find(|child| child.kind() == "type_parameter_list")
+        });
     let Some(params) = params else {
         return 0;
     };
@@ -434,12 +440,8 @@ pub fn test_target_in_syntax_tree(
     }
 
     for index in (0..types.len()).rev() {
-        if type_contains_test(
-            types[index],
-            source,
-            extra_test_attributes,
-            extra_test_rows,
-        ) && let Some(class_fqn) = qualified_type_name(&namespaces, &types[..=index], source)
+        if type_contains_test(types[index], source, extra_test_attributes, extra_test_rows)
+            && let Some(class_fqn) = qualified_type_name(&namespaces, &types[..=index], source)
             && let Some(name_node) = types[index].child_by_field_name("name")
         {
             return Some(SourceTestTarget {
