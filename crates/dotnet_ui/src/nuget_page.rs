@@ -9,10 +9,10 @@ use anyhow::{Context as _, Result};
 use collections::HashMap;
 use dotnet::{
     AddPackage, DependencyGroup, ListKind, NuGetVersion, PackageEntry, PackageListReport,
-    PackageSource, PackageStatus, PackageUpdate, PackageUsage, ProjectPackages, ServiceIndex,
-    add_arguments, best_dependency_group, command_line, format_downloads, merge_package_status,
-    merge_solution_packages, remove_arguments, severity_label, update_commands,
-    updates_from_outdated,
+    PackageSource, PackageStatus, PackageUpdate, PackageUsage, ProjectPackages, RegistrationPage,
+    ServiceIndex, add_arguments, best_dependency_group, command_line, format_downloads,
+    merge_package_status, merge_solution_packages, remove_arguments, severity_label,
+    update_commands, updates_from_outdated,
 };
 use editor::{Editor, EditorEvent};
 use fs::Fs;
@@ -44,8 +44,8 @@ use crate::{
         show_toast,
     },
     nuget_client::{
-        self, Cli, Loaded, PAGE_SIZE, ProjectInfo, RemoteDetails, load_remote_details,
-        load_service_index, read_package_sources, search_nuget_org,
+        self, Cli, Loaded, PAGE_SIZE, ProjectInfo, RemoteDetails, load_registration_page,
+        load_remote_details, load_service_index, read_package_sources, search_nuget_org,
     },
     solution_view::{active_solution_worktree, stored_solution_file},
     test_runner::{DotnetInvocation, ProcessEvent, TestLauncher, project_environment},
@@ -286,6 +286,8 @@ pub(crate) struct Details {
     /// Newest first.
     pub versions: Vec<String>,
     pub entries: Vec<PackageEntry>,
+    /// Registration pages not fetched yet, each covering a range of versions.
+    pub pages: Vec<RegistrationPage>,
     pub chosen: Option<String>,
     pub checked: BTreeSet<PathBuf>,
     pub framework: Option<String>,
@@ -376,6 +378,7 @@ pub(crate) struct NuGetPage {
     pub(crate) details: Option<Details>,
     details_task: Option<Task<()>>,
     readme_task: Option<Task<()>>,
+    registration_task: Option<Task<()>>,
     pub(crate) update_selection: BTreeSet<String>,
     operation: Option<Operation>,
     list_scroll: UniformListScrollHandle,
@@ -517,6 +520,7 @@ impl NuGetPage {
                 details: None,
                 details_task: None,
                 readme_task: None,
+                registration_task: None,
                 update_selection: BTreeSet::new(),
                 operation: None,
                 list_scroll: UniformListScrollHandle::new(),
@@ -935,6 +939,7 @@ impl NuGetPage {
         self.details = None;
         self.details_task = None;
         self.readme_task = None;
+        self.registration_task = None;
         if tab == Tab::Browse && self.browse.fetch.is_none() {
             self.fetch_browse(false, false, cx);
         }
@@ -1207,6 +1212,7 @@ impl NuGetPage {
             state: DetailState::Loading,
             versions: Vec::new(),
             entries: Vec::new(),
+            pages: Vec::new(),
             chosen: None,
             checked,
             framework: None,
@@ -1215,6 +1221,7 @@ impl NuGetPage {
             verified: row.verified,
         });
         self.readme_task = None;
+        self.registration_task = None;
         self.load_details(row, cx);
         cx.notify();
     }
@@ -1305,6 +1312,7 @@ impl NuGetPage {
                                 RemoteDetails {
                                     versions,
                                     entries: Vec::new(),
+                                    pages: Vec::new(),
                                 },
                             )));
                             break;
@@ -1339,6 +1347,7 @@ impl NuGetPage {
                 details.source = source;
                 details.versions = remote.versions;
                 details.entries = remote.entries;
+                details.pages = remote.pages;
                 details.state = DetailState::Loaded;
                 if let Some(enrich) = enrich {
                     details.downloads = enrich.downloads.or(details.downloads);
@@ -1410,6 +1419,7 @@ impl NuGetPage {
             details.framework = None;
         }
         self.load_readme(cx);
+        self.load_chosen_registration(cx);
         cx.notify();
     }
 
@@ -1419,7 +1429,54 @@ impl NuGetPage {
             details.framework = None;
         }
         self.load_readme(cx);
+        self.load_chosen_registration(cx);
         cx.notify();
+    }
+
+    /// The details of a version come from its registration page; one that is not loaded yet is
+    /// fetched now.
+    fn load_chosen_registration(&mut self, cx: &mut Context<Self>) {
+        self.registration_task = None;
+        let Some(details) = &self.details else {
+            return;
+        };
+        if details.chosen_entry().is_some() || !is_nuget_org(&details.source) {
+            return;
+        }
+        let Some(version) = details
+            .chosen
+            .as_deref()
+            .and_then(|chosen| NuGetVersion::parse(chosen).ok())
+        else {
+            return;
+        };
+        let Some(page) = details.pages.iter().find(|page| {
+            matches!(
+                (NuGetVersion::parse(&page.lower), NuGetVersion::parse(&page.upper)),
+                (Ok(lower), Ok(upper)) if lower <= version && version <= upper
+            )
+        }) else {
+            return;
+        };
+        let (url, id) = (page.url.clone(), details.id.clone());
+        let http = self.http.clone();
+        self.registration_task = Some(cx.spawn(async move |this, cx| {
+            let entries = load_registration_page(http, url.clone()).await;
+            this.update(cx, |this, cx| {
+                let Some(details) = this.details.as_mut().filter(|details| details.id == id) else {
+                    return;
+                };
+                match entries {
+                    Ok(entries) => {
+                        details.pages.retain(|page| page.url != url);
+                        details.entries.extend(entries);
+                    }
+                    Err(error) => log::warn!("registration page of {id}: {error:#}"),
+                }
+                cx.notify();
+            })
+            .log_err();
+        }));
     }
 
     fn load_readme(&mut self, cx: &mut Context<Self>) {
