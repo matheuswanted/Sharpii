@@ -74,18 +74,20 @@ pub use nuget_api::{
     is_nuget_org_url, latest_entry, latest_version, merge_nuget_configs, nuspec_url,
     parse_flat_container_versions, parse_nuget_config, parse_registration_index,
     parse_registration_page, parse_search_response, parse_service_index, readme_url,
-    registration_index_url, search_url, severity_label,
+    registration_index_url, search_url, severity_label, strip_readme_images,
 };
 pub use packages::{
     AddPackage, AlternativePackage, CENTRAL_PACKAGES_FILE_NAME, CentralPackageVersion,
-    CentralPackages, InstalledPackage, ListKind, ListProblem, ListQuery, ListedFramework,
-    ListedPackage, ListedProject, NuGetVersion, PackageListReport, PackageStatus, PackageUpdate,
-    PackageUsage, ProjectPackageVersion, ProjectPackages, SearchPackage, SearchProblem,
-    SearchQuery, SearchReport, SearchSource, VersionSource, Vulnerability, add_arguments,
-    central_props_candidates, installed_packages, list_arguments, merge_package_status,
-    merge_solution_packages, parse_package_list, parse_package_search, remove_arguments,
-    remove_package_version, search_arguments, unused_central_versions, update_arguments,
-    update_commands, updates_from_outdated,
+    CentralPackages, ChangeOutcome, InstalledPackage, ListKind, ListProblem, ListQuery,
+    ListedFramework, ListedPackage, ListedProject, NuGetVersion, PackageListReport, PackageStatus,
+    PackageUpdate, PackageUsage, ProjectPackageVersion, ProjectPackages, RequestedVersion,
+    SearchPackage, SearchProblem, SearchQuery, SearchReport, SearchSource, VersionSource,
+    Vulnerability, add_arguments, central_props_candidates, change_outcome,
+    classify_requested_version, display_version, extract_json_document, first_error_line,
+    installed_packages, is_restore_needed_problem, list_arguments, list_check_report,
+    merge_package_status, merge_solution_packages, parse_package_list, parse_package_search,
+    remove_arguments, remove_package_version, search_arguments, unused_central_versions,
+    update_arguments, update_commands, updates_from_outdated,
 };
 pub use project::{
     ItemAction, ItemKind, PackageReference, ProjectFile, ProjectItem, nested_project_directories,
@@ -109,9 +111,10 @@ pub use templates::{
     NameError, NewArguments, ParameterChoice, ParameterForm, ParameterKind, SolutionAddOutcome,
     SolutionFormat, SolutionPlacement, SolutionRemoveOutcome, Template, TemplateCacheError,
     TemplateCatalog, TemplateGroup, TemplateKind, TemplateParameter, classify_sln_add,
-    classify_sln_remove, group_templates, new_arguments, new_solution_arguments,
-    parse_dry_run_conflicts, parse_dry_run_created_paths, parse_template_cache,
-    parse_template_table, pick_template, sln_add_arguments, sln_remove_arguments,
+    classify_sln_remove, command_path, display_path, group_templates, new_arguments,
+    new_gitignore_arguments, new_solution_arguments, parameter_label, parse_dry_run_conflicts,
+    parse_dry_run_created_paths, parse_template_cache, parse_template_table, pick_template,
+    project_file_extension, restore_arguments, sln_add_arguments, sln_remove_arguments,
     solution_template, split_parameters, template_cache_path, validate_name,
 };
 pub use test_discovery::{

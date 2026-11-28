@@ -1218,6 +1218,228 @@ pub fn update_commands(updates: &[PackageUpdate]) -> Result<Vec<Vec<String>>> {
         .collect()
 }
 
+// ---------------------------------------------------------------------------------------------
+// Requested versions: plain, pinned, ranges
+// ---------------------------------------------------------------------------------------------
+
+/// What the version text of a `PackageReference` or `PackageVersion` asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RequestedVersion {
+    /// `13.0.1`: a minimum, the CLI's normal output.
+    Plain,
+    /// `[7.2.2]`: exactly this version, a deliberate pin.
+    ExactPin,
+    /// `[1.0,2.0)`, `(,3.0]`, `[1.0,)`.
+    Range,
+    /// `1.*`, `*-*`.
+    Floating,
+}
+
+impl RequestedVersion {
+    /// Everything but a plain version was written on purpose and is not upgraded in bulk.
+    pub fn is_pinned(self) -> bool {
+        self != RequestedVersion::Plain
+    }
+}
+
+pub fn classify_requested_version(text: &str) -> RequestedVersion {
+    let text = text.trim();
+    if text.contains('*') {
+        return RequestedVersion::Floating;
+    }
+    let opens = text.starts_with('[') || text.starts_with('(');
+    let closes = text.ends_with(']') || text.ends_with(')');
+    if !(opens && closes) {
+        return RequestedVersion::Plain;
+    }
+    if text.starts_with('[') && text.ends_with(']') && !text.contains(',') {
+        RequestedVersion::ExactPin
+    } else {
+        RequestedVersion::Range
+    }
+}
+
+/// The version as a person reads it: `[7.2.2]` becomes `7.2.2` and build metadata (`+build.694`)
+/// is dropped. Ranges and floating versions stay as written, they have no single version.
+pub fn display_version(text: &str) -> String {
+    let text = text.trim();
+    let inner = match classify_requested_version(text) {
+        RequestedVersion::ExactPin => text
+            .strip_prefix('[')
+            .and_then(|rest| rest.strip_suffix(']'))
+            .map_or(text, str::trim),
+        RequestedVersion::Plain => text,
+        RequestedVersion::Range | RequestedVersion::Floating => return text.to_string(),
+    };
+    inner
+        .split_once('+')
+        .map_or(inner, |(version, _)| version)
+        .to_string()
+}
+
+// ---------------------------------------------------------------------------------------------
+// Did a `dotnet` run work? Exit code AND output.
+// ---------------------------------------------------------------------------------------------
+
+/// A line the CLI or MSBuild prints for an error: `error: NU1605: ...`, `error NU1101: ...` or
+/// `path(1,2): error CS0103: ...`.
+fn is_error_line(line: &str) -> bool {
+    let line = line.trim_start();
+    let lower = line.to_ascii_lowercase();
+    lower.starts_with("error:")
+        || lower.starts_with("error ")
+        || lower.contains(": error ")
+        || lower.contains(": error:")
+}
+
+fn is_failed_restore_line(line: &str) -> bool {
+    line.to_ascii_lowercase().contains("failed to restore")
+}
+
+/// The text of the first error line, without its `error:` label. Falls back to the
+/// "Failed to restore" line.
+pub fn first_error_line(lines: &[String]) -> Option<String> {
+    let error = lines.iter().find(|line| is_error_line(line)).map(|line| {
+        let trimmed = line.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        let after_label = if lower.starts_with("error") {
+            Some("error".len())
+        } else {
+            lower
+                .find(": error")
+                .map(|position| position + ": error".len())
+        };
+        let text = match after_label {
+            Some(position) => trimmed[position..].trim_start_matches([':', ' ']),
+            None => trimmed,
+        };
+        text.trim().to_string()
+    });
+    error.or_else(|| {
+        lines
+            .iter()
+            .find(|line| is_failed_restore_line(line))
+            .map(|line| line.trim().to_string())
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChangeOutcome {
+    Succeeded,
+    /// Exit code 0, yet the output has errors or a failed restore: the project file was changed
+    /// (`dotnet package add` writes the reference first) but the packages did not restore.
+    RestoreFailed(String),
+    /// The command itself failed.
+    Failed(String),
+}
+
+/// `dotnet package add|update|remove` and `dotnet restore` exit with 0 after an `error: NU1605`
+/// restore failure, so the output decides as well.
+pub fn change_outcome(lines: &[String], exit_code: Option<i32>) -> ChangeOutcome {
+    let error = first_error_line(lines);
+    match exit_code {
+        Some(0) => match error {
+            Some(error) => ChangeOutcome::RestoreFailed(error),
+            None => ChangeOutcome::Succeeded,
+        },
+        Some(code) => ChangeOutcome::Failed(
+            error.unwrap_or_else(|| format!("dotnet exited with code {code}")),
+        ),
+        None => ChangeOutcome::Failed(
+            error.unwrap_or_else(|| "dotnet was ended by a signal".to_string()),
+        ),
+    }
+}
+
+/// The JSON document of a `dotnet package list --format json` run in its output lines: from the
+/// first line that starts with `{` to the brace that closes it. Lines around it (a warning on
+/// stderr, a banner) are ignored.
+pub fn extract_json_document(lines: &[String]) -> Option<String> {
+    let start = lines
+        .iter()
+        .position(|line| line.trim_start().starts_with('{'))?;
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut document = String::new();
+    for line in lines.iter().skip(start) {
+        for character in line.chars() {
+            if in_string {
+                if escaped {
+                    escaped = false;
+                } else if character == '\\' {
+                    escaped = true;
+                } else if character == '"' {
+                    in_string = false;
+                }
+            } else {
+                match character {
+                    '"' => in_string = true,
+                    '{' => depth += 1,
+                    '}' => depth = depth.saturating_sub(1),
+                    _ => {}
+                }
+            }
+        }
+        document.push_str(line);
+        document.push('\n');
+        if depth == 0 && !in_string {
+            return Some(document);
+        }
+    }
+    None
+}
+
+/// An error `problems` entry that only says a project was not restored: the page shows that as
+/// "Restore needed", not as a failed check.
+pub fn is_restore_needed_problem(problem: &ListProblem) -> bool {
+    problem.text.contains("No assets file was found") || problem.text.contains("Run restore")
+}
+
+/// The report of a check, or the message of its failure: no document in the output, an error
+/// entry in `problems` that is not "restore needed", or a non-zero exit with nothing explaining
+/// it. A missing feed or a failed restore must never read as "nothing to update".
+pub fn list_check_report(
+    lines: &[String],
+    exit_code: Option<i32>,
+) -> std::result::Result<PackageListReport, String> {
+    let failure_message = |fallback: String| first_error_line(lines).unwrap_or(fallback);
+    let exit_text = |code: Option<i32>| match code {
+        Some(code) => format!("dotnet exited with code {code}"),
+        None => "dotnet was ended by a signal".to_string(),
+    };
+    let Some(document) = extract_json_document(lines) else {
+        let first = lines
+            .iter()
+            .map(|line| line.trim())
+            .find(|line| !line.is_empty())
+            .map_or_else(|| exit_text(exit_code), str::to_string);
+        return Err(failure_message(first));
+    };
+    let report =
+        parse_package_list(&document).map_err(|error| failure_message(format!("{error:#}")))?;
+    let is_error = |problem: &&ListProblem| {
+        problem
+            .level
+            .as_deref()
+            .is_none_or(|level| level.eq_ignore_ascii_case("error"))
+    };
+    if let Some(problem) = report
+        .problems
+        .iter()
+        .filter(is_error)
+        .find(|problem| !is_restore_needed_problem(problem))
+    {
+        let first = problem.text.lines().next().unwrap_or_default().trim();
+        return Err(first.to_string());
+    }
+    let restore_needed = report.problems.iter().any(is_restore_needed_problem);
+    if exit_code != Some(0) && !restore_needed {
+        return Err(failure_message(exit_text(exit_code)));
+    }
+    Ok(report)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2788,5 +3010,200 @@ mod tests {
             assert!(command[2].contains('@'));
             assert_eq!(command[command.len() - 2], "--project");
         }
+    }
+
+    // -- requested versions ---------------------------------------------------------------
+
+    #[test]
+    fn requested_versions_are_classified() {
+        // real: the owner's props pin `[7.2.2]` and `[1.1.2]`; the rest is NuGet's documented syntax
+        for (text, kind) in [
+            ("13.0.1", RequestedVersion::Plain),
+            ("8.4.0+build.694", RequestedVersion::Plain),
+            ("2.0.0-preview.1", RequestedVersion::Plain),
+            ("$(SerilogVersion)", RequestedVersion::Plain),
+            ("[7.2.2]", RequestedVersion::ExactPin),
+            (" [1.1.2] ", RequestedVersion::ExactPin),
+            ("[1.0,2.0)", RequestedVersion::Range),
+            ("(,3.0]", RequestedVersion::Range),
+            ("[1.0,)", RequestedVersion::Range),
+            ("(1.0,2.0)", RequestedVersion::Range),
+            ("1.*", RequestedVersion::Floating),
+            ("*", RequestedVersion::Floating),
+            ("1.0.*-*", RequestedVersion::Floating),
+        ] {
+            assert_eq!(classify_requested_version(text), kind, "{text}");
+        }
+        assert!(!RequestedVersion::Plain.is_pinned());
+        assert!(RequestedVersion::ExactPin.is_pinned());
+        assert!(RequestedVersion::Range.is_pinned());
+        assert!(RequestedVersion::Floating.is_pinned());
+    }
+
+    #[test]
+    fn the_owners_pinned_packages_are_found_in_his_props() {
+        // real: vs_core_api.Directory.Packages.props
+        let props = central(REAL_PROPS);
+        let fluent = props.version_of("FluentAssertions").unwrap();
+        assert_eq!(
+            classify_requested_version(fluent.version.as_deref().unwrap()),
+            RequestedVersion::ExactPin
+        );
+        let newtonsoft = props.version_of("Newtonsoft.Json");
+        if let Some(entry) = newtonsoft {
+            assert_eq!(
+                classify_requested_version(entry.version.as_deref().unwrap()),
+                RequestedVersion::Plain
+            );
+        }
+    }
+
+    #[test]
+    fn versions_are_displayed_without_brackets_and_build_metadata() {
+        assert_eq!(display_version("[7.2.2]"), "7.2.2");
+        assert_eq!(display_version("8.4.0+build.694"), "8.4.0");
+        assert_eq!(display_version("[8.4.0+build.694]"), "8.4.0");
+        assert_eq!(display_version("1.0.0-beta.2+sha.5114f85"), "1.0.0-beta.2");
+        assert_eq!(display_version("13.0.1"), "13.0.1");
+        assert_eq!(display_version("[1.0,2.0)"), "[1.0,2.0)");
+        assert_eq!(display_version("1.*"), "1.*");
+    }
+
+    // -- did the command work -------------------------------------------------------------
+
+    fn lines(text: &str) -> Vec<String> {
+        text.lines().map(str::to_string).collect()
+    }
+
+    #[test]
+    fn a_restore_failure_after_exit_code_zero_is_a_failure() {
+        // real: `dotnet package add Serilog.Sinks.Console --version 6.1.1` in a project that
+        // references Serilog 2.0.0. Exit code 0, the reference was written, the restore failed.
+        let output = lines(include_str!("fixtures_packages/add_restore_failed.txt"));
+
+        let outcome = change_outcome(&output, Some(0));
+
+        match outcome {
+            ChangeOutcome::RestoreFailed(message) => {
+                assert!(message.starts_with("NU1605: Warning As Error"), "{message}");
+                assert!(!message.starts_with("error"), "{message}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_clean_run_is_a_success_and_a_bad_exit_code_a_failure() {
+        let clean = lines(
+            "info : Adding PackageReference for package 'Dapper' into project 'A.csproj'.\nwarn : NU1507: There are 2 package sources defined\ninfo : Writing assets file to disk.\n    0 Error(s)",
+        );
+        assert_eq!(change_outcome(&clean, Some(0)), ChangeOutcome::Succeeded);
+        assert_eq!(
+            change_outcome(&clean, Some(1)),
+            ChangeOutcome::Failed("dotnet exited with code 1".to_string())
+        );
+        assert_eq!(
+            change_outcome(&lines("error: NU1101: Unable to find package X"), Some(1)),
+            ChangeOutcome::Failed("NU1101: Unable to find package X".to_string())
+        );
+        assert_eq!(
+            change_outcome(&clean, None),
+            ChangeOutcome::Failed("dotnet was ended by a signal".to_string())
+        );
+        let failed_restore_only = lines("log  : Failed to restore /r/A.csproj (in 68 ms).");
+        assert_eq!(
+            change_outcome(&failed_restore_only, Some(0)),
+            ChangeOutcome::RestoreFailed(
+                "log  : Failed to restore /r/A.csproj (in 68 ms).".to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn msbuild_style_error_lines_count_and_are_cleaned() {
+        let output = lines(
+            "/r/A.csproj : error NU1101: Unable to find package Nope. No packages exist with this id",
+        );
+        assert_eq!(
+            first_error_line(&output).as_deref(),
+            Some("NU1101: Unable to find package Nope. No packages exist with this id")
+        );
+        assert_eq!(
+            first_error_line(&lines("info : fine\nwarn : not an error")),
+            None
+        );
+    }
+
+    #[test]
+    fn the_json_document_is_found_between_other_lines() {
+        let output = lines(
+            "warn : something on stderr\n{\n  \"version\": 1,\n  \"text\": \"a } brace and a \\\" quote\"\n}\ntrailing noise {",
+        );
+        let document = extract_json_document(&output).unwrap();
+        assert!(document.trim_end().ends_with('}'));
+        assert!(!document.contains("trailing noise"));
+        assert!(!document.contains("warn"));
+        assert_eq!(extract_json_document(&lines("no json here")), None);
+        assert_eq!(extract_json_document(&lines("{\n  \"unclosed\": 1")), None);
+    }
+
+    #[test]
+    fn a_successful_check_gives_the_report() {
+        // real: list_outdated_solution.json
+        let output = lines(LIST_OUTDATED_SOLUTION);
+        let report = list_check_report(&output, Some(0)).unwrap();
+        assert!(!report.projects.is_empty());
+    }
+
+    #[test]
+    fn a_check_that_prints_nothing_parseable_fails_with_the_first_error_line() {
+        // real: `dotnet package list --vulnerable --include-transitive` given as one argument
+        let usage = lines(
+            "Unrecognized command or argument '--vulnerable --include-transitive'.\nDescription:\n  List all package references of the project or solution.",
+        );
+        assert_eq!(
+            list_check_report(&usage, Some(1)).unwrap_err(),
+            "Unrecognized command or argument '--vulnerable --include-transitive'."
+        );
+        assert_eq!(
+            list_check_report(&[], Some(0)).unwrap_err(),
+            "dotnet exited with code 0"
+        );
+        assert_eq!(
+            list_check_report(&lines("error: NU1605: Detected package downgrade"), Some(1))
+                .unwrap_err(),
+            "NU1605: Detected package downgrade"
+        );
+    }
+
+    #[test]
+    fn a_non_zero_exit_with_a_report_that_explains_nothing_is_a_failure() {
+        let report = lines(LIST_PLAIN);
+        assert_eq!(
+            list_check_report(&report, Some(1)).unwrap_err(),
+            "dotnet exited with code 1"
+        );
+        assert!(list_check_report(&report, Some(0)).is_ok());
+    }
+
+    #[test]
+    fn an_error_problem_fails_the_check_but_restore_needed_does_not() {
+        // real: list_no_restore.json, printed with exit code 1 by SDK 11.0.100
+        let restore_needed = lines(LIST_NO_RESTORE);
+        let report = list_check_report(&restore_needed, Some(1)).unwrap();
+        assert_eq!(report.problems.len(), 1);
+        assert!(is_restore_needed_problem(&report.problems[0]));
+
+        let failed = lines(
+            r#"{ "version": 1, "problems": [ { "project": "/r/A.csproj", "level": "error", "text": "NU1301: Unable to load the service index for source https://example.invalid/v3/index.json.\nsecond line" } ], "projects": [] }"#,
+        );
+        assert_eq!(
+            list_check_report(&failed, Some(1)).unwrap_err(),
+            "NU1301: Unable to load the service index for source https://example.invalid/v3/index.json."
+        );
+        let warning_only = lines(
+            r#"{ "version": 1, "problems": [ { "level": "warn", "text": "NU1507: two sources" } ], "projects": [] }"#,
+        );
+        assert!(list_check_report(&warning_only, Some(0)).is_ok());
     }
 }

@@ -82,7 +82,7 @@ pub use new_type::{
     NewCSharpFile, NewClass, NewEnum, NewInterface, NewRecord, NewStruct,
     open_new_csharp_file_modal,
 };
-pub use nuget_page::ManageNuGetPackages;
+pub use nuget_page::ManageNugetPackages;
 pub use solution_view::{
     DependencyRow, LayoutRequest, RootToggle, RowInfo, RowRole, SelectChoice, SolutionChoice,
     SolutionEntry, SolutionLayouts, SolutionView, activate_dependency, extend_context_menu,
