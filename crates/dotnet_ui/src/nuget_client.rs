@@ -4,28 +4,26 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, ensure};
+use async_compression::futures::bufread::GzipDecoder;
 use collections::HashMap;
 use dotnet::{
     CentralPackages, ListKind, ListQuery, NUGET_ORG_SERVICE_INDEX_URL, NuGetConfig, PackageEntry,
-    PackageListReport, PackageSource, ProjectFile, ProjectPackages, SearchPackage, SearchQuery,
-    SearchResponse, ServiceIndex, Solution, central_props_candidates, flat_container_versions_url,
-    installed_packages, list_arguments, merge_nuget_configs, parse_flat_container_versions,
-    parse_nuget_config, parse_package_list, parse_package_search, parse_registration_index,
-    parse_registration_page, parse_search_response, parse_service_index, readme_url,
-    registration_index_url, remove_package_version, search_arguments, search_url,
+    PackageListReport, PackageSource, ProjectFile, ProjectPackages, RegistrationPage,
+    SearchPackage, SearchQuery, SearchResponse, ServiceIndex, Solution, central_props_candidates,
+    flat_container_versions_url, installed_packages, list_arguments, merge_nuget_configs,
+    parse_flat_container_versions, parse_nuget_config, parse_package_list, parse_package_search,
+    parse_registration_index, parse_registration_page, parse_search_response, parse_service_index,
+    readme_url, registration_index_url, remove_package_version, search_arguments, search_url,
     unused_central_versions,
 };
 use fs::Fs;
-use futures::{AsyncReadExt as _, StreamExt as _, future::join_all};
+use futures::{AsyncReadExt as _, StreamExt as _, io::BufReader};
 use gpui::AsyncApp;
 use http_client::{AsyncBody, HttpClient, StatusCode};
 
 use crate::test_runner::{DotnetInvocation, ProcessEvent, TestLauncher};
 
 pub(crate) const PAGE_SIZE: u32 = 20;
-
-/// Registration pages hold 64 versions each; the newest ones are what a details pane needs.
-const REGISTRATION_PAGES: usize = 4;
 
 const CONFIG_FILE_NAMES: [&str; 3] = ["NuGet.Config", "nuget.config", "NuGet.config"];
 
@@ -217,10 +215,14 @@ async fn fetch_text(http: &Arc<dyn HttpClient>, url: &str) -> Result<Option<Stri
         .await
         .with_context(|| format!("could not read the answer of {url}"))?;
     ensure!(status.is_success(), "{url} answered {status}");
-    ensure!(
-        !body.starts_with(&[0x1f, 0x8b]),
-        "{url} answered with compressed data"
-    );
+    if body.starts_with(&[0x1f, 0x8b]) {
+        let mut decompressed = Vec::new();
+        GzipDecoder::new(BufReader::new(body.as_slice()))
+            .read_to_end(&mut decompressed)
+            .await
+            .with_context(|| format!("could not decompress the answer of {url}"))?;
+        body = decompressed;
+    }
     Ok(Some(
         String::from_utf8(body).context("the answer is not text")?,
     ))
@@ -257,14 +259,8 @@ pub(crate) struct RemoteDetails {
     /// Every version nuget.org lists, oldest first.
     pub versions: Vec<String>,
     pub entries: Vec<PackageEntry>,
-}
-
-/// The gzip registration hives need a decompressor this crate does not have, so the plain
-/// hive is asked for instead. It holds the versions SemVer 1.0 can express; the version list
-/// comes from the flat container, which has them all.
-fn plain_registrations_base(base: &str) -> String {
-    base.replace("-gz-semver2", "-semver1")
-        .replace("-gz-semver1", "-semver1")
+    /// Registration pages not fetched yet; `load_registration_page` brings one in.
+    pub pages: Vec<RegistrationPage>,
 }
 
 pub(crate) async fn load_remote_details(
@@ -277,7 +273,7 @@ pub(crate) async fn load_remote_details(
         &flat_container_versions_url(&index.package_base_address, &id),
     )
     .await;
-    let registration = load_registration_entries(&http, &index, &id).await;
+    let registration = load_registration(&http, &index, &id).await;
     match (flat, registration) {
         (Ok(None), Ok(None)) => Ok(None),
         (Err(error), Err(_)) => Err(error),
@@ -286,39 +282,52 @@ pub(crate) async fn load_remote_details(
                 Ok(Some(text)) => parse_flat_container_versions(&text)?,
                 _ => Vec::new(),
             };
-            let entries = registration.ok().flatten().unwrap_or_default();
+            let (entries, pages) = registration.ok().flatten().unwrap_or_default();
             if versions.is_empty() {
                 versions = entries.iter().map(|entry| entry.version.clone()).collect();
             }
-            Ok(Some(RemoteDetails { versions, entries }))
+            Ok(Some(RemoteDetails {
+                versions,
+                entries,
+                pages,
+            }))
         }
     }
 }
 
-async fn load_registration_entries(
+/// The registration index, with the newest page fetched for the default selection. The older
+/// pages stay in the second part of the answer until a version in them is chosen.
+async fn load_registration(
     http: &Arc<dyn HttpClient>,
     index: &ServiceIndex,
     id: &str,
-) -> Result<Option<Vec<PackageEntry>>> {
-    let base = plain_registrations_base(&index.registrations_base);
-    let Some(text) = fetch_text(http, &registration_index_url(&base, id)).await? else {
+) -> Result<Option<(Vec<PackageEntry>, Vec<RegistrationPage>)>> {
+    let Some(text) =
+        fetch_text(http, &registration_index_url(&index.registrations_base, id)).await?
+    else {
         return Ok(None);
     };
     let registration = parse_registration_index(&text)?;
     let mut entries: Vec<PackageEntry> = registration.inline_entries().cloned().collect();
-    let pages = registration.pages_to_fetch();
-    let newest = pages.iter().rev().take(REGISTRATION_PAGES).copied();
-    let fetched = join_all(newest.map(|url| fetch_text(http, url))).await;
-    for page_text in fetched {
-        if let Some(page_text) = page_text? {
-            entries.extend(
-                parse_registration_page(&page_text)?
-                    .entries
-                    .unwrap_or_default(),
-            );
-        }
+    let mut pages: Vec<RegistrationPage> = registration
+        .pages
+        .into_iter()
+        .filter(|page| page.entries.is_none() && !page.url.is_empty())
+        .collect();
+    if let Some(newest) = pages.pop() {
+        entries.extend(load_registration_page(http.clone(), newest.url).await?);
     }
-    Ok(Some(entries))
+    Ok(Some((entries, pages)))
+}
+
+pub(crate) async fn load_registration_page(
+    http: Arc<dyn HttpClient>,
+    url: String,
+) -> Result<Vec<PackageEntry>> {
+    let text = fetch_text(&http, &url)
+        .await?
+        .with_context(|| format!("{url} is missing"))?;
+    Ok(parse_registration_page(&text)?.entries.unwrap_or_default())
 }
 
 pub(crate) async fn load_readme(

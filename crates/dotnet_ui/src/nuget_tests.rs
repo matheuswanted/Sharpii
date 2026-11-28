@@ -5,8 +5,12 @@ use std::{
 };
 
 use anyhow::{Result, anyhow};
+use async_compression::futures::bufread::GzipEncoder;
 use fs::{FakeFs, Fs as _};
-use futures::{FutureExt as _, StreamExt as _, channel::oneshot, future::BoxFuture};
+use futures::{
+    AsyncReadExt as _, FutureExt as _, StreamExt as _, channel::oneshot, future::BoxFuture,
+    io::BufReader,
+};
 use gpui::{App, AppContext as _, Entity, TestAppContext, VisualTestContext};
 use http_client::{AsyncBody, HttpClient, Request, Response, Url, http::HeaderValue};
 use pretty_assertions::assert_eq;
@@ -170,7 +174,7 @@ struct Recorded {
 }
 
 struct FakeNuGet {
-    routes: Mutex<Vec<(String, String)>>,
+    routes: Mutex<Vec<(String, Vec<u8>)>>,
     requests: Mutex<Vec<Recorded>>,
     user_agent: HeaderValue,
 }
@@ -186,10 +190,14 @@ impl FakeNuGet {
 
     /// Answers 200 with `body` for every URL that contains `fragment`; the first route wins.
     fn route(&self, fragment: &str, body: &str) {
+        self.route_bytes(fragment, body.as_bytes().to_vec());
+    }
+
+    fn route_bytes(&self, fragment: &str, body: Vec<u8>) {
         self.routes
             .lock()
             .expect("routes")
-            .push((fragment.to_string(), body.to_string()));
+            .push((fragment.to_string(), body));
     }
 
     fn requests(&self) -> Vec<Recorded> {
@@ -1014,7 +1022,35 @@ async fn a_private_source_goes_through_the_cli_with_source_and_never_through_htt
 
 // ----- details -----------------------------------------------------------------------------
 
-/// The registration of a package whose page is the given fixture.
+fn gzip(text: &str) -> Vec<u8> {
+    let mut compressed = Vec::new();
+    futures::executor::block_on(
+        GzipEncoder::new(BufReader::new(text.as_bytes())).read_to_end(&mut compressed),
+    )
+    .expect("gzip");
+    compressed
+}
+
+fn registration_url(lower: &str, tail: &str) -> String {
+    format!("https://api.nuget.org/v3/registration5-gz-semver2/{lower}/{tail}")
+}
+
+fn registration_index(lower: &str, pages: &[(&str, &str, &str)]) -> String {
+    let items: Vec<_> = pages
+        .iter()
+        .map(|(name, first, last)| {
+            json!({
+                "@id": registration_url(lower, &format!("page/{name}.json")),
+                "count": 1,
+                "lower": first,
+                "upper": last,
+            })
+        })
+        .collect();
+    json!({ "count": items.len(), "items": items }).to_string()
+}
+
+/// The registration of a package whose page is the given fixture, in plain JSON.
 fn route_package(http: &FakeNuGet, id: &str, versions: &[&str], page: &str) {
     let lower = id.to_ascii_lowercase();
     http.route(
@@ -1022,19 +1058,40 @@ fn route_package(http: &FakeNuGet, id: &str, versions: &[&str], page: &str) {
         &json!({ "versions": versions }).to_string(),
     );
     http.route(
-        &format!("registration5-semver1/{lower}/index.json"),
-        &json!({
-            "count": 1,
-            "items": [{
-                "@id": format!("https://api.nuget.org/v3/registration5-semver1/{lower}/page/1.json"),
-                "count": 2,
-                "lower": versions.first().copied().unwrap_or_default(),
-                "upper": versions.last().copied().unwrap_or_default(),
-            }],
-        })
-        .to_string(),
+        &format!("registration5-gz-semver2/{lower}/index.json"),
+        &registration_index(
+            &lower,
+            &[(
+                "1",
+                versions.first().copied().unwrap_or_default(),
+                versions.last().copied().unwrap_or_default(),
+            )],
+        ),
     );
-    http.route(&format!("registration5-semver1/{lower}/page/1.json"), page);
+    http.route(
+        &format!("registration5-gz-semver2/{lower}/page/1.json"),
+        page,
+    );
+}
+
+/// A registration page with one version per `(version, description)`.
+fn page_of(versions: &[(&str, &str)]) -> String {
+    let items: Vec<_> = versions
+        .iter()
+        .map(|(version, description)| {
+            json!({ "catalogEntry": { "version": version, "description": description } })
+        })
+        .collect();
+    json!({ "count": items.len(), "items": items }).to_string()
+}
+
+fn chosen_description(page: &Entity<NuGetPage>, cx: &VisualTestContext) -> Option<String> {
+    page.read_with(cx, |page, _| {
+        page.details
+            .as_ref()
+            .and_then(|details| details.chosen_entry())
+            .and_then(|entry| entry.description.clone())
+    })
 }
 
 #[gpui::test]
@@ -1109,6 +1166,139 @@ async fn the_details_of_a_deprecated_package_carry_reasons_and_the_alternative(
             .and_then(|details| details.chosen.clone())),
         Some("0.0.2-preview".to_string())
     );
+}
+
+#[gpui::test]
+async fn gzip_compressed_registrations_are_decompressed(cx: &mut TestAppContext) {
+    let (harness, cx) = setup(cx, plain_tree(), plain_responder()).await;
+    nuget_org_routes(&harness.http);
+    let lower = "system.text.json";
+    harness.http.route(
+        &format!("v3-flatcontainer/{lower}/index.json"),
+        &json!({ "versions": ["5.0.0", "6.0.0"] }).to_string(),
+    );
+    harness.http.route_bytes(
+        &format!("registration5-gz-semver2/{lower}/index.json"),
+        gzip(&registration_index(lower, &[("1", "5.0.0", "6.0.0")])),
+    );
+    harness.http.route_bytes(
+        &format!("registration5-gz-semver2/{lower}/page/1.json"),
+        gzip(REGISTRATION_VULNERABLE),
+    );
+    let page = harness.open(None, cx);
+    select(&page, "System.Text.Json", cx);
+
+    page.read_with(cx, |page, _| {
+        let details = page.details.as_ref().expect("details");
+        assert!(matches!(details.state, DetailState::Loaded));
+        assert_eq!(details.chosen.as_deref(), Some("6.0.0"));
+        assert!(page.vulnerability_notes().contains(&(
+            "High".to_string(),
+            "https://github.com/advisories/GHSA-8g4q-xg66-9fp4".to_string()
+        )));
+    });
+}
+
+#[gpui::test]
+async fn the_semver2_registration_hive_is_asked_for_not_the_semver1_one(cx: &mut TestAppContext) {
+    let (harness, cx) = setup(cx, plain_tree(), quiet_responder()).await;
+    nuget_org_routes(&harness.http);
+    route_package(
+        &harness.http,
+        "Serilog",
+        &["3.0.0", "4.0.0"],
+        REGISTRATION_VULNERABLE,
+    );
+    let page = harness.open(None, cx);
+    select(&page, "Serilog", cx);
+
+    let urls = harness.http.urls();
+    assert!(
+        urls.iter()
+            .any(|url| url.contains("registration5-gz-semver2/serilog/"))
+    );
+    assert!(
+        urls.iter()
+            .all(|url| !url.contains("registration5-semver1"))
+    );
+}
+
+#[gpui::test]
+async fn a_semver2_version_gets_its_metadata(cx: &mut TestAppContext) {
+    let (harness, cx) = setup(cx, plain_tree(), quiet_responder()).await;
+    nuget_org_routes(&harness.http);
+    route_package(
+        &harness.http,
+        "Serilog",
+        &["3.0.0", "4.0.0-rc.1.5", "4.0.0+build.7"],
+        &page_of(&[
+            ("3.0.0", "plain"),
+            ("4.0.0-rc.1.5", "dotted prerelease"),
+            ("4.0.0+build.7", "build metadata"),
+        ]),
+    );
+    let page = harness.open(None, cx);
+    select(&page, "Serilog", cx);
+    assert_eq!(
+        chosen_description(&page, cx).as_deref(),
+        Some("build metadata")
+    );
+
+    page.update(cx, |page, cx| page.set_include_prerelease(true, cx));
+    page.update(cx, |page, cx| {
+        page.choose_version("4.0.0-rc.1.5".to_string(), cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        chosen_description(&page, cx).as_deref(),
+        Some("dotted prerelease")
+    );
+}
+
+#[gpui::test]
+async fn older_registration_pages_are_fetched_only_when_a_version_in_them_is_chosen(
+    cx: &mut TestAppContext,
+) {
+    let (harness, cx) = setup(cx, plain_tree(), quiet_responder()).await;
+    nuget_org_routes(&harness.http);
+    let lower = "serilog";
+    harness.http.route(
+        &format!("v3-flatcontainer/{lower}/index.json"),
+        &json!({ "versions": ["1.0.0", "1.5.0", "2.0.0", "3.0.0"] }).to_string(),
+    );
+    harness.http.route_bytes(
+        &format!("registration5-gz-semver2/{lower}/index.json"),
+        gzip(&registration_index(
+            lower,
+            &[("old", "1.0.0", "1.5.0"), ("new", "2.0.0", "3.0.0")],
+        )),
+    );
+    harness.http.route_bytes(
+        &format!("registration5-gz-semver2/{lower}/page/old.json"),
+        gzip(&page_of(&[("1.0.0", "first"), ("1.5.0", "second")])),
+    );
+    harness.http.route(
+        &format!("registration5-gz-semver2/{lower}/page/new.json"),
+        &page_of(&[("2.0.0", "third"), ("3.0.0", "fourth")]),
+    );
+    let page = harness.open(None, cx);
+    select(&page, "Serilog", cx);
+
+    assert_eq!(chosen_description(&page, cx).as_deref(), Some("fourth"));
+    let fetched = |harness: &Harness, name: &str| {
+        harness
+            .http
+            .urls()
+            .iter()
+            .any(|url| url.ends_with(&format!("page/{name}.json")))
+    };
+    assert!(fetched(&harness, "new"));
+    assert!(!fetched(&harness, "old"));
+
+    page.update(cx, |page, cx| page.choose_version("1.5.0".to_string(), cx));
+    cx.run_until_parked();
+    assert!(fetched(&harness, "old"));
+    assert_eq!(chosen_description(&page, cx).as_deref(), Some("second"));
 }
 
 #[gpui::test]
