@@ -376,7 +376,16 @@ struct EndpointLinkHighlighter {
     buffer: Entity<Buffer>,
     index_subscription: Option<Subscription>,
     refresh_task: Option<Task<()>>,
+    last_scan: Option<(
+        Arc<crate::endpoint_index::EndpointSnapshot>,
+        TextBufferSnapshot,
+    )>,
     _subscriptions: Vec<Subscription>,
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static HIGHLIGHT_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 impl EndpointLinkHighlighter {
@@ -417,6 +426,7 @@ impl EndpointLinkHighlighter {
             buffer,
             index_subscription: None,
             refresh_task: None,
+            last_scan: None,
             _subscriptions: subscriptions,
         };
         highlighter.attach_index_if_present(cx);
@@ -476,18 +486,30 @@ impl EndpointLinkHighlighter {
             (is_csharp_language(buffer), buffer.text_snapshot())
         };
         if !is_csharp {
+            self.last_scan = None;
             self.clear_highlights(cx);
             return None;
         }
         let Some(index) = self.attach_index_if_present(cx) else {
+            self.last_scan = None;
             self.clear_highlights(cx);
             return None;
         };
         let snapshot = index.read(cx).snapshot();
         if snapshot.endpoints.is_empty() {
+            self.last_scan = None;
             self.clear_highlights(cx);
             return None;
         }
+        if let Some((last_snapshot, last_text)) = &self.last_scan
+            && Arc::ptr_eq(last_snapshot, &snapshot)
+            && last_text.version() == text_snapshot.version()
+        {
+            return None;
+        }
+        self.last_scan = Some((snapshot.clone(), text_snapshot.clone()));
+        #[cfg(test)]
+        HIGHLIGHT_SCANS.with(|scans| scans.set(scans.get() + 1));
         Some((text_snapshot, snapshot))
     }
 

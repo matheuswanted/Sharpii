@@ -365,6 +365,7 @@ pub(crate) struct BuildProblems {
     /// merge. An incremental build only prints the diagnostics of the projects it compiled, so
     /// what the others had stays here.
     known: Vec<BuildDiagnostic>,
+    known_files: HashSet<PathBuf>,
     /// Unattached errors without a project suffix per root, kept so the Build Problems panel shows them too.
     unattached_errors_by_root: HashMap<PathBuf, Vec<BuildDiagnostic>>,
     /// Open buffers with unsaved edits hidden until saved or rebuilt.
@@ -444,6 +445,7 @@ impl BuildProblems {
             published: HashMap::default(),
             stamps: HashMap::default(),
             known: Vec::new(),
+            known_files: HashSet::default(),
             unattached_errors_by_root: HashMap::default(),
             hidden_files: HashSet::default(),
             last_target_by_root: HashMap::default(),
@@ -626,11 +628,6 @@ impl BuildProblems {
             return;
         };
         let worktree = worktree.read(cx);
-        let known_files: HashSet<&Path> = self
-            .known
-            .iter()
-            .map(|diagnostic| Path::new(&diagnostic.file))
-            .collect();
         let mut since_publish = Vec::new();
         let mut suspect_removed = Vec::new();
         for (path, _, change) in changes.iter() {
@@ -639,7 +636,7 @@ impl BuildProblems {
                 PathChange::Removed => {
                     let absolute = worktree.absolutize(path);
                     if self.published.contains_key(&absolute)
-                        || known_files.contains(absolute.as_path())
+                        || self.known_files.contains(absolute.as_path())
                     {
                         suspect_removed.push(absolute);
                     }
@@ -655,7 +652,7 @@ impl BuildProblems {
                         current.is_some() && self.stamps.get(&absolute).copied() == current;
                     if !unchanged
                         && (self.published.contains_key(&absolute)
-                            || known_files.contains(absolute.as_path()))
+                            || self.known_files.contains(absolute.as_path()))
                     {
                         since_publish.push(absolute);
                     }
@@ -666,6 +663,28 @@ impl BuildProblems {
         if !suspect_removed.is_empty() {
             self.verify_removed_files(suspect_removed, cx);
         }
+    }
+
+    fn take_known(&mut self) -> Vec<BuildDiagnostic> {
+        self.known_files.clear();
+        std::mem::take(&mut self.known)
+    }
+
+    fn set_known(&mut self, known: Vec<BuildDiagnostic>) {
+        self.known_files = known
+            .iter()
+            .map(|diagnostic| PathBuf::from(&diagnostic.file))
+            .collect();
+        self.known = known;
+    }
+
+    fn retain_known(&mut self, keep: impl Fn(&BuildDiagnostic) -> bool) {
+        self.known.retain(|diagnostic| keep(diagnostic));
+        self.known_files = self
+            .known
+            .iter()
+            .map(|diagnostic| PathBuf::from(&diagnostic.file))
+            .collect();
     }
 
     fn verify_removed_files(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
@@ -1199,12 +1218,12 @@ impl BuildProblems {
                 .collect();
             let previous: Vec<BuildDiagnostic> =
                 if command == BuildCommand::Rebuild && matches!(target, BuildTarget::Solution(_)) {
-                    std::mem::take(&mut self.known)
+                    self.take_known()
                         .into_iter()
                         .filter(|diagnostic| !diagnostic_belongs_to_root(diagnostic, &target_root))
                         .collect()
                 } else {
-                    std::mem::take(&mut self.known)
+                    self.take_known()
                 };
             let (merged, unknown) = merge_incremental(
                 previous,
@@ -1361,7 +1380,7 @@ impl BuildProblems {
                 .filter(|diagnostic| diagnostic.project.is_some())
                 .cloned(),
         );
-        self.known = known;
+        self.set_known(known);
         let unattached = report
             .unattached
             .iter()
@@ -1530,8 +1549,7 @@ impl BuildProblems {
             return;
         }
         let dropped: HashSet<&Path> = paths.iter().map(PathBuf::as_path).collect();
-        self.known
-            .retain(|diagnostic| !dropped.contains(Path::new(&diagnostic.file)));
+        self.retain_known(|diagnostic| !dropped.contains(Path::new(&diagnostic.file)));
         self.hidden_files
             .retain(|path| !dropped.contains(path.as_path()));
         self.hide_files(paths, cx);
@@ -1580,8 +1598,7 @@ impl BuildProblems {
                 .cloned()
                 .collect();
             let had_any = had_known || had_unattached || !paths.is_empty();
-            self.known
-                .retain(|diagnostic| !diagnostic_belongs_to_root(diagnostic, &root));
+            self.retain_known(|diagnostic| !diagnostic_belongs_to_root(diagnostic, &root));
             self.unattached_errors_by_root.remove(&root);
             self.hidden_files.retain(|path| !path.starts_with(&root));
             if paths.is_empty() {
@@ -1598,7 +1615,7 @@ impl BuildProblems {
         let had_any = !self.known.is_empty()
             || !self.unattached_errors_by_root.is_empty()
             || !self.published.is_empty();
-        self.known.clear();
+        self.set_known(Vec::new());
         self.unattached_errors_by_root.clear();
         self.hidden_files.clear();
         if self.published.is_empty() {

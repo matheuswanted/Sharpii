@@ -2,7 +2,7 @@ use std::{
     cell::RefCell,
     path::{Path, PathBuf},
     rc::Rc,
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError},
 };
 
 use anyhow::Context as _;
@@ -16,14 +16,14 @@ use dotnet::{
 };
 use editor::Editor;
 use file_icons::FileIcons;
-use fs::Fs;
+use fs::{Fs, MTime};
 use gpui::{AnyElement, App, ClipboardItem, Entity, SharedString, WeakEntity, Window};
 use project::{
     Entry, EntryKind, GitEntry, GitTraversal, Project, ProjectEntryId, ProjectPath, WorktreeId,
     git_store::{RepositoryId, RepositorySnapshot},
 };
 use ui::{ContextMenu, IconPosition, PopoverMenu, Tooltip, VisibleOnHover as _, prelude::*};
-use util::{ResultExt as _, rel_path::RelPath};
+use util::{ResultExt as _, paths::PathStyle, rel_path::RelPath};
 use workspace::{OpenOptions, Workspace, notifications::DetachAndPromptErr as _};
 use worktree::Snapshot;
 
@@ -45,6 +45,7 @@ pub struct SolutionChoice {
 pub struct SolutionView {
     choices: HashMap<WorktreeId, SolutionChoice>,
     shown_solutions: HashSet<(WorktreeId, String)>,
+    parses: ParseCache,
 }
 
 /// How one displayed row differs from a plain entry. Cloned into the panel's `EntryDetails`.
@@ -180,6 +181,75 @@ pub struct LayoutRequest {
     fs: Arc<dyn Fs>,
     choice: SolutionChoice,
     first_time: bool,
+    parses: ParseCache,
+}
+
+/// What the size and modification time of a file say about its content.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct FileStamp {
+    mtime: Option<MTime>,
+    size: u64,
+}
+
+#[derive(Clone)]
+struct CachedProject {
+    stamp: FileStamp,
+    central: Option<Arc<CentralPackages>>,
+    project_file: ProjectFile,
+    dependencies: ProjectDependencies,
+}
+
+/// The parsed files of one worktree, keyed by absolute path. Each pass keeps only the files it
+/// used.
+#[derive(Default)]
+struct WorktreeParses {
+    solutions: HashMap<PathBuf, (FileStamp, Arc<Solution>)>,
+    projects: HashMap<PathBuf, CachedProject>,
+    props: HashMap<PathBuf, (Option<FileStamp>, CentralProps)>,
+    #[cfg(test)]
+    parses: usize,
+}
+
+/// Parsed solution, project and props files that survive between passes.
+#[derive(Clone, Default)]
+pub struct ParseCache(Arc<Mutex<HashMap<WorktreeId, WorktreeParses>>>);
+
+impl ParseCache {
+    fn take(&self, worktree_id: WorktreeId) -> WorktreeParses {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&worktree_id)
+            .unwrap_or_default()
+    }
+
+    fn store(&self, worktree_id: WorktreeId, parses: WorktreeParses) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(worktree_id, parses);
+    }
+
+    fn forget(&self, worktree_id: WorktreeId) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&worktree_id);
+    }
+
+    #[cfg(test)]
+    fn parse_count(&self, worktree_id: WorktreeId) -> usize {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&worktree_id)
+            .map_or(0, |parses| parses.parses)
+    }
+}
+
+struct ParsePass {
+    previous: WorktreeParses,
+    next: WorktreeParses,
 }
 
 impl Default for SolutionView {
@@ -193,6 +263,7 @@ impl SolutionView {
         Self {
             choices: HashMap::default(),
             shown_solutions: HashSet::default(),
+            parses: ParseCache::default(),
         }
     }
 
@@ -229,6 +300,7 @@ impl SolutionView {
             }
             None => {
                 self.choices.remove(&worktree_id);
+                self.parses.forget(worktree_id);
             }
         }
         // Spawned on the foreground so the writes reach the store in the order of the calls.
@@ -273,6 +345,7 @@ impl SolutionView {
             first_time: !self
                 .shown_solutions
                 .contains(&(worktree_id, choice.solution_file.clone())),
+            parses: self.parses.clone(),
         });
         (solution_files, request)
     }
@@ -571,6 +644,7 @@ fn fabricated_git_entry(
 }
 
 /// What reading one candidate `Directory.Packages.props` found.
+#[derive(Clone)]
 enum CentralProps {
     Absent,
     Unreadable,
@@ -578,7 +652,8 @@ enum CentralProps {
 }
 
 impl LayoutRequest {
-    /// Background. Loads the solution file and every present csproj (no cache), parses, collects
+    /// Background. Loads the solution file and every present csproj (a file whose size and
+    /// modification time are unchanged since the last pass is not read again), parses, collects
     /// the `GitEntry`s under project directories and solution items, sorts them with `sort`
     /// (the panel passes its own sort), calls `solution_tree_rows` and maps the rows to entries.
     /// `Ok((entries, layouts))`: `entries` root first; `layouts` holds this worktree's rows,
@@ -587,6 +662,39 @@ impl LayoutRequest {
     /// any more, a file could not be read, the solution file does not parse.
     pub async fn run(
         self,
+        expanded: &[ProjectEntryId],
+        hide_gitignore: bool,
+        hide_hidden: bool,
+        repo_snapshots: &HashMap<RepositoryId, RepositorySnapshot>,
+        sort: impl Fn(&mut Vec<GitEntry>),
+    ) -> Result<(Vec<GitEntry>, SolutionLayouts), SharedString> {
+        let worktree_id = self.snapshot.id();
+        let previous = self.parses.take(worktree_id);
+        let mut pass = ParsePass {
+            next: WorktreeParses::default(),
+            previous,
+        };
+        #[cfg(test)]
+        {
+            pass.next.parses = pass.previous.parses;
+        }
+        let result = self
+            .run_pass(
+                &mut pass,
+                expanded,
+                hide_gitignore,
+                hide_hidden,
+                repo_snapshots,
+                sort,
+            )
+            .await;
+        self.parses.store(worktree_id, pass.next);
+        result
+    }
+
+    async fn run_pass(
+        &self,
+        pass: &mut ParsePass,
         expanded: &[ProjectEntryId],
         hide_gitignore: bool,
         hide_hidden: bool,
@@ -604,15 +712,36 @@ impl LayoutRequest {
             .ok_or_else(|| {
                 SharedString::from(format!("{solution_file} is not in the folder any more"))
             })?;
-        let text = self
-            .fs
-            .load(&self.snapshot.abs_path().join(solution_path.as_std_path()))
-            .await
-            .map_err(|error| {
-                SharedString::from(format!("could not read {solution_file}: {error}"))
-            })?;
-        let solution = Solution::parse(&solution_file, &text)
-            .map_err(|error| SharedString::from(format!("{solution_file}: {error:#}")))?;
+        let solution_absolute = self.snapshot.abs_path().join(solution_path.as_std_path());
+        let solution_stamp = self.stamp(&solution_absolute).await;
+        let cached_solution = solution_stamp.and_then(|stamp| {
+            pass.previous
+                .solutions
+                .get(&solution_absolute)
+                .filter(|(cached, _)| *cached == stamp)
+                .map(|(_, solution)| solution.clone())
+        });
+        let solution =
+            match cached_solution {
+                Some(solution) => solution,
+                None => {
+                    let text = self.fs.load(&solution_absolute).await.map_err(|error| {
+                        SharedString::from(format!("could not read {solution_file}: {error}"))
+                    })?;
+                    #[cfg(test)]
+                    {
+                        pass.next.parses += 1;
+                    }
+                    Arc::new(Solution::parse(&solution_file, &text).map_err(|error| {
+                        SharedString::from(format!("{solution_file}: {error:#}"))
+                    })?)
+                }
+            };
+        if let Some(stamp) = solution_stamp {
+            pass.next
+                .solutions
+                .insert(solution_absolute, (stamp, solution.clone()));
+        }
 
         let (mut candidates, root) = collect_candidates(
             &self.snapshot,
@@ -633,7 +762,6 @@ impl LayoutRequest {
                 )
             })
             .collect();
-        let mut central_props: HashMap<PathBuf, CentralProps> = HashMap::default();
         let mut project_files = Vec::new();
         let mut dependencies = Vec::new();
         let mut outside_projects: HashSet<String> = HashSet::default();
@@ -644,7 +772,7 @@ impl LayoutRequest {
             let loaded = match entry {
                 Some(path) => {
                     let absolute = self.snapshot.abs_path().join(path.as_std_path());
-                    self.load_project(&absolute, &mut central_props)
+                    self.load_project(&absolute, pass)
                         .await
                         .map_err(|error| log::warn!("{}: {error:#}", path.as_unix_str()))
                         .ok()
@@ -662,7 +790,7 @@ impl LayoutRequest {
                         .is_some_and(|metadata| !metadata.is_dir);
                     if exists {
                         outside_projects.insert(normalized_path.clone());
-                        self.load_project(&absolute, &mut central_props)
+                        self.load_project(&absolute, pass)
                             .await
                             .map_err(|error| log::warn!("{normalized_path}: {error:#}"))
                             .ok()
@@ -688,22 +816,80 @@ impl LayoutRequest {
         ))
     }
 
-    /// The csproj and what its Dependencies node lists, from one read of the file. The versions
-    /// of packages the csproj leaves to central package management come from the nearest
-    /// `Directory.Packages.props` up to the worktree root, read once per pass.
+    /// The stamp of a file, from the worktree snapshot when it has the file, else from the file
+    /// system. `None` when the file is not there.
+    async fn stamp(&self, absolute: &Path) -> Option<FileStamp> {
+        let entry = absolute
+            .strip_prefix(self.snapshot.abs_path())
+            .ok()
+            .and_then(|relative| RelPath::new(relative, PathStyle::local()).ok())
+            .and_then(|relative| self.snapshot.entry_for_path(&relative))
+            .filter(|entry| entry.is_file());
+        if let Some(entry) = entry {
+            return Some(FileStamp {
+                mtime: entry.mtime,
+                size: entry.size,
+            });
+        }
+        let metadata = self.fs.metadata(absolute).await.log_err().flatten()?;
+        (!metadata.is_dir).then_some(FileStamp {
+            mtime: Some(metadata.mtime),
+            size: metadata.len,
+        })
+    }
+
+    /// The csproj and what its Dependencies node lists. The versions of packages the csproj
+    /// leaves to central package management come from the nearest `Directory.Packages.props` up
+    /// to the worktree root. The file is read again only when its stamp or that props file
+    /// changed.
     async fn load_project(
         &self,
         absolute: &Path,
-        central_props: &mut HashMap<PathBuf, CentralProps>,
+        pass: &mut ParsePass,
     ) -> anyhow::Result<(ProjectFile, ProjectDependencies)> {
-        let text = self.fs.load(absolute).await?;
-        let project_file = ProjectFile::parse(&text)?;
-        let central = self.central_packages(absolute, central_props).await;
-        let installed = installed_packages(&text, central.as_deref())
-            .map_err(|error| log::warn!("{}: {error:#}", absolute.display()))
-            .unwrap_or_default();
-        let dependencies = ProjectDependencies::new(&installed, &project_file.project_references);
-        Ok((project_file, dependencies))
+        let stamp = self.stamp(absolute).await;
+        let central = self.central_packages(absolute, pass).await;
+        let cached = stamp.and_then(|stamp| {
+            pass.previous
+                .projects
+                .get(absolute)
+                .filter(|cached| {
+                    cached.stamp == stamp
+                        && match (&cached.central, &central) {
+                            (None, None) => true,
+                            (Some(left), Some(right)) => Arc::ptr_eq(left, right),
+                            _ => false,
+                        }
+                })
+                .cloned()
+        });
+        let project = match cached {
+            Some(cached) => cached,
+            None => {
+                let text = self.fs.load(absolute).await?;
+                let project_file = ProjectFile::parse(&text)?;
+                let installed = installed_packages(&text, central.as_deref())
+                    .map_err(|error| log::warn!("{}: {error:#}", absolute.display()))
+                    .unwrap_or_default();
+                let dependencies =
+                    ProjectDependencies::new(&installed, &project_file.project_references);
+                #[cfg(test)]
+                {
+                    pass.next.parses += 1;
+                }
+                CachedProject {
+                    stamp: stamp.unwrap_or_default(),
+                    central,
+                    project_file,
+                    dependencies,
+                }
+            }
+        };
+        let result = (project.project_file.clone(), project.dependencies.clone());
+        if stamp.is_some() {
+            pass.next.projects.insert(absolute.to_path_buf(), project);
+        }
+        Ok(result)
     }
 
     /// The nearest `Directory.Packages.props` MSBuild would pick for `project`. A file that does
@@ -711,26 +897,44 @@ impl LayoutRequest {
     async fn central_packages(
         &self,
         project: &Path,
-        central_props: &mut HashMap<PathBuf, CentralProps>,
+        pass: &mut ParsePass,
     ) -> Option<Arc<CentralPackages>> {
         for candidate in central_props_candidates(project, self.snapshot.abs_path()) {
-            if !central_props.contains_key(&candidate) {
-                let loaded = match self.fs.load(&candidate).await {
-                    Err(_) => CentralProps::Absent,
-                    Ok(text) => match CentralPackages::parse(&text) {
-                        Ok(parsed) => CentralProps::Parsed(Arc::new(parsed)),
-                        Err(error) => {
-                            log::warn!("{}: {error:#}", candidate.display());
-                            CentralProps::Unreadable
+            if !pass.next.props.contains_key(&candidate) {
+                let stamp = self.stamp(&candidate).await;
+                let cached = stamp.and_then(|stamp| {
+                    pass.previous
+                        .props
+                        .get(&candidate)
+                        .filter(|(cached, _)| *cached == Some(stamp))
+                        .map(|(_, props)| props.clone())
+                });
+                let loaded = match (stamp, cached) {
+                    (None, _) => CentralProps::Absent,
+                    (Some(_), Some(cached)) => cached,
+                    (Some(_), None) => match self.fs.load(&candidate).await {
+                        Err(_) => CentralProps::Absent,
+                        Ok(text) => {
+                            #[cfg(test)]
+                            {
+                                pass.next.parses += 1;
+                            }
+                            match CentralPackages::parse(&text) {
+                                Ok(parsed) => CentralProps::Parsed(Arc::new(parsed)),
+                                Err(error) => {
+                                    log::warn!("{}: {error:#}", candidate.display());
+                                    CentralProps::Unreadable
+                                }
+                            }
                         }
                     },
                 };
-                central_props.insert(candidate.clone(), loaded);
+                pass.next.props.insert(candidate.clone(), (stamp, loaded));
             }
-            match central_props.get(&candidate) {
-                Some(CentralProps::Parsed(found)) => return Some(found.clone()),
-                Some(CentralProps::Unreadable) => return None,
-                Some(CentralProps::Absent) | None => {}
+            match pass.next.props.get(&candidate) {
+                Some((_, CentralProps::Parsed(found))) => return Some(found.clone()),
+                Some((_, CentralProps::Unreadable)) => return None,
+                Some((_, CentralProps::Absent)) | None => {}
             }
         }
         None
@@ -2147,8 +2351,10 @@ mod tests {
 
     struct Harness {
         fs: Arc<FakeFs>,
+        project: Entity<project::Project>,
         worktree_id: WorktreeId,
         snapshot: Snapshot,
+        parses: ParseCache,
     }
 
     async fn harness(cx: &mut TestAppContext, root: &str, tree: serde_json::Value) -> Harness {
@@ -2169,8 +2375,10 @@ mod tests {
         });
         Harness {
             fs,
+            project,
             worktree_id,
             snapshot,
+            parses: ParseCache::default(),
         }
     }
 
@@ -2189,7 +2397,20 @@ mod tests {
                     files_mode,
                 },
                 first_time,
+                parses: self.parses.clone(),
             }
+        }
+
+        fn refresh_snapshot(&mut self, cx: &mut TestAppContext) {
+            cx.run_until_parked();
+            self.snapshot = self.project.read_with(cx, |project, cx| {
+                project
+                    .visible_worktrees(cx)
+                    .next()
+                    .expect("the project has a worktree")
+                    .read(cx)
+                    .snapshot()
+            });
         }
 
         fn entry_id(&self, path: &str) -> ProjectEntryId {
@@ -2263,6 +2484,79 @@ mod tests {
                 format!("{}{name}{state}", "  ".repeat(row.depth))
             })
             .collect()
+    }
+
+    #[gpui::test]
+    async fn an_unrelated_change_does_not_parse_the_project_files_again(cx: &mut TestAppContext) {
+        let mut harness = harness(cx, path!("/g10"), sample_tree()).await;
+        let expanded = ["src/App", "src/Lib", "src/Lib/Core"];
+        harness
+            .run(
+                harness.request("Sample.slnx", ProjectFilesMode::ProjectFiles, true),
+                &expanded,
+            )
+            .await
+            .expect("the layout builds");
+        let parsed = harness.parses.parse_count(harness.worktree_id);
+        assert_eq!(parsed, 3, "the solution and the two present projects");
+
+        harness
+            .fs
+            .insert_file(path!("/g10/src/Lib/Added.cs"), b"class Added {}".to_vec())
+            .await;
+        harness.refresh_snapshot(cx);
+        let (entries, layouts) = harness
+            .run(
+                harness.request("Sample.slnx", ProjectFilesMode::ProjectFiles, false),
+                &expanded,
+            )
+            .await
+            .expect("the layout builds");
+
+        assert!(
+            describe(&entries, &layouts).contains(&"    Added.cs".to_string()),
+            "{:?}",
+            describe(&entries, &layouts)
+        );
+        assert_eq!(harness.parses.parse_count(harness.worktree_id), parsed);
+    }
+
+    #[gpui::test]
+    async fn editing_a_project_file_parses_only_that_file(cx: &mut TestAppContext) {
+        let mut harness = harness(cx, path!("/g11"), sample_tree()).await;
+        let expanded = ["src/App", "src/Lib", "src/Lib/Core"];
+        let (entries, layouts) = harness
+            .run(
+                harness.request("Sample.slnx", ProjectFilesMode::ProjectFiles, true),
+                &expanded,
+            )
+            .await
+            .expect("the layout builds");
+        assert!(!describe(&entries, &layouts).contains(&"    Hidden.cs".to_string()));
+        let parsed = harness.parses.parse_count(harness.worktree_id);
+
+        harness
+            .fs
+            .insert_file(
+                path!("/g11/src/Lib/Lib.csproj"),
+                APP_CSPROJ.as_bytes().to_vec(),
+            )
+            .await;
+        harness.refresh_snapshot(cx);
+        let (entries, layouts) = harness
+            .run(
+                harness.request("Sample.slnx", ProjectFilesMode::ProjectFiles, false),
+                &expanded,
+            )
+            .await
+            .expect("the layout builds");
+
+        assert!(
+            describe(&entries, &layouts).contains(&"    Hidden.cs".to_string()),
+            "{:?}",
+            describe(&entries, &layouts)
+        );
+        assert_eq!(harness.parses.parse_count(harness.worktree_id), parsed + 1);
     }
 
     #[gpui::test]

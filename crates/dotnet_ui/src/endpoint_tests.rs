@@ -2051,3 +2051,104 @@ async fn endpoint_picker_filters_by_active_worktree(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(rows(&picker, cx), vec!["GET first/items"]);
 }
+
+const NEVER_RESOLVING_TREE_CONTROLLER: &str = "using Microsoft.AspNetCore.Mvc;\n[Route(ApiRoutes.Base)]\npublic class OrdersController : ControllerBase\n{\n    [HttpGet(\"{id}\")]\n    public IActionResult Get(int id) => Ok();\n}\n";
+
+#[gpui::test]
+async fn a_site_the_server_cannot_resolve_is_requested_once_until_its_file_or_the_server_changes(
+    cx: &mut TestAppContext,
+) {
+    let tree = json!({
+        "App.slnx": "<Solution />",
+        "Api": {
+            "Api.csproj": "<Project Sdk=\"Microsoft.NET.Sdk.Web\" />",
+            "Other.cs": "public class Other { }\n",
+            "OrdersController.cs": NEVER_RESOLVING_TREE_CONTROLLER,
+        },
+    });
+    let mock = MockRoslyn::default();
+    let (harness, project, _servers, cx) =
+        setup_with_links_and_roslyn(cx, tree, Some(mock.clone())).await;
+    let _editor = open_file_in_workspace(
+        &harness.workspace,
+        &project,
+        path!("/root/Api/OrdersController.cs"),
+        cx,
+    )
+    .await;
+    settle(cx);
+    assert_eq!(mock.request_count("textDocument/hover"), 1);
+
+    harness
+        .fs
+        .insert_file(
+            path!("/root/Api/Other.cs"),
+            b"public class Other { public int Field; }\n".to_vec(),
+        )
+        .await;
+    settle(cx);
+    assert_eq!(mock.request_count("textDocument/hover"), 1);
+
+    harness
+        .fs
+        .insert_file(
+            path!("/root/Api/OrdersController.cs"),
+            format!("{NEVER_RESOLVING_TREE_CONTROLLER}// edited\n").into_bytes(),
+        )
+        .await;
+    settle(cx);
+    assert_eq!(mock.request_count("textDocument/hover"), 2);
+
+    project.update(cx, |project, cx| {
+        project.lsp_store().update(cx, |lsp_store, cx| {
+            lsp_store.restart_all_language_servers(cx)
+        });
+    });
+    settle(cx);
+    assert_eq!(mock.request_count("textDocument/hover"), 3);
+}
+
+#[gpui::test]
+async fn the_link_highlighter_does_not_rescan_an_unchanged_buffer_and_index(
+    cx: &mut TestAppContext,
+) {
+    let tree = json!({
+        "App.slnx": "<Solution />",
+        "Api": {
+            "Api.csproj": "<Project Sdk=\"Microsoft.NET.Sdk.Web\" />",
+            "TicketsController.cs": "using Microsoft.AspNetCore.Mvc;\n[Route(\"api/v1/tickets\")]\npublic class TicketsController : ControllerBase\n{\n    [HttpGet(\"all\")]\n    public IActionResult All() => Ok();\n}\n",
+        },
+        "Tests": {
+            "Tests.csproj": "<Project Sdk=\"Microsoft.NET.Sdk\" />",
+            "TicketsTests.cs": "public class TicketsTests\n{\n    public async Task Test(HttpClient client)\n    {\n        await client.GetAsync(\"api/v1/tickets/all\");\n    }\n}\n",
+        },
+    });
+    let (harness, project, _servers, cx) = setup_with_links_and_roslyn(cx, tree, None).await;
+    let editor = open_file_in_workspace(
+        &harness.workspace,
+        &project,
+        path!("/root/Tests/TicketsTests.cs"),
+        cx,
+    )
+    .await;
+    cx.executor().advance_clock(Duration::from_millis(600));
+    cx.run_until_parked();
+
+    let scans = || crate::endpoint_links::HIGHLIGHT_SCANS.with(|scans| scans.get());
+    let after_open = scans();
+    assert!(after_open >= 1);
+
+    let project_id = project.entity_id();
+    let index = project
+        .read_with(cx, |_, cx| EndpointIndexRegistry::get(project_id, cx))
+        .expect("endpoint index attached");
+    index.update(cx, |_, cx| cx.notify());
+    cx.executor().advance_clock(Duration::from_millis(600));
+    cx.run_until_parked();
+    assert_eq!(scans(), after_open);
+
+    editor.update_in(cx, |editor, window, cx| editor.insert("// x\n", window, cx));
+    cx.executor().advance_clock(Duration::from_millis(600));
+    cx.run_until_parked();
+    assert_eq!(scans(), after_open + 1);
+}
