@@ -4560,6 +4560,34 @@ async fn repeat_run_without_edits_uses_no_build_until_source_edit(cx: &mut TestA
 }
 
 #[gpui::test]
+async fn edits_to_a_dirty_buffer_decorate_the_lenses_once(cx: &mut TestAppContext) {
+    let (harness, cx) = setup_open(cx, vec![Script::printing(UNIT_LIST)]).await;
+    let cs_path = harness
+        .project
+        .read_with(cx, |project, cx| {
+            project.find_project_path(path!("tests/Tests/Utils/PhoneNumberUtilsTest.cs"), cx)
+        })
+        .expect("cs project path");
+    let buffer = harness
+        .project
+        .update(cx, |project, cx| project.open_buffer(cs_path, cx))
+        .await
+        .expect("open cs buffer");
+    cx.run_until_parked();
+    let before = harness.panel.read_with(cx, |panel, _| panel.lens_refreshes);
+
+    buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "// one\n")], None, cx));
+    cx.run_until_parked();
+    let after_first = harness.panel.read_with(cx, |panel, _| panel.lens_refreshes);
+    assert_eq!(after_first, before + 1, "the buffer became dirty");
+
+    buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "// two\n")], None, cx));
+    cx.run_until_parked();
+    let after_second = harness.panel.read_with(cx, |panel, _| panel.lens_refreshes);
+    assert_eq!(after_second, after_first, "the buffer was dirty already");
+}
+
+#[gpui::test]
 async fn fresh_assets_use_no_restore_and_netsdk1004_retries_with_full_restore(
     cx: &mut TestAppContext,
 ) {
@@ -4819,3 +4847,93 @@ mod source;
 
 #[path = "result_pane_tests.rs"]
 mod result;
+
+#[gpui::test]
+async fn a_deep_test_row_keeps_its_duration_inside_the_row(cx: &mut TestAppContext) {
+    let (harness, cx) = demo_after_a_run(cx).await;
+    click("failed-only", cx);
+    let labels = harness.labels(cx);
+    let mut checked = 0;
+    for index in 0..labels.len() {
+        let duration_selector: &'static str =
+            Box::leak(format!("test-duration-{index}").into_boxed_str());
+        let row_selector: &'static str = Box::leak(format!("test-row-{index}").into_boxed_str());
+        let Some(duration) = cx.debug_bounds(duration_selector) else {
+            continue;
+        };
+        let row = cx.debug_bounds(row_selector).expect("the row is drawn");
+        assert!(
+            duration.right() <= row.right(),
+            "{}: duration {duration:?} outside row {row:?}",
+            labels[index]
+        );
+        checked += 1;
+    }
+    assert!(checked >= 2, "{labels:?}");
+}
+
+#[gpui::test]
+async fn a_debug_run_whose_session_ended_by_the_user_is_stopped_not_crashed(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|cx| {
+        dap::DapRegistry::global(cx).add_adapter(Arc::new(AdapterStandIn("sharpdbg")));
+    });
+    let (held, release) = Script::printing(CRASH_AFTER_PASS_RUN)
+        .with_trx(CRASH_AFTER_PASS_TRX)
+        .exiting_with(1)
+        .until_released();
+    let (harness, cx) = setup_open(
+        cx,
+        vec![
+            Script::printing(CRASH_AFTER_PASS_LIST),
+            held,
+            Script::printing(CRASH_AFTER_PASS_LIST),
+        ],
+    )
+    .await;
+    harness.panel.update_in(cx, |panel, window, cx| {
+        panel.start_run(RunRequest::All, true, window, cx);
+    });
+    cx.run_until_parked();
+    assert!(harness.is_running(cx));
+    harness
+        .panel
+        .update(cx, |panel, cx| panel.on_debug_session_ended(7, cx));
+    release.send(()).ok();
+    cx.run_until_parked();
+    assert!(!harness.is_running(cx));
+    assert_eq!(harness.last_error(cx), None);
+    assert_eq!(harness.banner_kind(cx), Some(BannerKind::Info));
+    let summary = harness.summary(cx);
+    assert_eq!(summary.running, 0);
+}
+
+#[gpui::test]
+async fn a_debug_run_whose_host_died_without_the_session_ending_still_shows_the_crash(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|cx| {
+        dap::DapRegistry::global(cx).add_adapter(Arc::new(AdapterStandIn("sharpdbg")));
+    });
+    let run = Script::printing(CRASH_AFTER_PASS_RUN)
+        .with_trx(CRASH_AFTER_PASS_TRX)
+        .exiting_with(1);
+    let (harness, cx) = setup_open(
+        cx,
+        vec![
+            Script::printing(CRASH_AFTER_PASS_LIST),
+            run,
+            Script::printing(CRASH_AFTER_PASS_LIST),
+        ],
+    )
+    .await;
+    harness.panel.update_in(cx, |panel, window, cx| {
+        panel.start_run(RunRequest::All, true, window, cx);
+    });
+    cx.run_until_parked();
+    harness.panel.read_with(cx, |panel, _| {
+        let banner = panel.banners.last().expect("the crash is shown");
+        assert_eq!(banner.title, "Test host crashed");
+    });
+}

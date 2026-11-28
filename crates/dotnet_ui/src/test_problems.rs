@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use collections::HashMap;
+use collections::{HashMap, HashSet};
 use dotnet::{FrameGroup, Outcome, TestResult, fold_frames, stack_frames};
 use fs::MTime;
 use gpui::{App, Entity};
@@ -100,17 +100,31 @@ impl TestProblems {
             return;
         }
         let mut touched: Vec<PathBuf> = Vec::new();
+        let mut touched_set: HashSet<PathBuf> = HashSet::default();
+        let mut paths_by_test: HashMap<String, HashSet<PathBuf>> = HashMap::default();
+        for (path, file) in &self.published {
+            for (name, _) in &file.diagnostics {
+                paths_by_test
+                    .entry(name.clone())
+                    .or_default()
+                    .insert(path.clone());
+            }
+        }
+        let buffer_stamps = open_buffer_stamps(project, cx);
         for failure in failures {
-            for (path, file) in &mut self.published {
-                let before = file.diagnostics.len();
-                file.diagnostics
-                    .retain(|(name, _)| name != &failure.test_name);
-                if file.diagnostics.len() != before && !touched.contains(path) {
-                    touched.push(path.clone());
+            if let Some(paths) = paths_by_test.remove(&failure.test_name) {
+                for path in paths {
+                    if let Some(file) = self.published.get_mut(&path) {
+                        file.diagnostics
+                            .retain(|(name, _)| name != &failure.test_name);
+                    }
+                    if touched_set.insert(path.clone()) {
+                        touched.push(path);
+                    }
                 }
             }
             let path = PathBuf::from(&failure.path);
-            let stamp = file_stamp(project, &path, cx);
+            let stamp = stamp_with(project, &buffer_stamps, &path, cx);
             let file = self.published.entry(path.clone()).or_insert(PublishedFile {
                 stamp,
                 diagnostics: Vec::new(),
@@ -118,7 +132,11 @@ impl TestProblems {
             file.stamp = stamp;
             file.diagnostics
                 .push((failure.test_name.clone(), failure.diagnostic()));
-            if !touched.contains(&path) {
+            paths_by_test
+                .entry(failure.test_name.clone())
+                .or_default()
+                .insert(path.clone());
+            if touched_set.insert(path.clone()) {
                 touched.push(path);
             }
         }
@@ -231,6 +249,37 @@ pub(crate) fn file_stamp(
             return buffer.file().and_then(|file| file.disk_state().mtime());
         }
     }
+    let (worktree, relative) = project.find_worktree(path, cx)?;
+    worktree.read(cx).entry_for_path(&relative)?.mtime
+}
+
+fn open_buffer_stamps(project: &Entity<Project>, cx: &App) -> HashMap<PathBuf, Option<MTime>> {
+    let mut stamps = HashMap::default();
+    for buffer in project.read(cx).opened_buffers(cx) {
+        let buffer = buffer.read(cx);
+        let Some(file) = buffer.file() else {
+            continue;
+        };
+        let Some(local) = file.as_local() else {
+            continue;
+        };
+        stamps
+            .entry(local.abs_path(cx))
+            .or_insert_with(|| file.disk_state().mtime());
+    }
+    stamps
+}
+
+fn stamp_with(
+    project: &Entity<Project>,
+    buffer_stamps: &HashMap<PathBuf, Option<MTime>>,
+    path: &std::path::Path,
+    cx: &App,
+) -> Option<MTime> {
+    if let Some(stamp) = buffer_stamps.get(path) {
+        return *stamp;
+    }
+    let project = project.read(cx);
     let (worktree, relative) = project.find_worktree(path, cx)?;
     worktree.read(cx).entry_for_path(&relative)?.mtime
 }
