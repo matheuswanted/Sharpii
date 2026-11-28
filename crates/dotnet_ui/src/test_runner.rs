@@ -95,6 +95,12 @@ fn forward(line: std::io::Result<String>, events: &UnboundedSender<ProcessEvent>
 /// production panel.
 pub trait ProcessLauncher: Send + Sync {
     fn launch(&self, invocation: DotnetInvocation, cx: &App) -> Result<RunningProcess>;
+
+    /// For commands whose stdout is one JSON document (`dotnet package list --format json`): the
+    /// `Line` events carry stdout only, so a warning on stderr cannot land inside the document.
+    fn launch_stdout_only(&self, invocation: DotnetInvocation, cx: &App) -> Result<RunningProcess> {
+        self.launch(invocation, cx)
+    }
 }
 
 #[derive(Clone)]
@@ -106,6 +112,20 @@ pub struct SystemLauncher;
 
 impl ProcessLauncher for SystemLauncher {
     fn launch(&self, invocation: DotnetInvocation, cx: &App) -> Result<RunningProcess> {
+        Self::start(invocation, true, cx)
+    }
+
+    fn launch_stdout_only(&self, invocation: DotnetInvocation, cx: &App) -> Result<RunningProcess> {
+        Self::start(invocation, false, cx)
+    }
+}
+
+impl SystemLauncher {
+    fn start(
+        invocation: DotnetInvocation,
+        forward_stderr: bool,
+        cx: &App,
+    ) -> Result<RunningProcess> {
         let mut command = util::command::new_std_command("dotnet");
         // `std::process::Command` looks the program up in the PATH given to `.env`, not in the
         // parent's, which a GUI app launched from the dock hardly has (proven in the design).
@@ -123,8 +143,19 @@ impl ProcessLauncher for SystemLauncher {
 
         cx.background_spawn(async move {
             let mut lines = stream::select(
-                BufReader::new(stdout).lines(),
-                BufReader::new(stderr).lines(),
+                BufReader::new(stdout).lines().boxed(),
+                BufReader::new(stderr)
+                    .lines()
+                    .filter_map(move |line| async move {
+                        if forward_stderr {
+                            return Some(line);
+                        }
+                        if let Ok(line) = line {
+                            log::warn!("dotnet stderr: {line}");
+                        }
+                        None
+                    })
+                    .boxed(),
             );
             let mut killed = false;
             let mut kill_closed = false;
@@ -262,6 +293,31 @@ mod tests {
             process.events.next().await.is_none(),
             "Exited is the last event"
         );
+    }
+
+    #[gpui::test]
+    async fn a_stdout_only_launch_leaves_stderr_out_of_the_lines(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let fake = FakeDotnet::new(
+            "stdout-only",
+            "#!/bin/sh\necho \"warning\" 1>&2\necho \"{}\"\nexit 0\n",
+        );
+        let mut process = cx
+            .update(|cx| SystemLauncher.launch_stdout_only(fake.invocation(&["package"]), cx))
+            .expect("the script starts");
+        let mut lines = Vec::new();
+        let mut exit = None;
+        while let Some(event) = process.events.next().await {
+            match event {
+                ProcessEvent::Line(line) => lines.push(line),
+                ProcessEvent::Exited(code) => {
+                    exit = Some(code);
+                    break;
+                }
+            }
+        }
+        assert_eq!(lines, vec!["{}".to_string()]);
+        assert_eq!(exit, Some(Some(0)));
     }
 
     #[gpui::test]

@@ -16,9 +16,16 @@ mod migrations_tests;
 mod namespace_sync;
 #[cfg(test)]
 mod namespace_sync_tests;
+mod new_project;
+#[cfg(test)]
+mod new_project_tests;
 mod new_type;
 #[cfg(test)]
 mod new_type_tests;
+mod nuget_client;
+mod nuget_page;
+#[cfg(test)]
+mod nuget_tests;
 mod restore;
 #[cfg(test)]
 mod restore_tests;
@@ -48,7 +55,9 @@ pub fn init(cx: &mut App) {
     build_problems_panel::init(cx);
     migrations::init(cx);
     namespace_sync::init(cx);
+    new_project::init(cx);
     new_type::init(cx);
+    nuget_page::init(cx);
     snippets::init(cx);
 }
 
@@ -65,10 +74,12 @@ pub use launch_profiles::{
 pub use namespace_sync::{
     AdjustNamespaces, adjust_namespaces_for_path, prompt_namespace_sync_after_move,
 };
+pub use new_project::{NewProject, NewSolution};
 pub use new_type::{
     NewCSharpFile, NewClass, NewEnum, NewInterface, NewRecord, NewStruct,
     open_new_csharp_file_modal,
 };
+pub use nuget_page::ManageNuGetPackages;
 pub use solution_view::{
     LayoutRequest, RootToggle, RowInfo, RowRole, SelectChoice, SolutionChoice, SolutionEntry,
     SolutionLayouts, SolutionView, extend_context_menu, extend_row_menu, has_virtual_row_menu,

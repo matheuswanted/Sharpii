@@ -1,0 +1,513 @@
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use anyhow::{Context as _, Result, ensure};
+use collections::HashMap;
+use dotnet::{
+    CentralPackages, ListKind, ListQuery, NUGET_ORG_SERVICE_INDEX_URL, NuGetConfig, PackageEntry,
+    PackageListReport, PackageSource, ProjectFile, ProjectPackages, SearchPackage, SearchQuery,
+    SearchResponse, ServiceIndex, Solution, central_props_candidates, flat_container_versions_url,
+    installed_packages, list_arguments, merge_nuget_configs, parse_flat_container_versions,
+    parse_nuget_config, parse_package_list, parse_package_search, parse_registration_index,
+    parse_registration_page, parse_search_response, parse_service_index, readme_url,
+    registration_index_url, remove_package_version, search_arguments, search_url,
+    unused_central_versions,
+};
+use fs::Fs;
+use futures::{AsyncReadExt as _, StreamExt as _, future::join_all};
+use gpui::AsyncApp;
+use http_client::{AsyncBody, HttpClient, StatusCode};
+
+use crate::test_runner::{DotnetInvocation, ProcessEvent, TestLauncher};
+
+pub(crate) const PAGE_SIZE: u32 = 20;
+
+/// Registration pages hold 64 versions each; the newest ones are what a details pane needs.
+const REGISTRATION_PAGES: usize = 4;
+
+const CONFIG_FILE_NAMES: [&str; 3] = ["NuGet.Config", "nuget.config", "NuGet.config"];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ProjectInfo {
+    pub path: PathBuf,
+    pub name: String,
+    /// As the solution lists it, relative to the solution directory.
+    pub relative: String,
+    pub target_frameworks: Vec<String>,
+}
+
+pub(crate) struct CentralFile {
+    pub path: PathBuf,
+    pub packages: CentralPackages,
+}
+
+/// What the solution's files say, read in one pass.
+#[derive(Default)]
+pub(crate) struct Loaded {
+    pub projects: Vec<ProjectInfo>,
+    pub packages: Vec<ProjectPackages>,
+    pub central: Vec<CentralFile>,
+    /// Project path to the index in `central` of the props file that applies to it.
+    pub central_of: HashMap<PathBuf, usize>,
+    pub warnings: Vec<String>,
+}
+
+pub(crate) async fn load_solution_files(fs: Arc<dyn Fs>, solution_file: PathBuf) -> Result<Loaded> {
+    let solution_directory = solution_file
+        .parent()
+        .context("the solution file has no directory")?
+        .to_path_buf();
+    let text = fs
+        .load(&solution_file)
+        .await
+        .with_context(|| format!("could not read {}", solution_file.display()))?;
+    let solution = Solution::parse(&solution_file.to_string_lossy(), &text)?;
+    let mut loaded = Loaded::default();
+    let mut props_cache: HashMap<PathBuf, Option<usize>> = HashMap::default();
+    for entry in solution.projects() {
+        let path = solution_directory.join(&entry.path);
+        let Ok(project_text) = fs.load(&path).await else {
+            loaded
+                .warnings
+                .push(format!("{} could not be read.", entry.name));
+            continue;
+        };
+        let target_frameworks = ProjectFile::parse(&project_text)
+            .map(|file| file.target_frameworks)
+            .unwrap_or_default();
+        let central = central_for_project(&fs, &path, &mut loaded, &mut props_cache).await;
+        let packages = match installed_packages(
+            &project_text,
+            central.map(|index| &loaded.central[index].packages),
+        ) {
+            Ok(packages) => packages,
+            Err(error) => {
+                loaded.warnings.push(format!(
+                    "{} has an unreadable project file: {error}",
+                    entry.name
+                ));
+                Vec::new()
+            }
+        };
+        if let Some(index) = central {
+            loaded.central_of.insert(path.clone(), index);
+        }
+        loaded.packages.push(ProjectPackages {
+            project: path.to_string_lossy().into_owned(),
+            packages,
+        });
+        loaded.projects.push(ProjectInfo {
+            path,
+            name: entry.name.clone(),
+            relative: entry.path.clone(),
+            target_frameworks,
+        });
+    }
+    Ok(loaded)
+}
+
+async fn central_for_project(
+    fs: &Arc<dyn Fs>,
+    project_path: &Path,
+    loaded: &mut Loaded,
+    cache: &mut HashMap<PathBuf, Option<usize>>,
+) -> Option<usize> {
+    let root = project_path.ancestors().last().unwrap_or(project_path);
+    for candidate in central_props_candidates(project_path, root) {
+        if let Some(found) = cache.get(&candidate) {
+            if found.is_some() {
+                return *found;
+            }
+            continue;
+        }
+        let found = match fs.load(&candidate).await {
+            Ok(text) => match CentralPackages::parse(&text) {
+                Ok(packages) => {
+                    loaded.central.push(CentralFile {
+                        path: candidate.clone(),
+                        packages,
+                    });
+                    Some(loaded.central.len() - 1)
+                }
+                Err(error) => {
+                    loaded.warnings.push(format!(
+                        "{} could not be read: {error}",
+                        candidate.display()
+                    ));
+                    None
+                }
+            },
+            Err(_) => None,
+        };
+        cache.insert(candidate, found);
+        if found.is_some() {
+            return found;
+        }
+    }
+    None
+}
+
+/// The package sources in force for the solution: the NuGet.Config files from the solution
+/// directory upwards, then the user-level one. Those files hold credentials, so only
+/// `parse_nuget_config` reads them (it skips the credential sections) and nothing from them is
+/// logged: a failure is reported with the path alone.
+pub(crate) async fn read_package_sources(
+    fs: &dyn Fs,
+    solution_directory: &Path,
+) -> Vec<PackageSource> {
+    let mut configs = Vec::new();
+    for directory in solution_directory.ancestors() {
+        for name in CONFIG_FILE_NAMES {
+            if let Some(config) = load_config(fs, &directory.join(name)).await {
+                configs.push(config);
+                break;
+            }
+        }
+    }
+    let user_config = paths::home_dir()
+        .join(".nuget")
+        .join("NuGet")
+        .join("NuGet.Config");
+    if let Some(config) = load_config(fs, &user_config).await {
+        configs.push(config);
+    }
+    if configs.is_empty() {
+        return vec![PackageSource {
+            name: "nuget.org".to_string(),
+            url: NUGET_ORG_SERVICE_INDEX_URL.to_string(),
+            protocol_version: Some("3".to_string()),
+            is_nuget_org: true,
+        }];
+    }
+    merge_nuget_configs(&configs)
+}
+
+async fn load_config(fs: &dyn Fs, path: &Path) -> Option<NuGetConfig> {
+    if !fs.is_file(path).await {
+        return None;
+    }
+    let Ok(text) = fs.load(path).await else {
+        log::warn!("NuGet.Config {} could not be read", path.display());
+        return None;
+    };
+    match parse_nuget_config(&text) {
+        Ok(config) => Some(config),
+        Err(_) => {
+            log::warn!("NuGet.Config {} is not valid", path.display());
+            None
+        }
+    }
+}
+
+async fn fetch_text(http: &Arc<dyn HttpClient>, url: &str) -> Result<Option<String>> {
+    let mut response = http
+        .get(url, AsyncBody::default(), true)
+        .await
+        .with_context(|| format!("could not reach {url}"))?;
+    let status = response.status();
+    if status == StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    let mut body = Vec::new();
+    response
+        .body_mut()
+        .read_to_end(&mut body)
+        .await
+        .with_context(|| format!("could not read the answer of {url}"))?;
+    ensure!(status.is_success(), "{url} answered {status}");
+    ensure!(
+        !body.starts_with(&[0x1f, 0x8b]),
+        "{url} answered with compressed data"
+    );
+    Ok(Some(
+        String::from_utf8(body).context("the answer is not text")?,
+    ))
+}
+
+pub(crate) async fn load_service_index(http: Arc<dyn HttpClient>) -> Result<ServiceIndex> {
+    let text = fetch_text(&http, NUGET_ORG_SERVICE_INDEX_URL)
+        .await?
+        .context("the nuget.org service index is missing")?;
+    parse_service_index(&text)
+}
+
+pub(crate) async fn search_nuget_org(
+    http: Arc<dyn HttpClient>,
+    index: ServiceIndex,
+    query: String,
+    skip: u32,
+    include_prerelease: bool,
+) -> Result<SearchResponse> {
+    let url = search_url(
+        &index.search_query,
+        &query,
+        skip,
+        PAGE_SIZE,
+        include_prerelease,
+    );
+    let text = fetch_text(&http, &url)
+        .await?
+        .context("nuget.org search is not available")?;
+    parse_search_response(&text)
+}
+
+pub(crate) struct RemoteDetails {
+    /// Every version nuget.org lists, oldest first.
+    pub versions: Vec<String>,
+    pub entries: Vec<PackageEntry>,
+}
+
+/// The gzip registration hives need a decompressor this crate does not have, so the plain
+/// hive is asked for instead. It holds the versions SemVer 1.0 can express; the version list
+/// comes from the flat container, which has them all.
+fn plain_registrations_base(base: &str) -> String {
+    base.replace("-gz-semver2", "-semver1")
+        .replace("-gz-semver1", "-semver1")
+}
+
+pub(crate) async fn load_remote_details(
+    http: Arc<dyn HttpClient>,
+    index: ServiceIndex,
+    id: String,
+) -> Result<Option<RemoteDetails>> {
+    let flat = fetch_text(
+        &http,
+        &flat_container_versions_url(&index.package_base_address, &id),
+    )
+    .await;
+    let registration = load_registration_entries(&http, &index, &id).await;
+    match (flat, registration) {
+        (Ok(None), Ok(None)) => Ok(None),
+        (Err(error), Err(_)) => Err(error),
+        (flat, registration) => {
+            let mut versions = match flat {
+                Ok(Some(text)) => parse_flat_container_versions(&text)?,
+                _ => Vec::new(),
+            };
+            let entries = registration.ok().flatten().unwrap_or_default();
+            if versions.is_empty() {
+                versions = entries.iter().map(|entry| entry.version.clone()).collect();
+            }
+            Ok(Some(RemoteDetails { versions, entries }))
+        }
+    }
+}
+
+async fn load_registration_entries(
+    http: &Arc<dyn HttpClient>,
+    index: &ServiceIndex,
+    id: &str,
+) -> Result<Option<Vec<PackageEntry>>> {
+    let base = plain_registrations_base(&index.registrations_base);
+    let Some(text) = fetch_text(http, &registration_index_url(&base, id)).await? else {
+        return Ok(None);
+    };
+    let registration = parse_registration_index(&text)?;
+    let mut entries: Vec<PackageEntry> = registration.inline_entries().cloned().collect();
+    let pages = registration.pages_to_fetch();
+    let newest = pages.iter().rev().take(REGISTRATION_PAGES).copied();
+    let fetched = join_all(newest.map(|url| fetch_text(http, url))).await;
+    for page_text in fetched {
+        if let Some(page_text) = page_text? {
+            entries.extend(
+                parse_registration_page(&page_text)?
+                    .entries
+                    .unwrap_or_default(),
+            );
+        }
+    }
+    Ok(Some(entries))
+}
+
+pub(crate) async fn load_readme(
+    http: Arc<dyn HttpClient>,
+    index: ServiceIndex,
+    id: String,
+    version: String,
+) -> Result<Option<String>> {
+    fetch_text(
+        &http,
+        &readme_url(&index.package_base_address, &id, &version),
+    )
+    .await
+}
+
+pub(crate) struct DotnetOutput {
+    pub lines: Vec<String>,
+    pub exit_code: Option<i32>,
+}
+
+/// How `dotnet` is started for this solution: the launcher, the solution directory and the
+/// environment of its shell.
+#[derive(Clone)]
+pub(crate) struct Cli {
+    pub launcher: TestLauncher,
+    pub directory: PathBuf,
+    pub environment: HashMap<String, String>,
+}
+
+impl Cli {
+    pub(crate) fn invocation(&self, arguments: Vec<String>) -> DotnetInvocation {
+        let mut environment = self.environment.clone();
+        environment.insert("DOTNET_CLI_UI_LANGUAGE".to_string(), "en".to_string());
+        DotnetInvocation {
+            arguments,
+            directory: self.directory.clone(),
+            environment,
+        }
+    }
+
+    /// Runs `dotnet` to its end and gathers stdout. Dropping the future kills the process.
+    async fn run(&self, arguments: Vec<String>, cx: &mut AsyncApp) -> Result<DotnetOutput> {
+        let launcher = self.launcher.0.clone();
+        let invocation = self.invocation(arguments);
+        let mut process = cx.update(|cx| launcher.launch_stdout_only(invocation, cx))?;
+        let mut lines = Vec::new();
+        let mut exit_code = None;
+        while let Some(event) = process.events.next().await {
+            match event {
+                ProcessEvent::Line(line) => lines.push(line),
+                ProcessEvent::Exited(code) => {
+                    exit_code = code;
+                    break;
+                }
+            }
+        }
+        Ok(DotnetOutput { lines, exit_code })
+    }
+
+    /// One `dotnet package list --format json` check over the whole solution.
+    pub(crate) async fn list_check(
+        &self,
+        solution_file: &Path,
+        kind: ListKind,
+        include_prerelease: bool,
+        cx: &mut AsyncApp,
+    ) -> Result<PackageListReport> {
+        let arguments = list_arguments(&ListQuery {
+            project: Some(solution_file.to_string_lossy().into_owned()),
+            kind,
+            include_transitive: kind == ListKind::Vulnerable,
+            include_prerelease: include_prerelease && kind == ListKind::Outdated,
+            sources: Vec::new(),
+            no_restore: false,
+        })?;
+        let output = self.run(arguments, cx).await?;
+        match parse_package_list(&output.lines.join("\n")) {
+            Ok(report) => Ok(report),
+            Err(error) => match output.exit_code {
+                Some(0) => Err(error),
+                code => Err(error.context(format!(
+                    "`dotnet package list` ended with {}",
+                    code.map_or("a signal".to_string(), |code| format!("exit code {code}"))
+                ))),
+            },
+        }
+    }
+
+    /// `dotnet package search` against one source; the CLI authenticates by itself.
+    pub(crate) async fn search(
+        &self,
+        source_name: &str,
+        term: &str,
+        skip: u32,
+        include_prerelease: bool,
+        cx: &mut AsyncApp,
+    ) -> Result<Vec<SearchPackage>> {
+        let arguments = search_arguments(&SearchQuery {
+            term: term.to_string(),
+            take: Some(PAGE_SIZE),
+            skip: Some(skip),
+            sources: vec![source_name.to_string()],
+            prerelease: include_prerelease,
+            exact_match: false,
+        })?;
+        let output = self.run(arguments, cx).await?;
+        let report = parse_package_search(&output.lines.join("\n"))?;
+        let packages: Vec<SearchPackage> = report
+            .search_result
+            .into_iter()
+            .flat_map(|source| source.packages)
+            .collect();
+        if packages.is_empty()
+            && let Some(problem) = report.problems.first()
+        {
+            anyhow::bail!("{source_name}: {}", problem.text);
+        }
+        Ok(packages)
+    }
+
+    /// The versions of one package id on a source that is not nuget.org.
+    pub(crate) async fn versions(
+        &self,
+        source_name: &str,
+        id: &str,
+        include_prerelease: bool,
+        cx: &mut AsyncApp,
+    ) -> Result<Vec<String>> {
+        let arguments = search_arguments(&SearchQuery {
+            term: id.to_string(),
+            take: None,
+            skip: None,
+            sources: vec![source_name.to_string()],
+            prerelease: include_prerelease,
+            exact_match: true,
+        })?;
+        let output = self.run(arguments, cx).await?;
+        let report = parse_package_search(&output.lines.join("\n"))?;
+        Ok(report
+            .versions_of(id)
+            .into_iter()
+            .map(|version| version.as_str().to_string())
+            .collect())
+    }
+}
+
+/// After a remove under central versions: drops the `PackageVersion` line of `id` from every
+/// props file that applies to the affected projects and that no project references any more.
+/// Returns the files that were rewritten.
+pub(crate) async fn remove_orphaned_versions(
+    fs: Arc<dyn Fs>,
+    solution_file: PathBuf,
+    id: String,
+    affected: Vec<PathBuf>,
+) -> Result<Vec<PathBuf>> {
+    let loaded = load_solution_files(fs.clone(), solution_file).await?;
+    let mut indexes: Vec<usize> = affected
+        .iter()
+        .filter_map(|project| loaded.central_of.get(project).copied())
+        .collect();
+    indexes.sort_unstable();
+    indexes.dedup();
+    let mut rewritten = Vec::new();
+    for index in indexes {
+        let Some(file) = loaded.central.get(index) else {
+            continue;
+        };
+        let users: Vec<ProjectPackages> = loaded
+            .packages
+            .iter()
+            .filter(|packages| loaded.central_of.get(Path::new(&packages.project)) == Some(&index))
+            .cloned()
+            .collect();
+        if !unused_central_versions(&file.packages, &users)
+            .iter()
+            .any(|unused| unused.eq_ignore_ascii_case(&id))
+        {
+            continue;
+        }
+        let text = fs
+            .load(&file.path)
+            .await
+            .with_context(|| format!("could not read {}", file.path.display()))?;
+        let updated = remove_package_version(&text, &id)
+            .with_context(|| format!("{} was not changed", file.path.display()))?;
+        fs.atomic_write(file.path.clone(), updated)
+            .await
+            .with_context(|| format!("could not write {}", file.path.display()))?;
+        rewritten.push(file.path.clone());
+    }
+    Ok(rewritten)
+}
