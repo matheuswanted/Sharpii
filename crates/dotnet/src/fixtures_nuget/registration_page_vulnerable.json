@@ -1,0 +1,234 @@
+{
+ "@id": "https://api.nuget.org/v3/registration5-gz-semver2/system.text.json/page/5.0.0-rc.2.20475.5/9.0.0-preview.7.24405.7.json",
+ "@type": "catalog:CatalogPage",
+ "commitId": "9f6a06e7-0181-4fc4-8108-fac714eef1a3",
+ "commitTimeStamp": "2026-04-21T23:20:33.7874768+00:00",
+ "count": 64,
+ "items": [
+  {
+   "@id": "https://api.nuget.org/v3/registration5-gz-semver2/system.text.json/5.0.0.json",
+   "@type": "Package",
+   "commitId": "d63a743e-ebb7-49f3-907d-a725936139f0",
+   "commitTimeStamp": "2024-07-10T16:10:39.6058534+00:00",
+   "catalogEntry": {
+    "@id": "https://api.nuget.org/v3/catalog0/data/2024.07.10.16.09.35/system.text.json.5.0.0.json",
+    "@type": "PackageDetails",
+    "authors": "Microsoft",
+    "dependencyGroups": [
+     {
+      "@id": "https://api.nuget.org/v3/catalog0/data/2024.07.10.16.09.35/system.text.json.5.0.0.json#dependencygroup/monoandroid1.0",
+      "@type": "PackageDependencyGroup",
+      "dependencies": [
+       {
+        "@id": "https://api.nuget.org/v3/catalog0/data/2024.07.10.16.09.35/system.text.json.5.0.0.json#dependencygroup/monoandroid1.0/microsoft.bcl.asyncinterfaces",
+        "@type": "PackageDependency",
+        "id": "Microsoft.Bcl.AsyncInterfaces",
+        "range": "[5.0.0, )",
+        "registration": "https://api.nuget.org/v3/registration5-gz-semver2/microsoft.bcl.asyncinterfaces/index.json"
+       },
+       {
+        "@id": "https://api.nuget.org/v3/catalog0/data/2024.07.10.16.09.35/system.text.json.5.0.0.json#dependencygroup/monoandroid1.0/system.buffers",
+        "@type": "PackageDependency",
+        "id": "System.Buffers",
+        "range": "[4.5.1, )",
+        "registration": "https://api.nuget.org/v3/registration5-gz-semver2/system.buffers/index.json"
+       }
+      ],
+      "targetFramework": "MonoAndroid1.0"
+     },
+     {
+      "@id": "https://api.nuget.org/v3/catalog0/data/2024.07.10.16.09.35/system.text.json.5.0.0.json#dependencygroup/monotouch1.0",
+      "@type": "PackageDependencyGroup",
+      "dependencies": [
+       {
+        "@id": "https://api.nuget.org/v3/catalog0/data/2024.07.10.16.09.35/system.text.json.5.0.0.json#dependencygroup/monotouch1.0/microsoft.bcl.asyncinterfaces",
+        "@type": "PackageDependency",
+        "id": "Microsoft.Bcl.AsyncInterfaces",
+        "range": "[5.0.0, )",
+        "registration": "https://api.nuget.org/v3/registration5-gz-semver2/microsoft.bcl.asyncinterfaces/index.json"
+       },
+       {
+        "@id": "https://api.nuget.org/v3/catalog0/data/2024.07.10.16.09.35/system.text.json.5.0.0.json#dependencygroup/monotouch1.0/system.buffers",
+        "@type": "PackageDependency",
+        "id": "System.Buffers",
+        "range": "[4.5.1, )",
+        "registration": "https://api.nuget.org/v3/registration5-gz-semver2/system.buffers/index.json"
+       }
+      ],
+      "targetFramework": "MonoTouch1.0"
+     }
+    ],
+    "deprecation": {
+     "@id": "https://api.nuget.org/v3/catalog0/data/2024.07.10.16.09.35/system.text.json.5.0.0.json#deprecation",
+     "@type": "deprecation",
+     "message": "This package has been deprecated as part of the .NET Package Deprecation effort. You can learn more about it from https://github.com/dotnet/announcements/issues/217",
+     "reasons": [
+      "Other",
+      "Legacy"
+     ]
+    },
+    "iconUrl": "https://api.nuget.org/v3-flatcontainer/system.text.json/5.0.0/icon",
+    "id": "System.Text.Json",
+    "language": "",
+    "licenseExpression": "MIT",
+    "licenseUrl": "https://www.nuget.org/packages/System.Text.Json/5.0.0/license",
+    "listed": true,
+    "minClientVersion": "2.12",
+    "packageContent": "https://api.nuget.org/v3-flatcontainer/system.text.json/5.0.0/system.text.json.5.0.0.nupkg",
+    "projectUrl": "https://github.com/dotnet/runtime",
+    "published": "2020-11-09T23:44:12.893+00:00",
+    "requireLicenseAcceptance": false,
+    "summary": "",
+    "tags": [
+     ""
+    ],
+    "title": "System.Text.Json",
+    "version": "5.0.0"
+   },
+   "packageContent": "https://api.nuget.org/v3-flatcontainer/system.text.json/5.0.0/system.text.json.5.0.0.nupkg",
+   "registration": "https://api.nuget.org/v3/registration5-gz-semver2/system.text.json/index.json"
+  },
+  {
+   "@id": "https://api.nuget.org/v3/registration5-gz-semver2/system.text.json/6.0.0.json",
+   "@type": "Package",
+   "commitId": "4d404760-8491-4f9c-9e2d-bddb0aaafdab",
+   "commitTimeStamp": "2026-04-21T22:34:03.0312553+00:00",
+   "catalogEntry": {
+    "@id": "https://api.nuget.org/v3/catalog0/data/2026.04.21.22.31.21/system.text.json.6.0.0.json",
+    "@type": "PackageDetails",
+    "authors": "Microsoft",
+    "dependencyGroups": [
+     {
+      "@id": "https://api.nuget.org/v3/catalog0/data/2026.04.21.22.31.21/system.text.json.6.0.0.json#dependencygroup/.netframework4.6.1",
+      "@type": "PackageDependencyGroup",
+      "dependencies": [
+       {
+        "@id": "https://api.nuget.org/v3/catalog0/data/2026.04.21.22.31.21/system.text.json.6.0.0.json#dependencygroup/.netframework4.6.1/microsoft.bcl.asyncinterfaces",
+        "@type": "PackageDependency",
+        "id": "Microsoft.Bcl.AsyncInterfaces",
+        "range": "[6.0.0, )",
+        "registration": "https://api.nuget.org/v3/registration5-gz-semver2/microsoft.bcl.asyncinterfaces/index.json"
+       },
+       {
+        "@id": "https://api.nuget.org/v3/catalog0/data/2026.04.21.22.31.21/system.text.json.6.0.0.json#dependencygroup/.netframework4.6.1/system.runtime.compilerservices.unsafe",
+        "@type": "PackageDependency",
+        "id": "System.Runtime.CompilerServices.Unsafe",
+        "range": "[6.0.0, )",
+        "registration": "https://api.nuget.org/v3/registration5-gz-semver2/system.runtime.compilerservices.unsafe/index.json"
+       }
+      ],
+      "targetFramework": ".NETFramework4.6.1"
+     },
+     {
+      "@id": "https://api.nuget.org/v3/catalog0/data/2026.04.21.22.31.21/system.text.json.6.0.0.json#dependencygroup/.netcoreapp3.1",
+      "@type": "PackageDependencyGroup",
+      "dependencies": [
+       {
+        "@id": "https://api.nuget.org/v3/catalog0/data/2026.04.21.22.31.21/system.text.json.6.0.0.json#dependencygroup/.netcoreapp3.1/system.runtime.compilerservices.unsafe",
+        "@type": "PackageDependency",
+        "id": "System.Runtime.CompilerServices.Unsafe",
+        "range": "[6.0.0, )",
+        "registration": "https://api.nuget.org/v3/registration5-gz-semver2/system.runtime.compilerservices.unsafe/index.json"
+       },
+       {
+        "@id": "https://api.nuget.org/v3/catalog0/data/2026.04.21.22.31.21/system.text.json.6.0.0.json#dependencygroup/.netcoreapp3.1/system.text.encodings.web",
+        "@type": "PackageDependency",
+        "id": "System.Text.Encodings.Web",
+        "range": "[6.0.0, )",
+        "registration": "https://api.nuget.org/v3/registration5-gz-semver2/system.text.encodings.web/index.json"
+       }
+      ],
+      "targetFramework": ".NETCoreApp3.1"
+     }
+    ],
+    "deprecation": {
+     "@id": "https://api.nuget.org/v3/catalog0/data/2026.04.21.22.31.21/system.text.json.6.0.0.json#deprecation",
+     "@type": "deprecation",
+     "message": "This package has been deprecated as part of the .NET Package Deprecation effort. You can learn more about it from dotnet/core/issues/10347",
+     "reasons": [
+      "Legacy"
+     ]
+    },
+    "iconUrl": "https://api.nuget.org/v3-flatcontainer/system.text.json/6.0.0/icon",
+    "id": "System.Text.Json",
+    "language": "",
+    "licenseExpression": "MIT",
+    "licenseUrl": "https://www.nuget.org/packages/System.Text.Json/6.0.0/license",
+    "listed": true,
+    "minClientVersion": "",
+    "packageContent": "https://api.nuget.org/v3-flatcontainer/system.text.json/6.0.0/system.text.json.6.0.0.nupkg",
+    "projectUrl": "https://dot.net/",
+    "published": "2021-11-08T06:35:35.783+00:00",
+    "requireLicenseAcceptance": false,
+    "summary": "",
+    "tags": [
+     ""
+    ],
+    "title": "",
+    "version": "6.0.0",
+    "vulnerabilities": [
+     {
+      "advisoryUrl": "https://github.com/advisories/GHSA-8g4q-xg66-9fp4",
+      "severity": "2"
+     }
+    ]
+   },
+   "packageContent": "https://api.nuget.org/v3-flatcontainer/system.text.json/6.0.0/system.text.json.6.0.0.nupkg",
+   "registration": "https://api.nuget.org/v3/registration5-gz-semver2/system.text.json/index.json"
+  }
+ ],
+ "parent": "https://api.nuget.org/v3/registration5-gz-semver2/system.text.json/index.json",
+ "lower": "5.0.0-rc.2.20475.5",
+ "upper": "9.0.0-preview.7.24405.7",
+ "@context": {
+  "@vocab": "http://schema.nuget.org/schema#",
+  "catalog": "http://schema.nuget.org/catalog#",
+  "xsd": "http://www.w3.org/2001/XMLSchema#",
+  "items": {
+   "@id": "catalog:item",
+   "@container": "@set"
+  },
+  "commitTimeStamp": {
+   "@id": "catalog:commitTimeStamp",
+   "@type": "xsd:dateTime"
+  },
+  "commitId": {
+   "@id": "catalog:commitId"
+  },
+  "count": {
+   "@id": "catalog:count"
+  },
+  "parent": {
+   "@id": "catalog:parent",
+   "@type": "@id"
+  },
+  "tags": {
+   "@id": "tag",
+   "@container": "@set"
+  },
+  "reasons": {
+   "@container": "@set"
+  },
+  "packageTargetFrameworks": {
+   "@id": "packageTargetFramework",
+   "@container": "@set"
+  },
+  "dependencyGroups": {
+   "@id": "dependencyGroup",
+   "@container": "@set"
+  },
+  "dependencies": {
+   "@id": "dependency",
+   "@container": "@set"
+  },
+  "packageContent": {
+   "@type": "@id"
+  },
+  "published": {
+   "@type": "xsd:dateTime"
+  },
+  "registration": {
+   "@type": "@id"
+  }
+ }
+}

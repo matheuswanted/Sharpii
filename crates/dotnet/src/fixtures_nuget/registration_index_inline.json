@@ -1,0 +1,195 @@
+{
+ "@id": "https://api.nuget.org/v3/registration5-gz-semver2/microsoft.aspnetcore.http.features/index.json",
+ "@type": [
+  "catalog:CatalogRoot",
+  "PackageRegistration",
+  "catalog:Permalink"
+ ],
+ "commitId": "3fac73dd-9e53-47b1-a6dc-bb4019d87a69",
+ "commitTimeStamp": "2026-11-10T17:26:11.5610732+00:00",
+ "count": 2,
+ "items": [
+  {
+   "@id": "https://api.nuget.org/v3/registration5-gz-semver2/microsoft.aspnetcore.http.features/index.json#page/0.0.1-alpha/3.1.12",
+   "@type": "catalog:CatalogPage",
+   "commitId": "3fac73dd-9e53-47b1-a6dc-bb4019d87a69",
+   "commitTimeStamp": "2026-11-10T17:26:11.5610732+00:00",
+   "count": 64,
+   "items": [
+    {
+     "@id": "https://api.nuget.org/v3/registration5-gz-semver2/microsoft.aspnetcore.http.features/0.0.1-alpha.json",
+     "@type": "Package",
+     "commitId": "9a76eb21-a4d4-42ca-8bba-42674345af59",
+     "commitTimeStamp": "2020-02-08T00:38:53.8199963+00:00",
+     "catalogEntry": {
+      "@id": "https://api.nuget.org/v3/catalog0/data/2018.12.17.23.35.28/microsoft.aspnetcore.http.features.0.0.1-alpha.json",
+      "@type": "PackageDetails",
+      "authors": "aspnet",
+      "description": "Microsoft.AspNetCore.Http.Features",
+      "iconUrl": "https://api.nuget.org/v3-flatcontainer/microsoft.aspnetcore.http.features/0.0.1-alpha/icon",
+      "id": "Microsoft.AspNetCore.Http.Features",
+      "language": "",
+      "licenseExpression": "",
+      "licenseUrl": "http://www.microsoft.com/web/webpi/eula/net_library_eula_enu.htm",
+      "listed": false,
+      "minClientVersion": "",
+      "packageContent": "https://api.nuget.org/v3-flatcontainer/microsoft.aspnetcore.http.features/0.0.1-alpha/microsoft.aspnetcore.http.features.0.0.1-alpha.nupkg",
+      "projectUrl": "http://www.asp.net/",
+      "published": "1900-01-01T00:00:00+00:00",
+      "requireLicenseAcceptance": true,
+      "summary": "",
+      "tags": [
+       ""
+      ],
+      "title": "",
+      "version": "0.0.1-alpha",
+      "dependencyGroups": []
+     },
+     "packageContent": "https://api.nuget.org/v3-flatcontainer/microsoft.aspnetcore.http.features/0.0.1-alpha/microsoft.aspnetcore.http.features.0.0.1-alpha.nupkg",
+     "registration": "https://api.nuget.org/v3/registration5-gz-semver2/microsoft.aspnetcore.http.features/index.json"
+    }
+   ],
+   "parent": "https://api.nuget.org/v3/registration5-gz-semver2/microsoft.aspnetcore.http.features/index.json",
+   "lower": "0.0.1-alpha",
+   "upper": "3.1.12"
+  },
+  {
+   "@id": "https://api.nuget.org/v3/registration5-gz-semver2/microsoft.aspnetcore.http.features/index.json#page/3.1.13/6.0.0-preview.4.21253.5",
+   "@type": "catalog:CatalogPage",
+   "commitId": "3fac73dd-9e53-47b1-a6dc-bb4019d87a69",
+   "commitTimeStamp": "2026-11-10T17:26:11.5610732+00:00",
+   "count": 52,
+   "items": [
+    {
+     "@id": "https://api.nuget.org/v3/registration5-gz-semver2/microsoft.aspnetcore.http.features/3.1.13.json",
+     "@type": "Package",
+     "commitId": "e31c01b9-87c9-4e0b-ba4c-93860a251e18",
+     "commitTimeStamp": "2021-03-09T14:24:08.4904724+00:00",
+     "catalogEntry": {
+      "@id": "https://api.nuget.org/v3/catalog0/data/2021.03.09.14.23.28/microsoft.aspnetcore.http.features.3.1.13.json",
+      "@type": "PackageDetails",
+      "authors": "Microsoft",
+      "dependencyGroups": [
+       {
+        "@id": "https://api.nuget.org/v3/catalog0/data/2021.03.09.14.23.28/microsoft.aspnetcore.http.features.3.1.13.json#dependencygroup/.netcoreapp3.1",
+        "@type": "PackageDependencyGroup",
+        "dependencies": [
+         {
+          "@id": "https://api.nuget.org/v3/catalog0/data/2021.03.09.14.23.28/microsoft.aspnetcore.http.features.3.1.13.json#dependencygroup/.netcoreapp3.1/microsoft.extensions.primitives",
+          "@type": "PackageDependency",
+          "id": "Microsoft.Extensions.Primitives",
+          "range": "[3.1.13, )",
+          "registration": "https://api.nuget.org/v3/registration5-gz-semver2/microsoft.extensions.primitives/index.json"
+         },
+         {
+          "@id": "https://api.nuget.org/v3/catalog0/data/2021.03.09.14.23.28/microsoft.aspnetcore.http.features.3.1.13.json#dependencygroup/.netcoreapp3.1/system.io.pipelines",
+          "@type": "PackageDependency",
+          "id": "System.IO.Pipelines",
+          "range": "[4.7.4, )",
+          "registration": "https://api.nuget.org/v3/registration5-gz-semver2/system.io.pipelines/index.json"
+         }
+        ],
+        "targetFramework": ".NETCoreApp3.1"
+       },
+       {
+        "@id": "https://api.nuget.org/v3/catalog0/data/2021.03.09.14.23.28/microsoft.aspnetcore.http.features.3.1.13.json#dependencygroup/.netstandard2.0",
+        "@type": "PackageDependencyGroup",
+        "dependencies": [
+         {
+          "@id": "https://api.nuget.org/v3/catalog0/data/2021.03.09.14.23.28/microsoft.aspnetcore.http.features.3.1.13.json#dependencygroup/.netstandard2.0/microsoft.extensions.primitives",
+          "@type": "PackageDependency",
+          "id": "Microsoft.Extensions.Primitives",
+          "range": "[3.1.13, )",
+          "registration": "https://api.nuget.org/v3/registration5-gz-semver2/microsoft.extensions.primitives/index.json"
+         },
+         {
+          "@id": "https://api.nuget.org/v3/catalog0/data/2021.03.09.14.23.28/microsoft.aspnetcore.http.features.3.1.13.json#dependencygroup/.netstandard2.0/system.io.pipelines",
+          "@type": "PackageDependency",
+          "id": "System.IO.Pipelines",
+          "range": "[4.7.4, )",
+          "registration": "https://api.nuget.org/v3/registration5-gz-semver2/system.io.pipelines/index.json"
+         }
+        ],
+        "targetFramework": ".NETStandard2.0"
+       }
+      ],
+      "description": "ASP.NET Core HTTP feature interface definitions.\n\nThis package was built from the source code at https://github.com/aspnet/AspNetCore/tree/cf2c5c9c6dca430b97aa96429b84d0da07eb77f1",
+      "iconUrl": "https://api.nuget.org/v3-flatcontainer/microsoft.aspnetcore.http.features/3.1.13/icon",
+      "id": "Microsoft.AspNetCore.Http.Features",
+      "language": "",
+      "licenseExpression": "Apache-2.0",
+      "licenseUrl": "https://www.nuget.org/packages/Microsoft.AspNetCore.Http.Features/3.1.13/license",
+      "listed": true,
+      "minClientVersion": "",
+      "packageContent": "https://api.nuget.org/v3-flatcontainer/microsoft.aspnetcore.http.features/3.1.13/microsoft.aspnetcore.http.features.3.1.13.nupkg",
+      "projectUrl": "https://asp.net/",
+      "published": "2021-03-09T14:20:52.277+00:00",
+      "requireLicenseAcceptance": true,
+      "summary": "",
+      "tags": [
+       "aspnetcore"
+      ],
+      "title": "",
+      "version": "3.1.13"
+     },
+     "packageContent": "https://api.nuget.org/v3-flatcontainer/microsoft.aspnetcore.http.features/3.1.13/microsoft.aspnetcore.http.features.3.1.13.nupkg",
+     "registration": "https://api.nuget.org/v3/registration5-gz-semver2/microsoft.aspnetcore.http.features/index.json"
+    }
+   ],
+   "parent": "https://api.nuget.org/v3/registration5-gz-semver2/microsoft.aspnetcore.http.features/index.json",
+   "lower": "3.1.13",
+   "upper": "6.0.0-preview.4.21253.5"
+  }
+ ],
+ "@context": {
+  "@vocab": "http://schema.nuget.org/schema#",
+  "catalog": "http://schema.nuget.org/catalog#",
+  "xsd": "http://www.w3.org/2001/XMLSchema#",
+  "items": {
+   "@id": "catalog:item",
+   "@container": "@set"
+  },
+  "commitTimeStamp": {
+   "@id": "catalog:commitTimeStamp",
+   "@type": "xsd:dateTime"
+  },
+  "commitId": {
+   "@id": "catalog:commitId"
+  },
+  "count": {
+   "@id": "catalog:count"
+  },
+  "parent": {
+   "@id": "catalog:parent",
+   "@type": "@id"
+  },
+  "tags": {
+   "@id": "tag",
+   "@container": "@set"
+  },
+  "reasons": {
+   "@container": "@set"
+  },
+  "packageTargetFrameworks": {
+   "@id": "packageTargetFramework",
+   "@container": "@set"
+  },
+  "dependencyGroups": {
+   "@id": "dependencyGroup",
+   "@container": "@set"
+  },
+  "dependencies": {
+   "@id": "dependency",
+   "@container": "@set"
+  },
+  "packageContent": {
+   "@type": "@id"
+  },
+  "published": {
+   "@type": "xsd:dateTime"
+  },
+  "registration": {
+   "@type": "@id"
+  }
+ }
+}

@@ -1,0 +1,87 @@
+﻿<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Version>2.13.30.1215</Version>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+  </PropertyGroup>
+
+  <Target Name="Install Tools" BeforeTargets="Restore;CollectPackageReferences" Condition="'$(HUSKY)' != 0">
+    <Exec Command="dotnet tool restore" StandardOutputImportance="Low" StandardErrorImportance="High" />
+    <Exec Command="dotnet husky install" StandardOutputImportance="Low" StandardErrorImportance="High" WorkingDirectory="../" />  <!--Update this to the relative path to your project root dir -->
+  </Target>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Database\*">
+      <CopyToOutputDirectory>Always</CopyToOutputDirectory>
+    </EmbeddedResource>
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="..\.editorconfig" Link=".editorconfig" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Dapper" />
+    <PackageReference Include="Npgsql" />
+    <PackageReference Include="Amazon.Extensions.Configuration.SystemsManager" />
+    <PackageReference Include="AWSSDK.Core" />
+    <PackageReference Include="AWSSDK.Scheduler" />
+    <PackageReference Include="AWSSDK.SimpleNotificationService" />
+    <PackageReference Include="LaunchDarkly.ServerSdk" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Abstractions" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Analyzers" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Design">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+    <PackageReference Include="Microsoft.EntityFrameworkCore.SqlServer" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Tools">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+    <PackageReference Include="PostHog.AspNetCore" />
+    <PackageReference Include="Scalar.AspNetCore" />
+    <PackageReference Include="Serilog" />
+    <PackageReference Include="Serilog.AspNetCore" />
+    <PackageReference Include="Serilog.Expressions" />
+    <PackageReference Include="Serilog.Extensions.Logging" />
+    <PackageReference Include="Serilog.Formatting.Compact" />
+    <PackageReference Include="Serilog.Sinks.Console" />
+    <PackageReference Include="Serilog.Sinks.OpenTelemetry" />
+    <PackageReference Include="vendorsmart.eventstore.entityframeworkcore" />
+    <PackageReference Include="VendorSmart.Extensions.EntityFrameworkCore" />
+    <PackageReference Include="VendorSmart.MessageBroker.Infrastructure" />
+    <PackageReference Include="VendorSmart.Primitives" />
+    <PackageReference Include="VendorSmart.ScheduledEvents" />
+    <PackageReference Include="VendorSmart.ScheduledEvents.EntityFrameworkCore" />
+    <PackageReference Include="VendorSmart.ScheduledEvents.Infrastructure" />
+    <PackageReference Include="vendorsmart.servicedefaults" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Update="Images\no_image.png">
+      <CopyToOutputDirectory>Always</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="VendorSmart.Core.Api.IntegrationTest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\VendorSmart.Core.Administration\VendorSmart.Core.Administration.csproj" />
+    <ProjectReference Include="..\VendorSmart.Core.AccessControl\VendorSmart.Core.AccessControl.csproj" />
+    <ProjectReference Include="..\VendorSmart.Core.Billing\VendorSmart.Core.Billing.csproj" />
+    <ProjectReference Include="..\VendorSmart.Core.Common.Api\VendorSmart.Core.Common.Api.csproj" />
+    <ProjectReference Include="..\VendorSmart.Core.Common\VendorSmart.Core.Common.csproj" />
+    <ProjectReference Include="..\VendorSmart.Core.CRM\VendorSmart.Core.CRM.csproj" />
+    <ProjectReference Include="..\VendorSmart.Core.Legacy\VendorSmart.Core.Legacy.csproj" />
+    <ProjectReference Include="..\VendorSmart.Core.ManagementCompanies\VendorSmart.Core.ManagementCompanies.csproj" />
+    <ProjectReference Include="..\VendorSmart.Core.Meetups\VendorSmart.Core.Meetups.csproj" />
+    <ProjectReference Include="..\VendorSmart.Core.Models\VendorSmart.Core.Models.csproj" />
+    <ProjectReference Include="..\VendorSmart.Core.Vetting\VendorSmart.Core.Vetting.csproj" />
+    <ProjectReference Include="..\VendorSmart.Core.Vendors\VendorSmart.Core.Vendors.csproj" />
+  </ItemGroup>
+</Project>

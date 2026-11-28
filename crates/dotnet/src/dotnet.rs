@@ -9,11 +9,14 @@ mod launch_settings;
 mod leave_try;
 mod migrations;
 mod namespace_sync;
+mod nuget_api;
+mod packages;
 mod project;
 mod route_template;
 mod scaffold;
 mod solution;
 mod solution_tree;
+mod templates;
 mod test_discovery;
 mod test_explorer;
 mod test_failure;
@@ -63,6 +66,27 @@ pub use namespace_sync::{
     UsingReferenceChange, apply_text_edits, find_namespace_declarations, is_syncable_csharp_path,
     plan_namespace_sync,
 };
+pub use nuget_api::{
+    AlternatePackage, Dependency, DependencyGroup, Deprecation, NUGET_ORG_SERVICE_INDEX_URL,
+    NuGetConfig, PackageEntry, PackageSource, PackageVulnerability, RegistrationIndex,
+    RegistrationPage, SearchResponse, SearchResult, SearchVersion, ServiceIndex, autocomplete_url,
+    best_dependency_group, flat_container_versions_url, format_downloads, icon_url,
+    is_nuget_org_url, latest_entry, latest_version, merge_nuget_configs, nuspec_url,
+    parse_flat_container_versions, parse_nuget_config, parse_registration_index,
+    parse_registration_page, parse_search_response, parse_service_index, readme_url,
+    registration_index_url, search_url, severity_label,
+};
+pub use packages::{
+    AddPackage, AlternativePackage, CENTRAL_PACKAGES_FILE_NAME, CentralPackageVersion,
+    CentralPackages, InstalledPackage, ListKind, ListProblem, ListQuery, ListedFramework,
+    ListedPackage, ListedProject, NuGetVersion, PackageListReport, PackageStatus, PackageUpdate,
+    PackageUsage, ProjectPackageVersion, ProjectPackages, SearchPackage, SearchProblem,
+    SearchQuery, SearchReport, SearchSource, VersionSource, Vulnerability, add_arguments,
+    central_props_candidates, installed_packages, list_arguments, merge_package_status,
+    merge_solution_packages, parse_package_list, parse_package_search, remove_arguments,
+    remove_package_version, search_arguments, unused_central_versions, update_arguments,
+    update_commands, updates_from_outdated,
+};
 pub use project::{
     ItemAction, ItemKind, PackageReference, ProjectFile, ProjectItem, nested_project_directories,
 };
@@ -79,6 +103,14 @@ pub use solution::{
 pub use solution_tree::{
     ProjectFilesMode, RowKey, RowState, SolutionRow, TreeEntry, TreeEntryKind,
     planned_project_keys, solution_tree_rows,
+};
+pub use templates::{
+    NameError, NewArguments, ParameterChoice, ParameterForm, ParameterKind, SolutionAddOutcome,
+    SolutionFormat, SolutionPlacement, Template, TemplateCacheError, TemplateCatalog,
+    TemplateGroup, TemplateKind, TemplateParameter, classify_sln_add, group_templates,
+    new_arguments, new_solution_arguments, parse_dry_run_conflicts, parse_dry_run_created_paths,
+    parse_template_cache, parse_template_table, pick_template, sln_add_arguments,
+    sln_remove_arguments, solution_template, split_parameters, template_cache_path, validate_name,
 };
 pub use test_discovery::{
     AttributeUse, MergedTest, SourceFile, SourceTest, SourceTests, TEST_ATTRIBUTES, TestLocation,

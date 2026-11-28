@@ -1,0 +1,1 @@
+Project `Lib/Lib.csproj` added to the solution.
