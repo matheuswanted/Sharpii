@@ -11,8 +11,8 @@ use db::kvp::KeyValueStore;
 use dotnet::{
     CentralPackages, DependencyNode, ProjectDependencies, ProjectFile, ProjectFilesMode, RowKey,
     RowState, Solution, SolutionItem, TreeEntry, TreeEntryKind, central_props_candidates,
-    find_solution_files, installed_packages, planned_project_keys, resolve_project_reference,
-    solution_tree_rows,
+    classify_requested_version, display_version, find_solution_files, installed_packages,
+    planned_project_keys, resolve_project_reference, solution_tree_rows,
 };
 use editor::Editor;
 use file_icons::FileIcons;
@@ -84,7 +84,9 @@ pub fn missing_path(row: &RowInfo) -> Option<PathBuf> {
         return None;
     }
     let entry = row.entry.as_ref()?;
-    Some(entry.solution_file.parent()?.join(&entry.path))
+    Some(util::paths::normalize_path(
+        &entry.solution_file.parent()?.join(&entry.path),
+    ))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -118,9 +120,11 @@ pub enum DependencyRow {
         project: PathBuf,
     },
     Projects,
-    /// `version`: the muted text after the id; `None` when no version is declared anywhere.
+    /// `version`: the text the project declares, raw (`[7.2.2]`); `None` when no version is
+    /// declared anywhere.
     Package {
         project: PathBuf,
+        id: SharedString,
         version: Option<SharedString>,
     },
     /// `project_file`: the csproj the reference names.
@@ -632,8 +636,10 @@ impl LayoutRequest {
         let mut central_props: HashMap<PathBuf, CentralProps> = HashMap::default();
         let mut project_files = Vec::new();
         let mut dependencies = Vec::new();
+        let mut outside_projects: HashSet<String> = HashSet::default();
         for project in solution.projects() {
-            let wanted = lowercase(&normalized(&project.path));
+            let normalized_path = normalized(&project.path);
+            let wanted = lowercase(&normalized_path);
             let entry = by_path.get(&wanted).cloned();
             let loaded = match entry {
                 Some(path) => {
@@ -642,6 +648,27 @@ impl LayoutRequest {
                         .await
                         .map_err(|error| log::warn!("{}: {error:#}", path.as_unix_str()))
                         .ok()
+                }
+                None if normalized_path.starts_with("../") => {
+                    let absolute = util::paths::normalize_path(
+                        &self.snapshot.abs_path().join(&normalized_path),
+                    );
+                    let exists = self
+                        .fs
+                        .metadata(&absolute)
+                        .await
+                        .log_err()
+                        .flatten()
+                        .is_some_and(|metadata| !metadata.is_dir);
+                    if exists {
+                        outside_projects.insert(normalized_path.clone());
+                        self.load_project(&absolute, &mut central_props)
+                            .await
+                            .map_err(|error| log::warn!("{normalized_path}: {error:#}"))
+                            .ok()
+                    } else {
+                        None
+                    }
                 }
                 None => None,
             };
@@ -654,6 +681,7 @@ impl LayoutRequest {
             &solution,
             &project_files,
             &dependencies,
+            &outside_projects,
             candidates,
             root,
             expanded,
@@ -713,6 +741,7 @@ impl LayoutRequest {
         solution: &Solution,
         project_files: &[Option<ProjectFile>],
         dependencies: &[Option<ProjectDependencies>],
+        outside_projects: &HashSet<String>,
         candidates: Vec<GitEntry>,
         root: GitEntry,
         expanded: &[ProjectEntryId],
@@ -763,6 +792,7 @@ impl LayoutRequest {
                 solution,
                 &project_file_refs,
                 &dependency_refs,
+                &|path| outside_projects.contains(path),
                 &tree_entries,
                 self.choice.files_mode,
                 &is_expanded,
@@ -786,8 +816,10 @@ impl LayoutRequest {
                 .entry(normalized(&project.path))
                 .or_insert(index);
         }
-        let is_present_project =
-            |path: &str| candidate_at(path).is_some_and(|candidate| candidate.is_file());
+        let is_present_project = |path: &str| {
+            outside_projects.contains(path)
+                || candidate_at(path).is_some_and(|candidate| candidate.is_file())
+        };
         let is_test_project = |path: &str| {
             project_positions
                 .get(path)
@@ -855,7 +887,9 @@ impl LayoutRequest {
                     )
                 }
                 RowKey::Dependency { project, node } => {
-                    let owner = self.snapshot.abs_path().join(project.as_str());
+                    let owner = util::paths::normalize_path(
+                        &self.snapshot.abs_path().join(project.as_str()),
+                    );
                     let (kind, role, label) = match node {
                         DependencyNode::Root => (
                             EntryKind::Dir,
@@ -885,6 +919,7 @@ impl LayoutRequest {
                                 EntryKind::File,
                                 DependencyRow::Package {
                                     project: owner,
+                                    id: SharedString::from(id.clone()),
                                     version: version.map(SharedString::from),
                                 },
                                 id.clone(),
@@ -988,7 +1023,9 @@ impl LayoutRequest {
                 RowKey::Project { path, .. } => {
                     let present = row.state != RowState::Missing && is_present_project(path);
                     let target = present.then(|| {
-                        BuildTarget::Project(self.snapshot.abs_path().join(path.as_str()))
+                        BuildTarget::Project(util::paths::normalize_path(
+                            &self.snapshot.abs_path().join(path.as_str()),
+                        ))
                     });
                     let test_projects = if present && is_test_project(path) {
                         vec![path.clone()]
@@ -1500,17 +1537,65 @@ pub fn root_label(
         .into_any_element()
 }
 
-/// The label of a package row: the id, then the version dimmed.
+/// What a package row shows after the id: the version as a person reads it (`[7.2.2]` is shown
+/// `7.2.2`) and whether it was written as a pin, range or floating version.
+fn package_version_parts(version: Option<&str>) -> Option<(String, bool)> {
+    let raw = version?;
+    Some((
+        display_version(raw),
+        classify_requested_version(raw).is_pinned(),
+    ))
+}
+
+fn package_tooltip(id: &str, version: Option<&str>) -> String {
+    match version {
+        None => id.to_string(),
+        Some(raw) if classify_requested_version(raw).is_pinned() => {
+            format!("{id} {} (pinned to {raw})", display_version(raw))
+        }
+        Some(raw) => format!("{id} {}", display_version(raw)),
+    }
+}
+
+/// The label of a package row: the id, which gives way with an ellipsis when the row is narrow,
+/// then the version, muted and always visible, then a pin mark for a pinned version. `version`
+/// is the text the project declares. The tooltip carries the full "Id Version".
 pub fn package_label(id: &str, version: Option<&str>, id_color: Color) -> AnyElement {
+    let parts = package_version_parts(version);
+    let pinned = parts.as_ref().is_some_and(|(_, pinned)| *pinned);
+    let tooltip = package_tooltip(id, version);
     h_flex()
+        .id(SharedString::from(format!("package-label-{id}")))
         .gap_1()
+        .w_full()
         .min_w_0()
-        .child(Label::new(id.to_string()).single_line().color(id_color))
-        .when_some(version, |this, version| {
-            this.child(
-                Label::new(version.to_string())
+        .overflow_hidden()
+        .tooltip(Tooltip::text(tooltip))
+        .child(
+            div().min_w_0().child(
+                Label::new(id.to_string())
                     .single_line()
-                    .color(Color::Muted),
+                    .truncate()
+                    .color(id_color),
+            ),
+        )
+        .when_some(parts, |this, (shown, _)| {
+            this.child(
+                div().flex_none().child(
+                    Label::new(shown)
+                        .single_line()
+                        .size(LabelSize::Small)
+                        .color(Color::Muted),
+                ),
+            )
+        })
+        .when(pinned, |this| {
+            this.child(
+                div().flex_none().child(
+                    Icon::new(IconName::Pin)
+                        .size(IconSize::XSmall)
+                        .color(Color::Muted),
+                ),
             )
         })
         .into_any_element()
@@ -1527,9 +1612,10 @@ pub fn activate_dependency(
     cx: &mut App,
 ) {
     match row {
-        DependencyRow::Package { project, .. } => window.dispatch_action(
+        DependencyRow::Package { project, id, .. } => window.dispatch_action(
             Box::new(crate::nuget_page::ManageNugetPackages {
                 project: Some(project.clone()),
+                package: Some(id.to_string()),
             }),
             cx,
         ),
@@ -1691,7 +1777,10 @@ pub fn extend_row_menu(
             })
             .action(
                 "Manage NuGet Packages…",
-                Box::new(crate::nuget_page::ManageNugetPackages { project: None }),
+                Box::new(crate::nuget_page::ManageNugetPackages {
+                    project: None,
+                    package: None,
+                }),
             )
             .separator()
         }
@@ -1719,6 +1808,7 @@ pub fn extend_row_menu(
                     "Manage NuGet Packages…",
                     Box::new(crate::nuget_page::ManageNugetPackages {
                         project: Some(project_file.clone()),
+                        package: None,
                     }),
                 );
             remove_from_solution_entry(menu, row, project_file, workspace).separator()
@@ -1778,7 +1868,8 @@ pub fn has_virtual_row_menu(row: &RowInfo) -> bool {
 /// The whole menu of a row that has no worktree entry. A solution folder: the build group, then
 /// Run Tests when a test project is below it, then New Project. A project that is only a row (its directory has no
 /// entry): the build group, the test entries, Open Project File, Reveal in Finder and Copy Path. A
-/// missing project or solution item: Copy Path and Open Solution File at This Entry.
+/// missing project or solution item: Copy Path and Open Solution File at This Entry, and for a
+/// project also Remove from Solution.
 pub fn virtual_row_menu(
     menu: ContextMenu,
     row: &RowInfo,
@@ -1786,7 +1877,8 @@ pub fn virtual_row_menu(
 ) -> ContextMenu {
     if row.state == RowState::Missing {
         let mut menu = menu;
-        if let Some(path) = missing_path(row) {
+        let missing = missing_path(row);
+        if let Some(path) = missing.clone() {
             menu = menu.entry("Copy Path", None, move |_, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(
                     path.to_string_lossy().into_owned(),
@@ -1794,6 +1886,7 @@ pub fn virtual_row_menu(
             });
         }
         if let Some(entry) = row.entry.clone() {
+            let workspace = workspace.clone();
             menu = menu.entry(
                 "Open Solution File at This Entry",
                 None,
@@ -1807,6 +1900,11 @@ pub fn virtual_row_menu(
                     )
                 },
             );
+        }
+        if matches!(row.role, RowRole::Project { .. })
+            && let Some(project_file) = missing
+        {
+            menu = remove_from_solution_entry(menu, row, &project_file, workspace);
         }
         return menu;
     }
@@ -1863,6 +1961,7 @@ pub fn virtual_row_menu(
             "Manage NuGet Packages…",
             Box::new(crate::nuget_page::ManageNugetPackages {
                 project: Some(project.clone()),
+                package: None,
             }),
         ),
         (RowRole::Project { .. }, Some(target @ BuildTarget::Project(project_file))) => {
@@ -1883,6 +1982,7 @@ pub fn virtual_row_menu(
                     "Manage NuGet Packages…",
                     Box::new(crate::nuget_page::ManageNugetPackages {
                         project: Some(project_file.clone()),
+                        package: None,
                     }),
                 )
                 .entry("Open Project File", None, move |window, cx| {
@@ -2150,6 +2250,7 @@ mod tests {
                     RowState::Normal => "",
                     RowState::Muted => " (muted)",
                     RowState::Missing => " (missing)",
+                    RowState::Outside => " (outside)",
                 };
                 format!("{}{name}{state}", "  ".repeat(row.depth))
             })
@@ -2891,5 +2992,48 @@ mod tests {
         );
         assert_eq!(missing_path(&row(RowState::Normal, Some(entry))), None);
         assert_eq!(missing_path(&row(RowState::Missing, None)), None);
+    }
+
+    #[test]
+    fn a_missing_path_outside_the_folder_has_its_dotdot_folded_away() {
+        // synthetic
+        let entry = SolutionEntry {
+            solution_file: PathBuf::from("/work/t1/Sample.slnx"),
+            path: "../ext/Gone/Gone.csproj".to_string(),
+        };
+
+        assert_eq!(
+            missing_path(&row(RowState::Missing, Some(entry))),
+            Some(PathBuf::from("/work/ext/Gone/Gone.csproj"))
+        );
+    }
+
+    #[test]
+    fn a_package_shows_the_version_a_person_reads_and_marks_pins() {
+        // synthetic versions, the spellings of `[7.2.2]` and `1.*` are the NuGet ones
+        assert_eq!(package_version_parts(None), None);
+        assert_eq!(
+            package_version_parts(Some("13.0.1")),
+            Some(("13.0.1".to_string(), false))
+        );
+        assert_eq!(
+            package_version_parts(Some("[7.2.2]")),
+            Some(("7.2.2".to_string(), true))
+        );
+        assert_eq!(
+            package_version_parts(Some("1.*")),
+            Some(("1.*".to_string(), true))
+        );
+    }
+
+    #[test]
+    fn the_package_tooltip_has_the_full_id_and_version_and_names_the_pin() {
+        // synthetic
+        assert_eq!(package_tooltip("Serilog", None), "Serilog");
+        assert_eq!(package_tooltip("Serilog", Some("4.4.0")), "Serilog 4.4.0");
+        assert_eq!(
+            package_tooltip("FluentAssertions", Some("[7.2.2]")),
+            "FluentAssertions 7.2.2 (pinned to [7.2.2])"
+        );
     }
 }

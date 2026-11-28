@@ -2343,6 +2343,10 @@ impl ProjectPanel {
         cx: &mut Context<Self>,
     ) {
         // dotnet-fork:
+        if self.activate_selected_dependency(window, cx) {
+            return;
+        }
+        // dotnet-fork:
         if let Some(selection) = self.selection.and_then(|s| self.virtual_row(s.entry_id)) {
             self.toggle_expanded(selection.entry_id, window, cx);
             return;
@@ -2935,6 +2939,11 @@ impl ProjectPanel {
     }
 
     fn rename(&mut self, _: &Rename, window: &mut Window, cx: &mut Context<Self>) {
+        // dotnet-fork: Enter is bound to Rename on macOS; a package or project reference row has
+        // nothing to rename and Enter does what a click does.
+        if self.activate_selected_dependency(window, cx) {
+            return;
+        }
         // dotnet-fork:
         if self
             .selection
@@ -5106,6 +5115,41 @@ impl ProjectPanel {
         true
     }
 
+    /// What a click on the selected package or project reference row does; false when the
+    /// selection is not such a row.
+    // dotnet-fork:
+    fn activate_selected_dependency(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(selection) = self.selection else {
+            return false;
+        };
+        let Some(RowRole::Dependency(
+            dependency @ (DependencyRow::Package { .. } | DependencyRow::ProjectReference { .. }),
+        )) = self
+            .state
+            .solution
+            .row(selection.entry_id)
+            .map(|row| row.role.clone())
+        else {
+            return false;
+        };
+        self.marked_entries.clear();
+        let allow_preview = PreviewTabsSettings::get_global(cx).enable_preview_from_project_panel;
+        dotnet_ui::activate_dependency(
+            &dependency,
+            false,
+            allow_preview,
+            &self.workspace,
+            window,
+            cx,
+        );
+        cx.notify();
+        true
+    }
+
     // dotnet-fork:
     fn virtual_row(&self, entry_id: ProjectEntryId) -> Option<SelectedEntry> {
         self.state
@@ -7088,6 +7132,17 @@ impl ProjectPanel {
             return dotnet_ui::missing_path(row)
                 .map(|path| format!("File not found: {}", path.to_string_lossy()));
         }
+        if let Some(row) = details
+            .solution
+            .as_ref()
+            .filter(|row| row.state == RowState::Outside)
+            && let Some(dotnet_ui::BuildTarget::Project(project_file)) = row.target.as_ref()
+        {
+            return Some(format!(
+                "{}\n(outside this folder)",
+                project_file.to_string_lossy()
+            ));
+        }
         if self.state.solution.is_virtual(entry_id) {
             return None;
         }
@@ -7277,6 +7332,8 @@ impl ProjectPanel {
             )) => Some(row.clone()),
             _ => None,
         };
+        // dotnet-fork:
+        let is_package_row = matches!(dependency_leaf, Some(DependencyRow::Package { .. }));
 
         div()
             .id(id.clone())
@@ -7913,6 +7970,11 @@ impl ProjectPanel {
                                     .flex_grow_1()
                                     .overflow_hidden()
                                     .debug_selector(|| "root-label".into())
+                            })
+                            // dotnet-fork: a long package id ends in an ellipsis and the version
+                            // stays in view.
+                            .when(is_package_row, |this| {
+                                this.w_0().flex_grow_1().overflow_hidden()
                             })
                             .map(|this| match self.state.ancestors.get(&entry_id) {
                                 Some(folded_ancestors) => {

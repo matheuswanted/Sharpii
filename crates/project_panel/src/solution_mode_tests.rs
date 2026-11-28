@@ -189,6 +189,7 @@ fn rows(panel: &Entity<ProjectPanel>, cx: &mut VisualTestContext) -> Vec<String>
             let state = match details.solution.as_ref().map(|row| row.state) {
                 Some(RowState::Muted) => " (muted)",
                 Some(RowState::Missing) => " (missing)",
+                Some(RowState::Outside) => " (outside)",
                 _ => "",
             };
             let selected = if details.is_selected {
@@ -2304,14 +2305,16 @@ async fn the_root_row_menu_offers_the_solution_actions(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-async fn a_missing_project_row_has_copy_path_and_open_solution_entry(cx: &mut TestAppContext) {
+async fn a_missing_project_row_has_copy_path_open_solution_entry_and_remove(
+    cx: &mut TestAppContext,
+) {
     let (setup, window) = open_panel(cx, &[(path!("/root"), solution_tree())]).await;
     let cx = &mut VisualTestContext::from_window(window, cx);
     choose(&setup, project_files("Sln.slnx"), cx);
     let gone = row_id(&setup.panel, "Gone", cx);
 
     deploy(&setup, gone, cx);
-    assert_eq!(selectable_entries(&setup, cx), 2);
+    assert_eq!(selectable_entries(&setup, cx), 3);
     press(&setup, 0, cx);
     let copied = cx.read_from_clipboard().and_then(|item| item.text());
     assert_eq!(copied.as_deref(), Some(path!("/root/src/Gone/Gone.csproj")));
@@ -2333,6 +2336,15 @@ async fn a_missing_project_row_has_copy_path_and_open_solution_entry(cx: &mut Te
         })
     });
     assert_eq!(cursor.row, 8, "the line of the Gone project in Sln.slnx");
+
+    deploy(&setup, gone, cx);
+    press(&setup, 2, cx);
+    let prompt = cx
+        .pending_prompt()
+        .expect("Remove from Solution asks first for a missing project too");
+    assert_eq!(prompt.0, "Remove Gone from the solution?");
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
 }
 
 #[gpui::test]
@@ -3128,9 +3140,9 @@ async fn expanding_dependencies_lists_packages_with_central_versions_and_project
             .into_iter()
             .find(|(candidate, _)| *candidate == id)
             .and_then(|(_, details)| match details.solution?.role {
-                RowRole::Dependency(DependencyRow::Package { version, project }) => {
-                    Some((version.map(|version| version.to_string()), project))
-                }
+                RowRole::Dependency(DependencyRow::Package {
+                    version, project, ..
+                }) => Some((version.map(|version| version.to_string()), project)),
                 _ => None,
             })
             .expect("a package row")
@@ -3350,6 +3362,7 @@ async fn clicking_a_reference_opens_its_csproj_and_a_package_opens_the_nuget_pag
         *recorded.borrow(),
         vec![dotnet_ui::ManageNugetPackages {
             project: Some(PathBuf::from(path!("/root/src/Web/Web.csproj"))),
+            package: Some("Serilog".to_string()),
         }]
     );
     assert_eq!(selection(&setup, cx), Some(serilog));
@@ -3393,9 +3406,13 @@ async fn the_dependencies_and_packages_menus_manage_packages_and_the_rest_have_n
         *recorded.borrow(),
         vec![
             dotnet_ui::ManageNugetPackages {
-                project: project.clone()
+                project: project.clone(),
+                package: None,
             },
-            dotnet_ui::ManageNugetPackages { project },
+            dotnet_ui::ManageNugetPackages {
+                project,
+                package: None,
+            },
         ]
     );
 
@@ -3459,4 +3476,206 @@ async fn the_folder_menu_offers_add_existing_project_and_the_project_menu_asks_b
     assert!(prompt.1.contains("files stay on disk"), "{}", prompt.1);
     cx.simulate_prompt_answer("Cancel");
     cx.run_until_parked();
+}
+
+// A project outside the opened folder. Every fixture is synthetic.
+const OUTSIDE_SLN: &str = r#"<Solution>
+  <Project Path="App/App.csproj" />
+  <Project Path="../ext/Out/Out.csproj" />
+  <Project Path="../ext/Nothing/Nothing.csproj" />
+</Solution>"#;
+const OUTSIDE_CSPROJ: &str = r#"<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <PackageReference Include="Serilog" Version="[4.4.0]" />
+    <ProjectReference Include="..\Lib\Lib.csproj" />
+  </ItemGroup>
+</Project>"#;
+
+async fn open_outside_panel(cx: &mut TestAppContext) -> (Setup, AnyWindowHandle) {
+    let (setup, window) = open_panel(
+        cx,
+        &[(
+            path!("/work/t1"),
+            json!({
+                "Out.slnx": OUTSIDE_SLN,
+                "App": { "App.csproj": APP_CSPROJ },
+            }),
+        )],
+    )
+    .await;
+    setup
+        .fs
+        .insert_tree(
+            path!("/work/ext"),
+            json!({ "Out": { "Out.csproj": OUTSIDE_CSPROJ, "Hidden.cs": "class Hidden {}" } }),
+        )
+        .await;
+    let cx = &mut VisualTestContext::from_window(window, cx);
+    choose(&setup, project_files("Out.slnx"), cx);
+    (setup, window)
+}
+
+#[gpui::test]
+async fn a_project_outside_the_folder_that_exists_is_a_project_row_with_dependencies_only(
+    cx: &mut TestAppContext,
+) {
+    let (setup, window) = open_outside_panel(cx).await;
+    let cx = &mut VisualTestContext::from_window(window, cx);
+
+    let details = all_details(&setup.panel, cx);
+    let state_of = |label: &str| {
+        details
+            .iter()
+            .find(|(_, details)| details.filename == label)
+            .and_then(|(_, details)| details.solution.as_ref())
+            .map(|row| (row.state, row.expandable))
+    };
+    assert_eq!(state_of("Out"), Some((RowState::Outside, true)));
+    assert_eq!(
+        state_of("Nothing"),
+        Some((RowState::Missing, false)),
+        "a file that is not on disk stays missing"
+    );
+
+    let out = row_id(&setup.panel, "Out", cx);
+    toggle(&setup, out, cx);
+    let labels: Vec<String> = rows(&setup.panel, cx);
+    assert!(
+        labels.iter().any(|row| row.trim() == "> Dependencies"),
+        "{labels:?}"
+    );
+    assert!(
+        !labels.iter().any(|row| row.contains("Hidden.cs")),
+        "the directory of the project is not in the worktree: {labels:?}"
+    );
+    let dependencies = dependency_id(&setup, "Dependencies", |_| true, cx);
+    toggle(&setup, dependencies, cx);
+    let packages = dependency_id(&setup, "Packages", |_| true, cx);
+    toggle(&setup, packages, cx);
+    dependency_id(&setup, "Serilog", |_| true, cx);
+}
+
+#[gpui::test]
+async fn an_outside_project_row_has_the_virtual_project_menu_and_a_normalised_tooltip(
+    cx: &mut TestAppContext,
+) {
+    let (setup, window) = open_outside_panel(cx).await;
+    let cx = &mut VisualTestContext::from_window(window, cx);
+
+    assert_eq!(
+        tooltip_of(&setup, "Out", cx).as_deref(),
+        Some(concat!(
+            path!("/work/ext/Out/Out.csproj"),
+            "\n(outside this folder)"
+        ))
+    );
+
+    let out = row_id(&setup.panel, "Out", cx);
+    deploy(&setup, out, cx);
+    // Build, Rebuild, Clean, Restore, Manage NuGet Packages, Open Project File, Remove from
+    // Solution, Reveal in Finder, Copy Path.
+    assert_eq!(selectable_entries(&setup, cx), 9);
+    press(&setup, 8, cx);
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some(path!("/work/ext/Out/Out.csproj")));
+
+    deploy(&setup, out, cx);
+    press(&setup, 6, cx);
+    let prompt = cx
+        .pending_prompt()
+        .expect("Remove from Solution asks first");
+    assert_eq!(prompt.0, "Remove Out from the solution?");
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+async fn the_build_entries_of_an_outside_project_name_the_normalised_file(cx: &mut TestAppContext) {
+    let (setup, window) = open_outside_panel(cx).await;
+    let cx = &mut VisualTestContext::from_window(window, cx);
+    let recorded = record_build_actions(&setup, cx);
+
+    let out = row_id(&setup.panel, "Out", cx);
+    deploy(&setup, out, cx);
+    press(&setup, 0, cx);
+
+    assert_eq!(
+        *recorded.borrow(),
+        vec![build_action(
+            dotnet_ui::BuildAction::Build,
+            dotnet_ui::BuildTarget::Project(PathBuf::from(path!("/work/ext/Out/Out.csproj")))
+        )]
+    );
+}
+
+#[gpui::test]
+async fn enter_on_a_reference_or_package_row_does_what_a_click_does(cx: &mut TestAppContext) {
+    let (setup, window) = open_deps_panel(cx).await;
+    let cx = &mut VisualTestContext::from_window(window, cx);
+    let web = entry_id(&setup, "src/Web", cx);
+    toggle(&setup, web, cx);
+    for label in ["Dependencies", "Packages", "Projects"] {
+        let id = dependency_id(&setup, label, |_| true, cx);
+        toggle(&setup, id, cx);
+    }
+    let recorded = std::rc::Rc::new(std::cell::RefCell::new(
+        Vec::<dotnet_ui::ManageNugetPackages>::new(),
+    ));
+    setup.workspace.update(cx, |workspace, cx| {
+        workspace.register_action({
+            let recorded = recorded.clone();
+            move |_, action: &dotnet_ui::ManageNugetPackages, _, _| {
+                recorded.borrow_mut().push(action.clone())
+            }
+        });
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let worktree_id = setup.worktree_id;
+    let select_and_press = |id: ProjectEntryId, cx: &mut VisualTestContext| {
+        setup.panel.update_in(cx, |panel, window, cx| {
+            panel.selection = Some(SelectedEntry {
+                worktree_id,
+                entry_id: id,
+            });
+            panel.rename(&Rename, window, cx);
+        });
+        cx.run_until_parked();
+    };
+
+    let reference = dependency_id(
+        &setup,
+        "Core",
+        |row| matches!(row, DependencyRow::ProjectReference { .. }),
+        cx,
+    );
+    select_and_press(reference, cx);
+    assert_eq!(
+        active_path(&setup, cx).as_deref(),
+        Some("src/Core/Core.csproj")
+    );
+    assert!(recorded.borrow().is_empty());
+
+    let serilog = dependency_id(&setup, "Serilog", |_| true, cx);
+    select_and_press(serilog, cx);
+    assert_eq!(
+        recorded
+            .borrow()
+            .iter()
+            .map(|action| action.project.clone())
+            .collect::<Vec<_>>(),
+        vec![Some(PathBuf::from(path!("/root/src/Web/Web.csproj")))]
+    );
+
+    let before = recorded.borrow().len();
+    setup.panel.update_in(cx, |panel, window, cx| {
+        panel.open(&Open, window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        recorded.borrow().len(),
+        before + 1,
+        "Open (Space) on the selected package does the same"
+    );
 }

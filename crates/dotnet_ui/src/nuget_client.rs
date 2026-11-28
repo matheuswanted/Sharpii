@@ -7,14 +7,14 @@ use anyhow::{Context as _, Result, ensure};
 use async_compression::futures::bufread::GzipDecoder;
 use collections::HashMap;
 use dotnet::{
-    CentralPackages, ListKind, ListQuery, NUGET_ORG_SERVICE_INDEX_URL, NuGetConfig, PackageEntry,
-    PackageListReport, PackageSource, ProjectFile, ProjectPackages, RegistrationPage,
-    SearchPackage, SearchQuery, SearchResponse, ServiceIndex, Solution, central_props_candidates,
-    flat_container_versions_url, installed_packages, list_arguments, list_check_report,
-    merge_nuget_configs, parse_flat_container_versions, parse_nuget_config, parse_package_search,
+    AssetsPackage, CentralPackages, Deprecation, NUGET_ORG_SERVICE_INDEX_URL, NuGetConfig,
+    NuGetVersion, PackageEntry, PackageSource, ProjectFile, ProjectPackages, RegistrationPage,
+    SearchPackage, SearchQuery, SearchResponse, ServiceIndex, Solution, VulnerabilityData,
+    central_props_candidates, flat_container_versions_url, installed_packages, merge_nuget_configs,
+    parse_assets_packages, parse_flat_container_versions, parse_nuget_config, parse_package_search,
     parse_registration_index, parse_registration_page, parse_search_response, parse_service_index,
-    readme_url, registration_index_url, remove_package_version, search_arguments, search_url,
-    unused_central_versions,
+    parse_vulnerability_index, readme_url, registration_index_url, remove_package_version,
+    search_arguments, search_url, unused_central_versions,
 };
 use fs::Fs;
 use futures::{AsyncReadExt as _, StreamExt as _, io::BufReader};
@@ -36,13 +36,14 @@ pub(crate) struct ProjectInfo {
     pub target_frameworks: Vec<String>,
 }
 
+#[derive(Debug)]
 pub(crate) struct CentralFile {
     pub path: PathBuf,
     pub packages: CentralPackages,
 }
 
 /// What the solution's files say, read in one pass.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(crate) struct Loaded {
     pub projects: Vec<ProjectInfo>,
     pub packages: Vec<ProjectPackages>,
@@ -57,10 +58,12 @@ pub(crate) async fn load_solution_files(fs: Arc<dyn Fs>, solution_file: PathBuf)
         .parent()
         .context("the solution file has no directory")?
         .to_path_buf();
-    let text = fs
-        .load(&solution_file)
-        .await
-        .with_context(|| format!("could not read {}", solution_file.display()))?;
+    let text = fs.load(&solution_file).await.with_context(|| {
+        format!(
+            "could not read {}",
+            relative_name(&solution_file, &solution_directory)
+        )
+    })?;
     let solution = Solution::parse(&solution_file.to_string_lossy(), &text)?;
     let mut loaded = Loaded::default();
     let mut props_cache: HashMap<PathBuf, Option<usize>> = HashMap::default();
@@ -75,7 +78,14 @@ pub(crate) async fn load_solution_files(fs: Arc<dyn Fs>, solution_file: PathBuf)
         let target_frameworks = ProjectFile::parse(&project_text)
             .map(|file| file.target_frameworks)
             .unwrap_or_default();
-        let central = central_for_project(&fs, &path, &mut loaded, &mut props_cache).await;
+        let central = central_for_project(
+            &fs,
+            &path,
+            &solution_directory,
+            &mut loaded,
+            &mut props_cache,
+        )
+        .await;
         let packages = match installed_packages(
             &project_text,
             central.map(|index| &loaded.central[index].packages),
@@ -106,9 +116,20 @@ pub(crate) async fn load_solution_files(fs: Arc<dyn Fs>, solution_file: PathBuf)
     Ok(loaded)
 }
 
+/// A file as the page names it: relative to the solution directory, else the file name.
+fn relative_name(path: &Path, solution_directory: &Path) -> String {
+    path.strip_prefix(solution_directory)
+        .ok()
+        .or_else(|| path.file_name().map(Path::new))
+        .unwrap_or(path)
+        .to_string_lossy()
+        .into_owned()
+}
+
 async fn central_for_project(
     fs: &Arc<dyn Fs>,
     project_path: &Path,
+    solution_directory: &Path,
     loaded: &mut Loaded,
     cache: &mut HashMap<PathBuf, Option<usize>>,
 ) -> Option<usize> {
@@ -132,7 +153,7 @@ async fn central_for_project(
                 Err(error) => {
                     loaded.warnings.push(format!(
                         "{} could not be read: {error}",
-                        candidate.display()
+                        relative_name(&candidate, solution_directory)
                     ));
                     None
                 }
@@ -343,9 +364,117 @@ pub(crate) async fn load_readme(
     .await
 }
 
+/// Every version of `id` nuget.org lists, oldest first; `None` when it has no such package.
+pub(crate) async fn load_package_versions(
+    http: Arc<dyn HttpClient>,
+    index: ServiceIndex,
+    id: String,
+) -> Result<Option<Vec<String>>> {
+    match fetch_text(
+        &http,
+        &flat_container_versions_url(&index.package_base_address, &id),
+    )
+    .await?
+    {
+        Some(text) => Ok(Some(parse_flat_container_versions(&text)?)),
+        None => Ok(None),
+    }
+}
+
+/// What nuget.org knows about vulnerable packages: the pages of its VulnerabilityInfo resource,
+/// `base` first. They are read once and held for the life of the page.
+pub(crate) async fn load_vulnerability_data(
+    http: Arc<dyn HttpClient>,
+    index: ServiceIndex,
+) -> Result<VulnerabilityData> {
+    let url = index
+        .vulnerability_info
+        .context("nuget.org does not offer vulnerability data")?;
+    let text = fetch_text(&http, &url)
+        .await?
+        .context("the nuget.org vulnerability index is missing")?;
+    let mut data = VulnerabilityData::default();
+    for page in parse_vulnerability_index(&text)? {
+        let text = fetch_text(&http, &page.url)
+            .await?
+            .with_context(|| format!("the vulnerability page {} is missing", page.name))?;
+        data.add_page(&text)?;
+    }
+    Ok(data)
+}
+
+/// The deprecation of one version of a package, from its registration leaf. The registration
+/// index is read first; the page that holds the version is fetched when it is not inline.
+pub(crate) async fn load_deprecation(
+    http: Arc<dyn HttpClient>,
+    index: ServiceIndex,
+    id: String,
+    version: NuGetVersion,
+) -> Result<Option<Deprecation>> {
+    let Some(text) = fetch_text(
+        &http,
+        &registration_index_url(&index.registrations_base, &id),
+    )
+    .await?
+    else {
+        return Ok(None);
+    };
+    let registration = parse_registration_index(&text)?;
+    let leaf = |entries: &[PackageEntry]| {
+        entries
+            .iter()
+            .find(|entry| NuGetVersion::parse(&entry.version).is_ok_and(|known| known == version))
+            .map(|entry| entry.deprecation.clone())
+    };
+    for page in &registration.pages {
+        let covers = matches!(
+            (NuGetVersion::parse(&page.lower), NuGetVersion::parse(&page.upper)),
+            (Ok(lower), Ok(upper)) if lower <= version && version <= upper
+        );
+        if !covers {
+            continue;
+        }
+        let fetched;
+        let entries: &[PackageEntry] = match &page.entries {
+            Some(entries) => entries,
+            None if !page.url.is_empty() => {
+                fetched = load_registration_page(http.clone(), page.url.clone()).await?;
+                &fetched
+            }
+            None => continue,
+        };
+        if let Some(found) = leaf(entries) {
+            return Ok(found);
+        }
+    }
+    Ok(None)
+}
+
+/// The packages the last restore resolved for each project, read from `obj/project.assets.json`;
+/// `None` for a project without a readable assets file.
+pub(crate) async fn read_assets(
+    fs: Arc<dyn Fs>,
+    projects: Vec<PathBuf>,
+) -> Vec<(PathBuf, Option<Vec<AssetsPackage>>)> {
+    let mut assets = Vec::new();
+    for project in projects {
+        let file = project
+            .parent()
+            .map(|directory| directory.join("obj").join("project.assets.json"));
+        let packages = match file {
+            Some(file) => match fs.load(&file).await {
+                Ok(text) => parse_assets_packages(&text).ok(),
+                Err(_) => None,
+            },
+            None => None,
+        };
+        assets.push((project, packages));
+    }
+    assets
+}
+
 pub(crate) struct DotnetOutput {
     pub lines: Vec<String>,
-    pub exit_code: Option<i32>,
 }
 
 /// How `dotnet` is started for this solution: the launcher, the solution directory and the
@@ -355,13 +484,6 @@ pub(crate) struct Cli {
     pub launcher: TestLauncher,
     pub directory: PathBuf,
     pub environment: HashMap<String, String>,
-}
-
-/// Why a background check failed, and everything it printed (for "Show output").
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct CheckFailure {
-    pub message: String,
-    pub output: Vec<String>,
 }
 
 impl Cli {
@@ -389,55 +511,13 @@ impl Cli {
 
     async fn collect(mut process: crate::test_runner::RunningProcess) -> Result<DotnetOutput> {
         let mut lines = Vec::new();
-        let mut exit_code = None;
         while let Some(event) = process.events.next().await {
             match event {
                 ProcessEvent::Line(line) => lines.push(line),
-                ProcessEvent::Exited(code) => {
-                    exit_code = code;
-                    break;
-                }
+                ProcessEvent::Exited(_) => break,
             }
         }
-        Ok(DotnetOutput { lines, exit_code })
-    }
-
-    /// One `dotnet package list --format json` check over the whole solution. It must not
-    /// restore or build: `--no-restore`, and `HUSKY=0` for the `dotnet husky install` targets that
-    /// repositories hook before `CollectPackageReferences`, which the listing runs anyway.
-    ///
-    /// stderr is read too, to have the error text; the JSON document is cut out of the lines.
-    pub(crate) async fn list_check(
-        &self,
-        solution_file: &Path,
-        kind: ListKind,
-        include_prerelease: bool,
-        cx: &mut AsyncApp,
-    ) -> std::result::Result<PackageListReport, CheckFailure> {
-        let fail = |message: String, output: Vec<String>| CheckFailure { message, output };
-        let arguments = list_arguments(&ListQuery {
-            project: Some(solution_file.to_string_lossy().into_owned()),
-            kind,
-            include_transitive: kind == ListKind::Vulnerable,
-            include_prerelease: include_prerelease && kind == ListKind::Outdated,
-            sources: Vec::new(),
-            no_restore: true,
-        })
-        .map_err(|error| fail(format!("{error:#}"), Vec::new()))?;
-        let mut invocation = self.invocation(arguments);
-        invocation
-            .environment
-            .insert("HUSKY".to_string(), "0".to_string());
-        let launcher = self.launcher.0.clone();
-        let output = match cx.update(|cx| launcher.launch(invocation, cx)) {
-            Ok(process) => Self::collect(process).await,
-            Err(error) => Err(error),
-        }
-        .map_err(|error| fail(format!("{error:#}"), Vec::new()))?;
-        match list_check_report(&output.lines, output.exit_code) {
-            Ok(report) => Ok(report),
-            Err(message) => Err(fail(message, output.lines)),
-        }
+        Ok(DotnetOutput { lines })
     }
 
     /// `dotnet package search` against one source; the CLI authenticates by itself.

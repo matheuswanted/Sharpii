@@ -22,12 +22,14 @@ use gpui::{
     SharedString, Stateful, Subscription, Task, UniformListScrollHandle, WeakEntity, Window,
     actions, px, rems, transparent_black, uniform_list,
 };
+use gpui::{MouseMoveEvent, PlatformInput};
 use project::Project;
 use serde::Deserialize;
 use ui::{
     Button, ButtonSize, ButtonStyle, Checkbox, ContextMenu, ContextMenuEntry, Disclosure,
     DocumentationSide, DropdownMenu, DropdownStyle, IconButton, IconPosition, ListItem,
-    ListItemSpacing, PopoverMenuHandle, Tooltip, WithScrollbar as _, prelude::*,
+    ListItemSpacing, PopoverMenuHandle, ScrollAxes, Scrollbars, Tooltip, WithScrollbar as _,
+    prelude::*,
 };
 use ui_input::{ErasedEditorEvent, InputField};
 use util::ResultExt as _;
@@ -569,6 +571,9 @@ pub(crate) struct NewProjectModal {
     pub(crate) exists_error: Option<SharedString>,
     pub(crate) message: Option<SharedString>,
     pub(crate) form_scroll: ScrollHandle,
+    /// The tab index of each form control and the position of its row among the children of the
+    /// scrolling form, filled by `render_form`.
+    form_tab_children: Vec<(isize, usize)>,
     root_focus: FocusHandle,
     menu_handles: HashMap<SharedString, PopoverMenuHandle<ContextMenu>>,
     focus_handles: HashMap<SharedString, FocusHandle>,
@@ -693,6 +698,7 @@ impl NewProjectModal {
             exists_error: None,
             message: None,
             form_scroll: ScrollHandle::new(),
+            form_tab_children: Vec::new(),
             root_focus: cx.focus_handle(),
             menu_handles: HashMap::default(),
             focus_handles: HashMap::default(),
@@ -1398,7 +1404,33 @@ impl NewProjectModal {
         self.root_focus.contains_focused(window, cx)
     }
 
+    /// Scrolls the form so the control that has focus is in view; a control outside the form
+    /// (search, buttons) leaves the scroll alone.
+    fn reveal_focused(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(focused) = window.focused(cx) else {
+            return;
+        };
+        if let Some((_, index)) = self
+            .form_tab_children
+            .iter()
+            .find(|(tab_index, _)| *tab_index == focused.tab_index)
+        {
+            self.form_scroll.scroll_to_item(*index);
+        }
+        cx.notify();
+    }
+
     fn move_focus(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_focus_unrevealed(forward, window, cx);
+        self.reveal_focused(window, cx);
+    }
+
+    fn move_focus_unrevealed(
+        &mut self,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if forward {
             window.focus_next(cx);
             if !self.focus_is_inside(window, cx) {
@@ -1530,6 +1562,23 @@ impl NewProjectModal {
             Loading::Failed(error) => Some(error),
             _ => None,
         }
+    }
+
+    /// Whether the row of the focused form control lies inside the scrolling viewport; `None`
+    /// when focus is not on a control of the form.
+    pub(crate) fn focused_form_row_visible(&self, window: &Window, cx: &App) -> Option<bool> {
+        let focused = window.focused(cx)?;
+        let (_, index) = self
+            .form_tab_children
+            .iter()
+            .find(|(tab_index, _)| *tab_index == focused.tab_index)?;
+        let row = self.form_scroll.bounds_for_item(*index)?;
+        let viewport = self.form_scroll.bounds();
+        let offset = self.form_scroll.offset();
+        Some(
+            row.top() + offset.y >= viewport.top() - px(1.)
+                && row.bottom() + offset.y <= viewport.bottom() + px(1.),
+        )
     }
 
     pub(crate) fn preview_tooltip(&self, cx: &App) -> Option<String> {
@@ -2203,6 +2252,44 @@ pub(crate) fn notify_language_server(
 // Rendering
 // ---------------------------------------------------------------------------------------------
 
+/// What the preview shows of the commands: all of them up to three, else the first, a line
+/// counting the hidden ones, and the last. The tooltip has the full list.
+pub(crate) fn collapsed_preview(lines: Vec<String>) -> Vec<String> {
+    const SHOWN: usize = 3;
+    if lines.len() <= SHOWN {
+        return lines;
+    }
+    let hidden = lines.len() - 2;
+    let mut lines = lines.into_iter();
+    let first = lines.next();
+    let last = lines.next_back();
+    first
+        .into_iter()
+        .chain(std::iter::once(format!(
+            "... {hidden} more commands (hover for all)"
+        )))
+        .chain(last)
+        .collect()
+}
+
+/// A tooltip stays where it was drawn until the mouse moves, so after the content scrolls under a
+/// still mouse it would describe a row that is somewhere else. A synthetic move over the next
+/// frame lets every tooltip check again whether its element is still hovered.
+fn refresh_hover_after_scroll(window: &mut Window) {
+    window.on_next_frame(|window, cx| {
+        let position = window.mouse_position();
+        window.dispatch_event(
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position,
+                pressed_button: None,
+                modifiers: window.modifiers(),
+            }),
+            cx,
+        );
+    });
+    window.refresh();
+}
+
 impl NewProjectModal {
     fn render_list(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         match &self.loading {
@@ -2238,11 +2325,13 @@ impl NewProjectModal {
                 .child(Label::new("No templates match.").color(Color::Muted))
                 .into_any_element();
         }
+        let track_color = cx.theme().colors().elevated_surface_background;
         div()
             .relative()
             .flex_1()
             .min_h_0()
             .w_full()
+            .on_scroll(|_, window, _| refresh_hover_after_scroll(window))
             .child(
                 uniform_list(
                     "new-project-templates",
@@ -2308,7 +2397,13 @@ impl NewProjectModal {
                 .track_scroll(&self.scroll_handle)
                 .size_full(),
             )
-            .vertical_scrollbar_for(&self.scroll_handle, window, cx)
+            .custom_scrollbars(
+                Scrollbars::always_visible(ScrollAxes::Vertical)
+                    .tracked_scroll_handle(&self.scroll_handle)
+                    .with_track_along(ScrollAxes::Vertical, track_color),
+                window,
+                cx,
+            )
             .into_any_element()
     }
 
@@ -2386,6 +2481,20 @@ impl NewProjectModal {
         .style(DropdownStyle::Outlined)
         .handle(handle)
         .tab_index(tab_index)
+    }
+
+    /// A rounded border in the focus colour around a footer button while Tab has focus on it. The
+    /// stock button only tints its background for a focused filled or subtle style.
+    fn focus_ring(focused: bool, button: Button, focus_color: gpui::Hsla) -> gpui::Div {
+        div()
+            .rounded_md()
+            .border_1()
+            .border_color(if focused {
+                focus_color
+            } else {
+                transparent_black()
+            })
+            .child(button)
     }
 
     fn labelled(label: impl Into<SharedString>, control: impl IntoElement) -> gpui::Div {
@@ -2572,7 +2681,7 @@ impl NewProjectModal {
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Vec<gpui::AnyElement> {
+    ) -> Vec<(isize, gpui::AnyElement)> {
         let mut elements = Vec::new();
         let Some((loaded, index)) = self.selected_group() else {
             return elements;
@@ -2596,7 +2705,10 @@ impl NewProjectModal {
                 window,
                 cx,
             );
-            elements.push(Self::labelled("Language", menu).into_any_element());
+            elements.push((
+                TAB_LANGUAGE,
+                Self::labelled("Language", menu).into_any_element(),
+            ));
         }
         if !group.frameworks.is_empty() {
             let choices = group
@@ -2614,50 +2726,57 @@ impl NewProjectModal {
                 window,
                 cx,
             );
-            elements.push(Self::labelled("Framework", menu).into_any_element());
+            elements.push((
+                TAB_FRAMEWORK,
+                Self::labelled("Framework", menu).into_any_element(),
+            ));
         }
         let shown = self.form.shown.clone();
         for parameter in &shown {
             let tab_index = parameter_tab_index(&self.form, &parameter.name);
-            elements.push(self.render_parameter(parameter, tab_index, window, cx));
+            let element = self.render_parameter(parameter, tab_index, window, cx);
+            elements.push((tab_index, element));
         }
         if !self.form.advanced.is_empty() {
             let advanced = self.form.advanced.clone();
             let open = self.advanced_open;
             let hover = cx.theme().colors().element_hover;
             let tab_index = advanced_tab_index(&self.form);
-            elements.push(
-                self.focusable_row("new-project-advanced", tab_index, cx)
-                    .hover(move |style| style.bg(hover))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.advanced_open = !this.advanced_open;
-                        cx.notify();
-                    }))
-                    .child(
-                        h_flex()
-                            .gap_1()
-                            .px_1()
-                            .child(Disclosure::new("new-project-advanced-chevron", open))
-                            .child(
-                                Label::new("Advanced")
-                                    .size(LabelSize::Small)
-                                    .color(Color::Muted),
-                            ),
-                    )
-                    .into_any_element(),
-            );
+            let advanced_row = self
+                .focusable_row("new-project-advanced", tab_index, cx)
+                .hover(move |style| style.bg(hover))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.advanced_open = !this.advanced_open;
+                    cx.notify();
+                }))
+                .child(
+                    h_flex()
+                        .gap_1()
+                        .px_1()
+                        .child(Disclosure::new("new-project-advanced-chevron", open))
+                        .child(
+                            Label::new("Advanced")
+                                .size(LabelSize::Small)
+                                .color(Color::Muted),
+                        ),
+                )
+                .into_any_element();
+            elements.push((tab_index, advanced_row));
             if open {
                 for parameter in &advanced {
                     let tab_index = parameter_tab_index(&self.form, &parameter.name);
-                    elements.push(self.render_parameter(parameter, tab_index, window, cx));
+                    let element = self.render_parameter(parameter, tab_index, window, cx);
+                    elements.push((tab_index, element));
                 }
             }
         }
         elements
     }
 
+    /// The scrolling form: its direct children are the rows `reveal_focused` scrolls to, so the
+    /// position of each control's row is recorded with its tab index.
     fn render_form(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let mut form = v_flex().gap_3().p_3().w_full().min_w_0();
+        let mut rows: Vec<(Option<isize>, gpui::AnyElement)> = Vec::new();
         let title = match (&self.mode, self.selected) {
             (_, Some(Entry::EmptySolution)) => Some(("Empty solution".to_string(), String::new())),
             (_, Some(Entry::Group(index))) => self
@@ -2667,7 +2786,8 @@ impl NewProjectModal {
             _ => None,
         };
         if let Some((name, description)) = title {
-            form = form.child(
+            rows.push((
+                None,
                 v_flex()
                     .w_full()
                     .min_w_0()
@@ -2679,23 +2799,29 @@ impl NewProjectModal {
                                 .size(LabelSize::Small)
                                 .color(Color::Muted),
                         )
-                    }),
-            );
+                    })
+                    .into_any_element(),
+            ));
         }
         if self
             .loaded_templates()
             .is_some_and(|loaded| !loaded.options_available)
         {
-            form = form.child(
+            rows.push((
+                None,
                 Label::new(
                     "Template options are unavailable: the template cache could not be read.",
                 )
                 .size(LabelSize::Small)
-                .color(Color::Muted),
-            );
+                .color(Color::Muted)
+                .into_any_element(),
+            ));
         }
         if self.mode == Mode::Solution {
-            form = form.child(self.solution_name.clone());
+            rows.push((
+                Some(TAB_FIRST_FIELD),
+                self.solution_name.clone().into_any_element(),
+            ));
         }
         let location = |this: &Self, cx: &mut Context<Self>| {
             h_flex()
@@ -2717,9 +2843,10 @@ impl NewProjectModal {
                         ),
                     )
                 })
+                .into_any_element()
         };
         if self.mode == Mode::Solution {
-            form = form.child(location(self, cx));
+            rows.push((Some(TAB_LOCATION), location(self, cx)));
             let current = SharedString::from(self.format.as_str());
             let menu = self.choice_menu(
                 "new-project-format",
@@ -2746,9 +2873,12 @@ impl NewProjectModal {
                 window,
                 cx,
             );
-            form = form.child(Self::labelled("Format", menu));
+            rows.push((
+                Some(TAB_FORMAT),
+                Self::labelled("Format", menu).into_any_element(),
+            ));
             if self.has_project() {
-                form = form.child(self.checkbox_row(
+                let row = self.checkbox_row(
                     "new-project-same-directory",
                     TAB_SAME_DIRECTORY,
                     self.same_directory,
@@ -2759,9 +2889,10 @@ impl NewProjectModal {
                         cx.notify();
                     },
                     cx,
-                ));
+                );
+                rows.push((Some(TAB_SAME_DIRECTORY), row));
             }
-            form = form.child(self.checkbox_row(
+            let row = self.checkbox_row(
                 "new-project-git",
                 TAB_GIT,
                 self.create_git,
@@ -2772,30 +2903,41 @@ impl NewProjectModal {
                     cx.notify();
                 },
                 cx,
-            ));
+            );
+            rows.push((Some(TAB_GIT), row));
         }
         if self.has_project() {
-            form = form.child(self.name.clone());
+            let name_tab_index = if self.mode == Mode::Solution {
+                TAB_SOLUTION_PROJECT_NAME
+            } else {
+                TAB_FIRST_FIELD
+            };
+            rows.push((Some(name_tab_index), self.name.clone().into_any_element()));
             if self.mode != Mode::Solution {
-                form = form.child(location(self, cx));
+                rows.push((Some(TAB_LOCATION), location(self, cx)));
             }
-            for element in self.render_template_form(window, cx) {
-                form = form.child(element);
+            for (tab_index, element) in self.render_template_form(window, cx) {
+                rows.push((Some(tab_index), element));
             }
-            form = form.child(self.checkbox_row(
-                "new-project-restore",
-                TAB_RESTORE,
-                self.restore,
-                "Restore packages after creating",
-                None,
-                |this, _, cx| {
-                    this.restore = !this.restore;
-                    cx.notify();
-                },
-                cx,
-            ));
         }
-        form.into_any_element()
+        self.form_tab_children = rows
+            .iter()
+            .enumerate()
+            .filter_map(|(position, (tab_index, _))| {
+                tab_index.map(|tab_index| (tab_index, position))
+            })
+            .collect();
+        v_flex()
+            .id("new-project-form")
+            .gap_3()
+            .p_3()
+            .size_full()
+            .min_w_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.form_scroll)
+            .on_scroll(|_, window, _| refresh_hover_after_scroll(window))
+            .children(rows.into_iter().map(|(_, element)| element))
+            .into_any_element()
     }
 
     fn render_preview(&self, preview: Option<Preview>, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -2814,7 +2956,7 @@ impl NewProjectModal {
             .min_w_0()
             .gap_0p5()
             .tooltip(Tooltip::text(tooltip))
-            .children(lines.into_iter().map(|line| {
+            .children(collapsed_preview(lines).into_iter().map(|line| {
                 let wraps = line.starts_with("dotnet new ") && !line.starts_with("dotnet new sln");
                 let label = Label::new(line)
                     .size(LabelSize::XSmall)
@@ -2856,7 +2998,24 @@ impl Render for NewProjectModal {
         let create_focus = self
             .focus_handle_for(BUTTON_CREATE, TAB_CREATE, cx)
             .tab_stop(can_create);
-        let footer_message = self.message.clone();
+        let footer_message = self.message.clone().filter(|message| !message.is_empty());
+        let cancel_focused = cancel_focus.is_focused(window);
+        let create_focused = create_focus.is_focused(window);
+        let focus_color = colors.border_focused;
+        let restore_row = self.has_project().then(|| {
+            self.checkbox_row(
+                "new-project-restore",
+                TAB_RESTORE,
+                self.restore,
+                "Restore packages after creating",
+                None,
+                |this, _, cx| {
+                    this.restore = !this.restore;
+                    cx.notify();
+                },
+                cx,
+            )
+        });
 
         v_flex()
             .id("new-project-modal")
@@ -2905,14 +3064,22 @@ impl Render for NewProjectModal {
                     )
                     .child(
                         div()
-                            .id("new-project-form")
+                            .relative()
                             .flex_1()
                             .min_w_0()
                             .h_full()
                             .min_h_0()
-                            .overflow_y_scroll()
                             .child(form)
-                            .vertical_scrollbar_for(&self.form_scroll, window, cx),
+                            .custom_scrollbars(
+                                Scrollbars::always_visible(ScrollAxes::Vertical)
+                                    .tracked_scroll_handle(&self.form_scroll)
+                                    .with_track_along(
+                                        ScrollAxes::Vertical,
+                                        colors.elevated_surface_background,
+                                    ),
+                                window,
+                                cx,
+                            ),
                     ),
             )
             .child(
@@ -2924,31 +3091,40 @@ impl Render for NewProjectModal {
                     .border_t_1()
                     .border_color(colors.border_variant)
                     .child(preview)
+                    .when_some(footer_message, |this, message| {
+                        this.child(
+                            Label::new(message)
+                                .size(LabelSize::Small)
+                                .color(Color::Error)
+                                .line_clamp(2),
+                        )
+                    })
                     .child(
                         h_flex()
                             .justify_between()
                             .gap_2()
                             .child(
-                                div().flex_1().min_w_0().child(
-                                    Label::new(footer_message.unwrap_or_default())
-                                        .size(LabelSize::Small)
-                                        .color(Color::Error)
-                                        .line_clamp(2),
-                                ),
+                                div()
+                                    .flex_none()
+                                    .debug_selector(|| "new-project-footer-restore".into())
+                                    .children(restore_row),
                             )
                             .child(
                                 h_flex()
                                     .flex_none()
                                     .gap_2()
-                                    .child(
+                                    .child(Self::focus_ring(
+                                        cancel_focused,
                                         Button::new(BUTTON_CANCEL, "Cancel")
                                             .style(ButtonStyle::Subtle)
                                             .track_focus(&cancel_focus)
                                             .on_click(cx.listener(|_, _, _, cx| {
                                                 cx.emit(DismissEvent);
                                             })),
-                                    )
-                                    .child(
+                                        focus_color,
+                                    ))
+                                    .child(Self::focus_ring(
+                                        create_focused,
                                         Button::new(BUTTON_CREATE, "Create")
                                             .style(ButtonStyle::Filled)
                                             .track_focus(&create_focus)
@@ -2956,7 +3132,8 @@ impl Render for NewProjectModal {
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.create(window, cx);
                                             })),
-                                    ),
+                                        focus_color,
+                                    )),
                             ),
                     ),
             )

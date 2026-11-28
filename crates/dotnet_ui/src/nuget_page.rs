@@ -8,21 +8,21 @@ use std::{
 use anyhow::{Context as _, Result};
 use collections::HashMap;
 use dotnet::{
-    AddPackage, ChangeOutcome, DependencyGroup, ListKind, NuGetVersion, PackageEntry,
-    PackageListReport, PackageSource, PackageStatus, PackageUpdate, PackageUsage, ProjectPackages,
-    RegistrationPage, RequestedVersion, ServiceIndex, VersionSource, add_arguments,
-    best_dependency_group, change_outcome, classify_requested_version, command_line,
-    display_version, first_error_line, format_downloads, icon_url, merge_package_status,
-    merge_solution_packages, remove_arguments, severity_label, strip_readme_images,
-    unused_central_versions, update_commands, updates_from_outdated,
+    AddPackage, AssetsPackage, ChangeOutcome, DependencyGroup, Deprecation, NuGetVersion,
+    PackageEntry, PackageSource, PackageUpdate, PackageUsage, ProjectPackages, RegistrationPage,
+    ServiceIndex, VersionSource, VulnerabilityData, add_arguments, best_dependency_group,
+    change_outcome, classify_requested_version, command_line, display_version, first_error_line,
+    format_downloads, icon_url, is_newer, latest_version, merge_solution_packages,
+    remove_arguments, restored_version, severity_label, strip_readme_images,
+    unused_central_versions, update_commands,
 };
 use editor::{Editor, EditorEvent};
 use fs::Fs;
 use futures::StreamExt as _;
 use gpui::{
-    Action, App, AsyncWindowContext, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
-    PromptLevel, StyledImage as _, Subscription, Task, UniformListScrollHandle, WeakEntity,
-    uniform_list,
+    Action, App, AsyncApp, AsyncWindowContext, Entity, EventEmitter, FocusHandle, Focusable,
+    FontWeight, PromptLevel, StyledImage as _, Subscription, Task, UniformListScrollHandle,
+    WeakEntity, uniform_list,
 };
 use http_client::HttpClient;
 use markdown::{Markdown, MarkdownElement, MarkdownFont, MarkdownStyle};
@@ -43,8 +43,9 @@ use workspace::{
 use crate::{
     build_problems::{ToastAction, dismiss_toast, output_for_workspace, show_toast},
     nuget_client::{
-        self, Cli, Loaded, PAGE_SIZE, ProjectInfo, RemoteDetails, load_registration_page,
-        load_remote_details, load_service_index, read_package_sources, search_nuget_org,
+        self, Cli, Loaded, PAGE_SIZE, ProjectInfo, RemoteDetails, load_deprecation,
+        load_package_versions, load_registration_page, load_remote_details, load_service_index,
+        load_vulnerability_data, read_assets, read_package_sources, search_nuget_org,
     },
     restore::roslyn_servers,
     solution_view::{active_solution_worktree, stored_solution_file},
@@ -64,19 +65,36 @@ pub struct ManageNugetPackages {
     /// Default: the whole solution.
     #[serde(default)]
     pub project: Option<PathBuf>,
+    /// The package the Installed tab selects and scrolls to.
+    ///
+    /// Default: none.
+    #[serde(default)]
+    pub package: Option<String>,
 }
 
 pub(crate) struct NuGetToast;
 struct NuGetProgress;
 pub(crate) struct NuGetResult;
 
+const TRANSITIVE_HEADING: &str = "Transitive (vulnerable only)";
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(250);
 const MAX_SHOWN_VERSIONS: usize = 100;
+const RELOAD_DEBOUNCE: Duration = Duration::from_millis(300);
+/// Package lookups on nuget.org that run at once.
+const LOOKUPS: usize = 8;
+/// `dotnet package search` processes that run at once, for packages nuget.org does not have.
+const PRIVATE_LOOKUPS: usize = 3;
 
 pub fn init(cx: &mut App) {
     cx.observe_new(|workspace: &mut Workspace, _, _| {
         workspace.register_action(|workspace, action: &ManageNugetPackages, window, cx| {
-            open(workspace, action.project.clone(), window, cx);
+            open(
+                workspace,
+                action.project.clone(),
+                action.package.clone(),
+                window,
+                cx,
+            );
         });
     })
     .detach();
@@ -85,6 +103,7 @@ pub fn init(cx: &mut App) {
 fn open(
     workspace: &mut Workspace,
     project_file: Option<PathBuf>,
+    package: Option<String>,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
@@ -114,15 +133,18 @@ fn open(
         .items_of_type::<NuGetPage>(cx)
         .find(|page| page.read(cx).solution_file == solution_file);
     if let Some(existing) = existing {
-        if let Some(project_file) = project_file {
-            existing.update(cx, |page, cx| {
-                page.set_scope(Scope::Project(project_file), cx)
-            });
-        }
+        existing.update(cx, |page, cx| {
+            if let Some(project_file) = project_file {
+                page.set_scope(Scope::Project(project_file), cx);
+            }
+            if let Some(package) = package {
+                page.select_package(package, cx);
+            }
+        });
         workspace.activate_item(&existing, true, true, window, cx);
         return;
     }
-    let page = NuGetPage::new(workspace, solution_file, project_file, window, cx);
+    let page = NuGetPage::new(workspace, solution_file, project_file, package, window, cx);
     workspace.add_item_to_active_pane(Box::new(page), None, true, window, cx);
 }
 
@@ -139,45 +161,33 @@ pub(crate) enum Scope {
     Project(PathBuf),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Check {
-    Outdated,
-    Deprecated,
-    Vulnerable,
+/// A part of the background status. Each fills in marks on the rows as its answers arrive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Stage {
+    /// The latest version of each package: the Updates tab.
+    Updates,
+    /// What nuget.org says about vulnerable versions, and the restored packages of each project.
+    Vulnerabilities,
+    /// The registration leaf of each installed version.
+    Deprecations,
 }
 
-const CHECKS: [Check; 3] = [Check::Outdated, Check::Deprecated, Check::Vulnerable];
+const STAGES: [Stage; 3] = [Stage::Updates, Stage::Vulnerabilities, Stage::Deprecations];
 
-impl Check {
+impl Stage {
     fn index(self) -> usize {
         match self {
-            Check::Outdated => 0,
-            Check::Deprecated => 1,
-            Check::Vulnerable => 2,
-        }
-    }
-
-    fn kind(self) -> ListKind {
-        match self {
-            Check::Outdated => ListKind::Outdated,
-            Check::Deprecated => ListKind::Deprecated,
-            Check::Vulnerable => ListKind::Vulnerable,
-        }
-    }
-
-    fn running_label(self) -> &'static str {
-        match self {
-            Check::Outdated => "Checking for updates",
-            Check::Deprecated => "Checking for deprecated packages",
-            Check::Vulnerable => "Checking for vulnerabilities",
+            Stage::Updates => 0,
+            Stage::Vulnerabilities => 1,
+            Stage::Deprecations => 2,
         }
     }
 
     fn failed_label(self) -> &'static str {
         match self {
-            Check::Outdated => "Checking for updates failed",
-            Check::Deprecated => "Checking for deprecated packages failed",
-            Check::Vulnerable => "Checking for vulnerabilities failed",
+            Stage::Updates => "Checking for updates failed",
+            Stage::Vulnerabilities => "Checking for vulnerabilities failed",
+            Stage::Deprecations => "Checking for deprecated packages failed",
         }
     }
 }
@@ -222,8 +232,10 @@ pub(crate) struct Row {
     pub pinned: Option<String>,
     /// The raw version text when the subtitle shows it cleaned up (`8.4.0+build.694`).
     pub version_hint: Option<String>,
-    /// The version the icon of an installed package is looked up with.
-    pub icon_version: Option<String>,
+    /// A package of the restored set that no project asks for, listed because it is vulnerable.
+    pub transitive: bool,
+    /// The heading of the transitive group: not a package.
+    pub header: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -313,8 +325,8 @@ impl Details {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Notice {
     Warning(String),
-    CheckFailed(Check, String),
-    RestoreNeeded(Vec<String>),
+    /// A whole stage could not run: one banner each, with Retry.
+    StageFailed(Stage, String),
     BrowseFailed(String),
 }
 
@@ -322,17 +334,97 @@ impl Notice {
     pub(crate) fn text(&self) -> String {
         match self {
             Notice::Warning(text) => text.clone(),
-            Notice::CheckFailed(check, message) => {
-                format!("{}: {message}", check.failed_label())
+            Notice::StageFailed(stage, message) => {
+                format!("{}: {message}", stage.failed_label())
             }
-            Notice::RestoreNeeded(projects) => format!(
-                "Restore needed: {} {} not restored, so the package checks have nothing to report.",
-                projects.join(", "),
-                if projects.len() == 1 { "is" } else { "are" }
-            ),
             Notice::BrowseFailed(message) => format!("Could not search for packages: {message}"),
         }
     }
+}
+
+/// A quiet line under the banners.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Note {
+    /// Projects without an assets file: their transitive packages were not looked at.
+    TransitiveUnchecked(usize),
+    /// Package ids a lookup failed for, while the rest of the stage worked.
+    LookupsFailed(Vec<String>),
+}
+
+impl Note {
+    pub(crate) fn text(&self) -> String {
+        match self {
+            Note::TransitiveUnchecked(projects) => format!(
+                "Transitive packages of {} were not checked (restore needed)",
+                plural(*projects, "project", "projects")
+            ),
+            Note::LookupsFailed(ids) => {
+                format!(
+                    "{} could not be checked",
+                    plural(ids.len(), "package", "packages")
+                )
+            }
+        }
+    }
+}
+
+/// Where the latest version of a package was learned.
+#[derive(Clone, Debug)]
+enum Latest {
+    /// Every version nuget.org lists, oldest first.
+    NugetOrg(Vec<String>),
+    /// From `dotnet package search` on the other sources, for one setting of "Include prerelease".
+    Private {
+        prerelease: bool,
+        versions: Vec<String>,
+    },
+    /// No configured source has the package.
+    Unknown,
+}
+
+/// What the background status has learned. It is the page's cache: kept for the life of the page,
+/// asked again only for what is missing, and emptied by Refresh.
+#[derive(Default)]
+struct Knowledge {
+    /// By lower-case package id.
+    latest: HashMap<String, Latest>,
+    vulnerabilities: Option<VulnerabilityData>,
+    /// By project file: the restored packages, or `None` when there is no assets file.
+    assets: BTreeMap<PathBuf, Option<Vec<AssetsPackage>>>,
+    /// By lower-case package id and version: the deprecation of that leaf, if it has one.
+    deprecations: HashMap<(String, String), Option<Deprecation>>,
+    /// Lower-case ids a lookup failed for.
+    failed: BTreeSet<String>,
+}
+
+/// A vulnerable package that is in the restored set of projects but that none of them asks for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TransitiveHit {
+    pub id: String,
+    pub version: String,
+    pub severity: u8,
+    pub projects: Vec<PathBuf>,
+}
+
+/// Everything a status run needs, so the stages can run on their own.
+#[derive(Clone)]
+struct StatusPlan {
+    stages: BTreeSet<Stage>,
+    http: Arc<dyn HttpClient>,
+    fs: Arc<dyn Fs>,
+    cli: Option<Cli>,
+    /// `None` when nuget.org is not one of the sources.
+    index: Option<ServiceIndex>,
+    private_sources: Vec<String>,
+    prerelease: bool,
+    projects: Vec<PathBuf>,
+}
+
+fn deprecation_key(id: &str, version: &NuGetVersion) -> (String, String) {
+    (
+        id.to_ascii_lowercase(),
+        version.to_string().to_ascii_lowercase(),
+    )
 }
 
 /// One `dotnet` invocation of a package change.
@@ -387,12 +479,16 @@ pub(crate) struct NuGetPage {
     pub(crate) include_prerelease: bool,
     load_error: Option<String>,
     pub(crate) loaded: Loaded,
-    pub(crate) checks: [CheckState; 3],
-    reports: [Option<PackageListReport>; 3],
-    /// What each failed check printed, for "Show output".
-    check_output: [Vec<String>; 3],
-    pub(crate) statuses: Vec<PackageStatus>,
-    pub(crate) restore_needed: Vec<String>,
+    files_loaded: bool,
+    reload_forced: bool,
+    /// What the last read of the files found, to tell a real change from an event for nothing.
+    files_fingerprint: String,
+    files_task: Option<Task<()>>,
+    reload_debounce: Option<Task<()>>,
+    /// A package to select as soon as the list has it.
+    pending_select: Option<String>,
+    pub(crate) stages: [CheckState; 3],
+    knowledge: Knowledge,
     status_task: Option<Task<()>>,
     pub(crate) sources: Vec<PackageSource>,
     sources_loaded: bool,
@@ -401,8 +497,6 @@ pub(crate) struct NuGetPage {
     browse_task: Option<Task<()>>,
     service_index: Option<ServiceIndex>,
     icons: HashMap<String, SharedString>,
-    icon_requested: BTreeSet<String>,
-    icon_task: Option<Task<()>>,
     pub(crate) rows: Vec<Row>,
     pub(crate) selected: Option<usize>,
     pub(crate) details: Option<Details>,
@@ -479,6 +573,7 @@ impl NuGetPage {
         workspace: &Workspace,
         solution_file: PathBuf,
         project_file: Option<PathBuf>,
+        package: Option<String>,
         window: &mut Window,
         cx: &mut Context<Workspace>,
     ) -> Entity<Self> {
@@ -502,6 +597,14 @@ impl NuGetPage {
                         }
                     },
                 ),
+                cx.subscribe(&project, |this, project, event: &project::Event, cx| {
+                    if let project::Event::WorktreeUpdatedEntries(worktree_id, changes) = event
+                        && let Some(assets) =
+                            this.changes_package_files(&project, *worktree_id, changes, cx)
+                    {
+                        this.schedule_reload(assets, cx);
+                    }
+                }),
                 cx.on_release(|this, cx| {
                     dismiss_toast(
                         &this.workspace,
@@ -529,15 +632,18 @@ impl NuGetPage {
                 include_prerelease: false,
                 load_error: None,
                 loaded: Loaded::default(),
-                checks: [
+                files_loaded: false,
+                reload_forced: false,
+                files_fingerprint: String::new(),
+                files_task: None,
+                reload_debounce: None,
+                pending_select: package,
+                stages: [
                     CheckState::Pending,
                     CheckState::Pending,
                     CheckState::Pending,
                 ],
-                reports: [None, None, None],
-                check_output: [Vec::new(), Vec::new(), Vec::new()],
-                statuses: Vec::new(),
-                restore_needed: Vec::new(),
+                knowledge: Knowledge::default(),
                 status_task: None,
                 sources: Vec::new(),
                 sources_loaded: false,
@@ -546,8 +652,6 @@ impl NuGetPage {
                 browse_task: None,
                 service_index: None,
                 icons: HashMap::default(),
-                icon_requested: BTreeSet::new(),
-                icon_task: None,
                 rows: Vec::new(),
                 selected: None,
                 details: None,
@@ -560,9 +664,7 @@ impl NuGetPage {
                 focus_handle: cx.focus_handle(),
                 _subscriptions: subscriptions,
             };
-            page.reload_files(cx);
-            page.load_sources(cx);
-            page.start_status(&CHECKS, cx);
+            page.reload_files(true, cx);
             page
         })
     }
@@ -608,136 +710,270 @@ impl NuGetPage {
 
     // ----- files ---------------------------------------------------------------------------
 
-    pub(crate) fn reload_files(&mut self, cx: &mut Context<Self>) {
+    /// Reads the files again. A read that finds the same files and sources as the last one
+    /// changes nothing, unless `force`.
+    pub(crate) fn reload_files(&mut self, force: bool, cx: &mut Context<Self>) {
         let fs = self.fs.clone();
         let solution_file = self.solution_file.clone();
-        cx.spawn(async move |this, cx| {
-            let loaded = cx
-                .background_spawn(nuget_client::load_solution_files(fs, solution_file))
-                .await;
-            this.update(cx, |this, cx| match loaded {
-                Ok(loaded) => {
-                    this.load_error = None;
-                    this.loaded = loaded;
-                    this.rebuild(cx);
-                }
-                Err(error) => {
-                    this.load_error = Some(format!("{error:#}"));
-                    cx.notify();
-                }
-            })
-            .log_err();
-        })
-        .detach();
-    }
-
-    fn load_sources(&mut self, cx: &mut Context<Self>) {
-        let fs = self.fs.clone();
         let directory = self.solution_directory.clone();
-        cx.spawn(async move |this, cx| {
-            let sources = cx
-                .background_spawn(
-                    async move { read_package_sources(fs.as_ref(), &directory).await },
-                )
+        self.files_task = Some(cx.spawn(async move |this, cx| {
+            let (loaded, sources) = cx
+                .background_spawn(async move {
+                    let sources = read_package_sources(fs.as_ref(), &directory).await;
+                    (
+                        nuget_client::load_solution_files(fs, solution_file).await,
+                        sources,
+                    )
+                })
                 .await;
             this.update(cx, |this, cx| {
+                let fingerprint = format!(
+                    "{sources:?}{:?}",
+                    loaded.as_ref().map_err(|error| error.to_string())
+                );
+                if !force && this.files_loaded && this.files_fingerprint == fingerprint {
+                    return;
+                }
+                this.files_fingerprint = fingerprint;
                 this.sources = sources;
                 this.sources_loaded = true;
-                this.request_icons(cx);
                 if this.browse.waiting_for_sources {
                     this.browse.waiting_for_sources = false;
                     this.fetch_browse(false, false, cx);
                 }
-                cx.notify();
+                match loaded {
+                    Ok(loaded) => {
+                        this.load_error = None;
+                        this.loaded = loaded;
+                        this.files_loaded = true;
+                        this.rebuild(cx);
+                        this.start_status(&STAGES, cx);
+                    }
+                    Err(error) => {
+                        this.load_error = Some(format!("{error:#}"));
+                        cx.notify();
+                    }
+                }
             })
             .log_err();
-        })
-        .detach();
+        }));
+    }
+
+    /// The files whose change the page follows: projects, the solution, the central props file
+    /// and NuGet.Config, and the assets file a restore writes. `Some(true)` when an assets file
+    /// is among them: that is a change the files read do not show.
+    fn changes_package_files(
+        &self,
+        project: &Entity<Project>,
+        worktree_id: worktree::WorktreeId,
+        changes: &worktree::UpdatedEntriesSet,
+        cx: &App,
+    ) -> Option<bool> {
+        let worktree = project.read(cx).worktree_for_id(worktree_id, cx)?;
+        let worktree = worktree.read(cx);
+        let mut relevant = false;
+        let mut assets = false;
+        for (path, _, change) in changes.iter() {
+            if *change == worktree::PathChange::Loaded {
+                continue;
+            }
+            let absolute = worktree.absolutize(path);
+            let Some(name) = absolute.file_name().map(|name| name.to_string_lossy()) else {
+                continue;
+            };
+            let lower = name.to_ascii_lowercase();
+            let extension = lower.rsplit_once('.').map(|(_, extension)| extension);
+            let is_nuget_config = lower == "nuget.config";
+            if !is_nuget_config && !absolute.starts_with(&self.solution_directory) {
+                continue;
+            }
+            if lower == "project.assets.json" {
+                relevant = true;
+                assets = true;
+            } else if is_nuget_config
+                || lower == "directory.packages.props"
+                || matches!(
+                    extension,
+                    Some("csproj" | "fsproj" | "vbproj" | "sln" | "slnx")
+                )
+            {
+                relevant = true;
+            }
+        }
+        relevant.then_some(assets)
+    }
+
+    fn schedule_reload(&mut self, force: bool, cx: &mut Context<Self>) {
+        self.reload_forced |= force;
+        self.reload_debounce = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(RELOAD_DEBOUNCE).await;
+            this.update(cx, |this, cx| {
+                let force = std::mem::take(&mut this.reload_forced);
+                this.reload_files(force, cx)
+            })
+            .log_err();
+        }));
     }
 
     // ----- status checks -------------------------------------------------------------------
 
-    /// Runs the given checks one after the other, each cancelled when this is called again.
-    pub(crate) fn start_status(&mut self, checks: &[Check], cx: &mut Context<Self>) {
-        let checks = checks.to_vec();
-        for check in &checks {
-            self.checks[check.index()] = CheckState::Pending;
-        }
-        let Some(cli) = self.cli(cx) else {
-            for check in &checks {
-                self.checks[check.index()] =
-                    CheckState::Failed(".NET support is not set up.".to_string());
-            }
-            cx.notify();
-            return;
-        };
-        let solution_file = self.solution_file.clone();
-        let prerelease = self.include_prerelease;
-        self.status_task = Some(cx.spawn(async move |this, cx| {
-            let cli = cli.await;
-            for check in checks {
-                if this
-                    .update(cx, |this, cx| {
-                        this.checks[check.index()] = CheckState::Running;
-                        cx.notify();
-                    })
-                    .is_err()
-                {
-                    return;
-                }
-                let result = cli
-                    .list_check(&solution_file, check.kind(), prerelease, cx)
-                    .await;
-                this.update(cx, |this, cx| {
-                    match result {
-                        Ok(report) => {
-                            this.reports[check.index()] = Some(report);
-                            this.check_output[check.index()].clear();
-                            this.checks[check.index()] = CheckState::Done;
-                        }
-                        Err(failure) => {
-                            log::warn!("package check failed: {}", failure.message);
-                            this.check_output[check.index()] = failure.output;
-                            this.checks[check.index()] = CheckState::Failed(failure.message);
-                        }
-                    }
-                    this.merge_reports(cx);
-                })
-                .log_err();
-            }
-        }));
-        self.merge_reports(cx);
-    }
-
-    fn merge_reports(&mut self, cx: &mut Context<Self>) {
-        let reports: Vec<PackageListReport> = self.reports.iter().flatten().cloned().collect();
-        self.statuses = merge_package_status(&reports);
-        // A project without frameworks is not a sign: `--outdated` lists restored projects with
-        // nothing outdated that way. The problem entry is what says the project was not restored.
-        let mut needing_restore: BTreeSet<String> = BTreeSet::new();
-        for report in &reports {
-            for problem in &report.problems {
-                if problem
-                    .level
-                    .as_deref()
-                    .is_none_or(|level| level.eq_ignore_ascii_case("error"))
-                    && let Some(project) = &problem.project
-                {
-                    needing_restore.insert(project.clone());
-                }
-            }
-        }
-        self.restore_needed = needing_restore
+    /// Every package id of the solution's projects, once each (the spelling of the first).
+    fn unique_ids(&self) -> Vec<String> {
+        let mut seen = BTreeSet::new();
+        self.loaded
+            .packages
             .iter()
-            .map(|path| self.project_name(Path::new(path)))
-            .collect();
-        self.rebuild(cx);
+            .flat_map(|packages| &packages.packages)
+            .filter(|package| seen.insert(package.id.to_ascii_lowercase()))
+            .map(|package| package.id.clone())
+            .collect()
     }
 
-    pub(crate) fn running_check(&self) -> Option<Check> {
-        CHECKS
-            .into_iter()
-            .find(|check| self.checks[check.index()] == CheckState::Running)
+    /// Asks for what the page does not know yet about the packages of the solution: the latest
+    /// versions (nuget.org first, the other sources for what nuget.org does not have), the
+    /// vulnerability data, and the deprecations. What is cached is not asked again, so a rerun
+    /// after an edit only looks up the ids and versions that are new. Starting a run ends the
+    /// one in flight.
+    pub(crate) fn start_status(&mut self, stages: &[Stage], cx: &mut Context<Self>) {
+        let mut run: BTreeSet<Stage> = stages.iter().copied().collect();
+        if run.contains(&Stage::Updates) {
+            run.insert(Stage::Deprecations);
+        }
+        for stage in &run {
+            // A stage that was done stays visibly running, so the counts do not blink out
+            // while an edit is looked up.
+            self.stages[stage.index()] = match self.stages[stage.index()] {
+                CheckState::Done | CheckState::Running => CheckState::Running,
+                CheckState::Pending | CheckState::Failed(_) => CheckState::Pending,
+            };
+        }
+        let cli = self.cli(cx);
+        let use_nuget_org = self.nuget_org_is_a_source();
+        let cached_index = self.service_index.clone();
+        let plan = StatusPlan {
+            stages: run.clone(),
+            http: self.http.clone(),
+            fs: self.fs.clone(),
+            cli: None,
+            index: None,
+            private_sources: self
+                .sources
+                .iter()
+                .filter(|source| !source.is_nuget_org)
+                .map(|source| source.name.clone())
+                .collect(),
+            prerelease: self.include_prerelease,
+            projects: self
+                .loaded
+                .projects
+                .iter()
+                .map(|project| project.path.clone())
+                .collect(),
+        };
+        self.status_task = Some(cx.spawn(async move |this, cx| {
+            let mut plan = plan;
+            plan.cli = match cli {
+                Some(cli) => Some(cli.await),
+                None => None,
+            };
+            if use_nuget_org {
+                let index = match cached_index {
+                    Some(index) => Ok(index),
+                    None => load_service_index(plan.http.clone()).await,
+                };
+                match index {
+                    Ok(index) => {
+                        plan.index = Some(index.clone());
+                        this.update(cx, |this, _| this.service_index = Some(index))
+                            .log_err();
+                    }
+                    Err(error) => {
+                        let message = format!("{error:#}");
+                        this.update(cx, |this, cx| this.fail_stages(&run, message, cx))
+                            .log_err();
+                        return;
+                    }
+                }
+            }
+            let mut latest_cx = cx.clone();
+            let mut vulnerability_cx = cx.clone();
+            futures::join!(
+                run_latest_stage(&this, &mut latest_cx, &plan),
+                run_vulnerability_stage(&this, &mut vulnerability_cx, &plan),
+            );
+            run_deprecation_stage(&this, cx, &plan).await;
+        }));
+        cx.notify();
+    }
+
+    /// The answer to the service index failing: neither the versions nor the vulnerabilities can
+    /// be asked for.
+    fn fail_stages(&mut self, run: &BTreeSet<Stage>, message: String, cx: &mut Context<Self>) {
+        for stage in run {
+            self.stages[stage.index()] = match stage {
+                Stage::Deprecations => CheckState::Done,
+                _ => CheckState::Failed(message.clone()),
+            };
+        }
+        cx.notify();
+    }
+
+    fn set_stage(&mut self, stage: Stage, state: CheckState, cx: &mut Context<Self>) {
+        self.stages[stage.index()] = state;
+        cx.notify();
+    }
+
+    /// The ids still to ask nuget.org about, and the ids to ask the other sources about.
+    fn latest_work(&mut self, plan: &StatusPlan) -> (Vec<String>, Vec<String>) {
+        let mut on_nuget_org = Vec::new();
+        let mut elsewhere = Vec::new();
+        for id in self.unique_ids() {
+            let key = id.to_ascii_lowercase();
+            self.knowledge.failed.remove(&key);
+            match self.knowledge.latest.get(&key) {
+                None if plan.index.is_some() => on_nuget_org.push(id),
+                None => elsewhere.push(id),
+                Some(Latest::Private { prerelease, .. }) if *prerelease != plan.prerelease => {
+                    elsewhere.push(id)
+                }
+                Some(_) => {}
+            }
+        }
+        (on_nuget_org, elsewhere)
+    }
+
+    /// Every package of the solution has an answer, or a failed lookup.
+    fn latest_complete(&self) -> bool {
+        self.unique_ids().iter().all(|id| {
+            let key = id.to_ascii_lowercase();
+            self.knowledge.latest.contains_key(&key) || self.knowledge.failed.contains(&key)
+        })
+    }
+
+    /// The line next to the title while a stage runs: "Checking 66 packages…  41/66".
+    pub(crate) fn progress_text(&self) -> Option<String> {
+        if self.stages[Stage::Updates.index()] == CheckState::Running {
+            let ids = self.unique_ids();
+            let done = ids
+                .iter()
+                .filter(|id| {
+                    let key = id.to_ascii_lowercase();
+                    self.knowledge.latest.contains_key(&key) || self.knowledge.failed.contains(&key)
+                })
+                .count();
+            if done < ids.len() {
+                return Some(format!(
+                    "Checking {}\u{2026}  {done}/{}",
+                    plural(ids.len(), "package", "packages"),
+                    ids.len()
+                ));
+            }
+        }
+        if self.stages[Stage::Vulnerabilities.index()] == CheckState::Running {
+            return Some("Checking for vulnerabilities\u{2026}".to_string());
+        }
+        (self.stages[Stage::Deprecations.index()] == CheckState::Running)
+            .then(|| "Checking for deprecated packages\u{2026}".to_string())
     }
 
     /// Central versions that no project of the solution uses.
@@ -761,15 +997,17 @@ impl NuGetPage {
     pub(crate) fn notices(&self) -> Vec<Notice> {
         let mut notices = Vec::new();
         if let Some(error) = &self.load_error {
-            notices.push(Notice::Warning(error.clone()));
+            notices.push(Notice::Warning(self.scrub_paths(error)));
         }
-        notices.extend(self.loaded.warnings.iter().cloned().map(Notice::Warning));
-        if !self.restore_needed.is_empty() {
-            notices.push(Notice::RestoreNeeded(self.restore_needed.clone()));
-        }
-        for check in CHECKS {
-            if let CheckState::Failed(message) = &self.checks[check.index()] {
-                notices.push(Notice::CheckFailed(check, message.clone()));
+        notices.extend(
+            self.loaded
+                .warnings
+                .iter()
+                .map(|warning| Notice::Warning(self.scrub_paths(warning))),
+        );
+        for stage in STAGES {
+            if let CheckState::Failed(message) = &self.stages[stage.index()] {
+                notices.push(Notice::StageFailed(stage, self.scrub_paths(message)));
             }
         }
         if self.tab == Tab::Browse && !self.browse.errors.is_empty() {
@@ -778,11 +1016,19 @@ impl NuGetPage {
         notices
     }
 
-    fn statuses_of<'a>(&'a self, id: &'a str) -> impl Iterator<Item = &'a PackageStatus> {
-        self.statuses
-            .iter()
-            .filter(move |status| status.id.eq_ignore_ascii_case(id))
-            .filter(|status| self.in_scope(&status.project))
+    /// The quiet lines under the banners.
+    pub(crate) fn notes(&self) -> Vec<Note> {
+        let mut notes = Vec::new();
+        let unchecked = self.unchecked_projects().len();
+        if unchecked > 0 {
+            notes.push(Note::TransitiveUnchecked(unchecked));
+        }
+        if !self.knowledge.failed.is_empty() {
+            notes.push(Note::LookupsFailed(
+                self.knowledge.failed.iter().cloned().collect(),
+            ));
+        }
+        notes
     }
 
     // ----- rows ----------------------------------------------------------------------------
@@ -800,52 +1046,96 @@ impl NuGetPage {
         merge_solution_packages(&self.scoped_packages())
     }
 
+    /// The top-level packages of the scope whose version is known, with that version.
+    fn references(&self) -> Vec<(&str, &str, NuGetVersion)> {
+        self.loaded
+            .packages
+            .iter()
+            .filter(|packages| self.in_scope(&packages.project))
+            .flat_map(|packages| {
+                packages.packages.iter().filter_map(|package| {
+                    let current = restored_version(package.requested_version.as_deref()?)?;
+                    Some((packages.project.as_str(), package.id.as_str(), current))
+                })
+            })
+            .collect()
+    }
+
+    /// The newest version the sources have: nuget.org's list, or the other sources' answer for
+    /// the current setting of "Include prerelease".
+    pub(crate) fn latest_for(&self, id: &str) -> Option<String> {
+        let versions = match self.knowledge.latest.get(&id.to_ascii_lowercase())? {
+            Latest::NugetOrg(versions) => versions,
+            Latest::Private {
+                prerelease,
+                versions,
+            } if *prerelease == self.include_prerelease => versions,
+            Latest::Private { .. } | Latest::Unknown => return None,
+        };
+        latest_version(versions, self.include_prerelease).map(str::to_string)
+    }
+
+    /// Each top-level package of the scope that is older than the latest version, to that
+    /// version, once per project and id. The files are the only source of the current version.
+    pub(crate) fn outdated_updates(&self) -> Vec<PackageUpdate> {
+        let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
+        let mut updates: Vec<PackageUpdate> = self
+            .references()
+            .into_iter()
+            .filter_map(|(project, id, current)| {
+                let latest = self.latest_for(id)?;
+                (is_newer(&latest, &current.to_string())
+                    && seen.insert((project.to_string(), id.to_ascii_lowercase())))
+                .then(|| PackageUpdate {
+                    project: project.to_string(),
+                    id: id.to_string(),
+                    version: latest,
+                })
+            })
+            .collect();
+        // Projects in the order of the solution, packages by id within each.
+        let position = |project: &str| {
+            self.loaded
+                .packages
+                .iter()
+                .position(|packages| packages.project == project)
+        };
+        updates.sort_by_cached_key(|update| {
+            (position(&update.project), update.id.to_ascii_lowercase())
+        });
+        updates
+    }
+
     fn update_rows(&self) -> Vec<Row> {
-        let mut by_id: BTreeMap<String, Vec<&PackageStatus>> = BTreeMap::new();
-        for status in &self.statuses {
-            if !status.is_transitive
-                && status.has_update()
-                && self.in_scope(&status.project)
-                && self.reports[Check::Outdated.index()]
-                    .as_ref()
-                    .is_some_and(|report| {
-                        report
-                            .projects
-                            .iter()
-                            .any(|project| project.path == status.project)
-                    })
-            {
-                by_id
-                    .entry(status.id.to_ascii_lowercase())
-                    .or_default()
-                    .push(status);
-            }
+        let mut by_id: BTreeMap<String, Vec<PackageUpdate>> = BTreeMap::new();
+        for update in self.outdated_updates() {
+            by_id
+                .entry(update.id.to_ascii_lowercase())
+                .or_default()
+                .push(update);
         }
         by_id
             .into_values()
-            .filter_map(|statuses| {
-                let first = statuses.first()?;
-                let latest = first.latest_version.clone().unwrap_or_default();
-                let currents: BTreeSet<String> = statuses
+            .filter_map(|updates| {
+                let first = updates.first()?;
+                let currents: BTreeSet<String> = updates
                     .iter()
-                    .filter_map(|status| {
-                        status
-                            .resolved_version
-                            .clone()
-                            .or_else(|| status.requested_version.clone())
+                    .filter_map(|update| {
+                        self.requested_text(&update.project, &update.id)
+                            .map(|text| display_version(&text))
                     })
                     .collect();
                 let current = match currents.len() {
-                    1 => display_version(&currents.into_iter().next().unwrap_or_default()),
+                    1 => currents.into_iter().next().unwrap_or_default(),
                     _ => "multiple versions".to_string(),
                 };
-                let pinned = statuses
+                let pinned = updates
                     .iter()
-                    .find_map(|status| self.pin_of(&status.project, &status.id));
+                    .find_map(|update| self.pin_of(&update.project, &update.id));
                 Some(Row {
                     id: first.id.clone(),
-                    subtitle: format!("{current} \u{2192} {}", display_version(&latest)),
-                    projects_using: Some(statuses.len()),
+                    subtitle: format!("{current} \u{2192} {}", display_version(&first.version)),
+                    projects_using: Some(updates.len()),
                     versions_differ: false,
                     has_update: true,
                     severity: self.severity_of(&first.id),
@@ -856,14 +1146,14 @@ impl NuGetPage {
                     source: RowSource::Local,
                     pinned,
                     version_hint: None,
-                    icon_version: Some(latest),
+                    transitive: false,
+                    header: false,
                 })
             })
             .collect()
     }
 
-    /// The version text a project asks for: the project file (or central props) first, else what
-    /// the last listing saw.
+    /// The version text a project asks for: the project file, or the central props file.
     fn requested_text(&self, project: &str, id: &str) -> Option<String> {
         self.loaded
             .packages
@@ -872,12 +1162,6 @@ impl NuGetPage {
             .flat_map(|packages| &packages.packages)
             .find(|package| package.id.eq_ignore_ascii_case(id))
             .and_then(|package| package.requested_version.clone())
-            .or_else(|| {
-                self.statuses
-                    .iter()
-                    .find(|status| status.project == project && status.id.eq_ignore_ascii_case(id))
-                    .and_then(|status| status.requested_version.clone())
-            })
     }
 
     /// The raw text of a pin (`[7.2.2]`) when the project pins the package.
@@ -886,97 +1170,199 @@ impl NuGetPage {
             .filter(|text| classify_requested_version(text).is_pinned())
     }
 
-    fn severity_of(&self, id: &str) -> Option<String> {
-        let mut worst: Option<String> = None;
-        for status in self.statuses_of(id) {
-            for vulnerability in &status.vulnerabilities {
-                let rank = |text: &str| match text.to_ascii_lowercase().as_str() {
-                    "critical" => 4,
-                    "high" => 3,
-                    "moderate" => 2,
-                    _ => 1,
-                };
-                if worst
-                    .as_deref()
-                    .is_none_or(|known| rank(&vulnerability.severity) > rank(known))
-                {
-                    worst = Some(vulnerability.severity.clone());
+    /// (severity 0 to 3, advisory url) of the advisories that hit an installed version of `id`
+    /// in the scope.
+    fn advisories_of(&self, id: &str) -> Vec<(u8, String)> {
+        let Some(data) = &self.knowledge.vulnerabilities else {
+            return Vec::new();
+        };
+        let mut found: Vec<(u8, String)> = Vec::new();
+        for (_, known, current) in self.references() {
+            if !known.eq_ignore_ascii_case(id) {
+                continue;
+            }
+            for advisory in data.affecting(known, &current) {
+                if !found.iter().any(|(_, url)| *url == advisory.url) {
+                    found.push((advisory.severity, advisory.url));
                 }
             }
         }
-        worst
+        found
+    }
+
+    fn severity_of(&self, id: &str) -> Option<String> {
+        self.advisories_of(id)
+            .into_iter()
+            .map(|(severity, _)| severity)
+            .max()
+            .map(|severity| severity_label(severity).to_string())
+    }
+
+    fn deprecation_of(&self, id: &str) -> Option<&Deprecation> {
+        self.references()
+            .into_iter()
+            .filter(|(_, known, _)| known.eq_ignore_ascii_case(id))
+            .find_map(|(_, known, current)| {
+                self.knowledge
+                    .deprecations
+                    .get(&deprecation_key(known, &current))
+                    .and_then(Option::as_ref)
+            })
     }
 
     fn is_deprecated(&self, id: &str) -> bool {
-        self.statuses_of(id)
-            .any(|status| !status.deprecation_reasons.is_empty())
+        self.deprecation_of(id).is_some()
     }
 
-    fn has_update_for(&self, id: &str) -> bool {
-        self.statuses_of(id)
-            .any(|status| !status.is_transitive && status.has_update())
+    /// The projects of the scope that have no assets file: what they restored is not known.
+    fn unchecked_projects(&self) -> Vec<String> {
+        self.loaded
+            .projects
+            .iter()
+            .filter(|project| self.in_scope(&project.path.to_string_lossy()))
+            .filter(|project| matches!(self.knowledge.assets.get(&project.path), Some(None)))
+            .map(|project| project.name.clone())
+            .collect()
+    }
+
+    /// Vulnerable packages of the restored sets that no project of the scope asks for itself.
+    pub(crate) fn transitive_hits(&self) -> Vec<TransitiveHit> {
+        let Some(data) = &self.knowledge.vulnerabilities else {
+            return Vec::new();
+        };
+        let mut hits: BTreeMap<(String, String), TransitiveHit> = BTreeMap::new();
+        for project in &self.loaded.projects {
+            if !self.in_scope(&project.path.to_string_lossy()) {
+                continue;
+            }
+            let Some(Some(restored)) = self.knowledge.assets.get(&project.path) else {
+                continue;
+            };
+            let direct: BTreeSet<String> = self
+                .loaded
+                .packages
+                .iter()
+                .filter(|packages| Path::new(&packages.project) == project.path)
+                .flat_map(|packages| &packages.packages)
+                .map(|package| package.id.to_ascii_lowercase())
+                .collect();
+            for package in restored {
+                let key = package.id.to_ascii_lowercase();
+                if direct.contains(&key) {
+                    continue;
+                }
+                let Ok(version) = NuGetVersion::parse(&package.version) else {
+                    continue;
+                };
+                let severity = data
+                    .affecting(&package.id, &version)
+                    .into_iter()
+                    .map(|advisory| advisory.severity)
+                    .max();
+                let Some(severity) = severity else {
+                    continue;
+                };
+                let hit = hits
+                    .entry((key, package.version.clone()))
+                    .or_insert_with(|| TransitiveHit {
+                        id: package.id.clone(),
+                        version: package.version.clone(),
+                        severity,
+                        projects: Vec::new(),
+                    });
+                hit.projects.push(project.path.clone());
+            }
+        }
+        hits.into_values().collect()
+    }
+
+    /// The (id, version) pairs of installed nuget.org packages whose deprecation is not known.
+    fn deprecation_work(&self) -> Vec<(String, NuGetVersion)> {
+        let mut seen = BTreeSet::new();
+        let mut work = Vec::new();
+        for packages in &self.loaded.packages {
+            for package in &packages.packages {
+                let Some(version) = package
+                    .requested_version
+                    .as_deref()
+                    .and_then(restored_version)
+                else {
+                    continue;
+                };
+                let key = deprecation_key(&package.id, &version);
+                let on_nuget_org =
+                    matches!(self.knowledge.latest.get(&key.0), Some(Latest::NugetOrg(_)));
+                if on_nuget_org
+                    && !self.knowledge.deprecations.contains_key(&key)
+                    && seen.insert(key)
+                {
+                    work.push((package.id.clone(), version));
+                }
+            }
+        }
+        work
     }
 
     pub(crate) fn rebuild(&mut self, cx: &mut Context<Self>) {
         let query = self.query(cx).to_ascii_lowercase();
         let selected_id = self.selected_row_id();
+        let updates = self.outdated_updates();
         self.rows = match self.tab {
-            Tab::Installed => self
-                .installed_usage()
-                .into_iter()
-                .filter(|usage| query.is_empty() || usage.id.to_ascii_lowercase().contains(&query))
-                .map(|usage| {
-                    let projects: BTreeSet<&str> = usage
-                        .projects
-                        .iter()
-                        .map(|entry| entry.project.as_str())
-                        .collect();
-                    let version = usage
-                        .projects
-                        .first()
-                        .and_then(|entry| entry.version.clone());
-                    let pinned = usage
-                        .projects
-                        .iter()
-                        .filter_map(|entry| entry.version.as_deref())
-                        .find(|text| classify_requested_version(text).is_pinned())
-                        .map(str::to_string);
-                    let shown = version.as_deref().map(display_version);
-                    let version_hint = version
-                        .clone()
-                        .filter(|raw| !usage.versions_differ && Some(raw) != shown.as_ref());
-                    let icon_version = version
-                        .as_deref()
-                        .filter(|raw| {
-                            matches!(
-                                classify_requested_version(raw),
-                                RequestedVersion::Plain | RequestedVersion::ExactPin
-                            )
-                        })
-                        .map(display_version)
-                        .filter(|shown| NuGetVersion::parse(shown).is_ok());
-                    Row {
-                        subtitle: if usage.versions_differ {
-                            "multiple versions".to_string()
-                        } else {
-                            shown.unwrap_or_else(|| "no version".to_string())
-                        },
-                        pinned,
-                        version_hint,
-                        icon_version,
-                        projects_using: (self.scope == Scope::Solution).then_some(projects.len()),
-                        versions_differ: usage.versions_differ,
-                        has_update: self.has_update_for(&usage.id),
-                        severity: self.severity_of(&usage.id),
-                        deprecated: self.is_deprecated(&usage.id),
-                        installed: true,
-                        downloads: None,
-                        verified: false,
-                        source: RowSource::Local,
-                        id: usage.id,
-                    }
-                })
-                .collect(),
+            Tab::Installed => {
+                let mut rows: Vec<Row> = self
+                    .installed_usage()
+                    .into_iter()
+                    .filter(|usage| {
+                        query.is_empty() || usage.id.to_ascii_lowercase().contains(&query)
+                    })
+                    .map(|usage| {
+                        let projects: BTreeSet<&str> = usage
+                            .projects
+                            .iter()
+                            .map(|entry| entry.project.as_str())
+                            .collect();
+                        let version = usage
+                            .projects
+                            .first()
+                            .and_then(|entry| entry.version.clone());
+                        let pinned = usage
+                            .projects
+                            .iter()
+                            .filter_map(|entry| entry.version.as_deref())
+                            .find(|text| classify_requested_version(text).is_pinned())
+                            .map(str::to_string);
+                        let shown = version.as_deref().map(display_version);
+                        let version_hint = version
+                            .filter(|raw| !usage.versions_differ && Some(raw) != shown.as_ref());
+                        Row {
+                            subtitle: if usage.versions_differ {
+                                "multiple versions".to_string()
+                            } else {
+                                shown.unwrap_or_else(|| "no version".to_string())
+                            },
+                            pinned,
+                            version_hint,
+                            transitive: false,
+                            header: false,
+                            projects_using: (self.scope == Scope::Solution)
+                                .then_some(projects.len()),
+                            versions_differ: usage.versions_differ,
+                            has_update: updates
+                                .iter()
+                                .any(|update| update.id.eq_ignore_ascii_case(&usage.id)),
+                            severity: self.severity_of(&usage.id),
+                            deprecated: self.is_deprecated(&usage.id),
+                            installed: true,
+                            downloads: None,
+                            verified: false,
+                            source: RowSource::Local,
+                            id: usage.id,
+                        }
+                    })
+                    .collect();
+                rows.extend(self.transitive_rows(&query));
+                rows
+            }
             Tab::Updates => self
                 .update_rows()
                 .into_iter()
@@ -1014,7 +1400,8 @@ impl NuGetPage {
                             .version
                             .clone()
                             .filter(|raw| display_version(raw) != *raw),
-                        icon_version: None,
+                        transitive: false,
+                        header: false,
                     })
                     .collect()
             }
@@ -1029,67 +1416,61 @@ impl NuGetPage {
                 .iter()
                 .any(|row| row.id.to_ascii_lowercase() == *id && row.pinned.is_none())
         });
-        self.request_icons(cx);
+        self.apply_pending_select(cx);
         cx.notify();
     }
 
-    /// Every configured source is nuget.org, so no package id of the solution can leak to it.
-    /// With a private feed in the configuration a bare id might be a private one: only ids that
-    /// a nuget.org search already returned (Browse) get an icon then.
-    fn only_public_sources(&self) -> bool {
-        self.sources_loaded
-            && !self.sources.is_empty()
-            && self.sources.iter().all(|source| source.is_nuget_org)
-    }
-
-    /// Gives the Installed and Updates rows the icon nuget.org serves for the package. The page
-    /// fetches the image when the row is drawn and keeps the generic icon when there is none.
-    fn request_icons(&mut self, cx: &mut Context<Self>) {
-        if self.tab == Tab::Browse || !self.only_public_sources() {
-            return;
-        }
-        let wanted: Vec<(String, String)> = self
-            .rows
-            .iter()
-            .filter_map(|row| Some((row.id.clone(), row.icon_version.clone()?)))
-            .filter(|(id, _)| {
-                let key = id.to_ascii_lowercase();
-                !self.icons.contains_key(&key) && !self.icon_requested.contains(&key)
-            })
+    /// The group under the installed packages: vulnerable packages nothing asks for directly.
+    fn transitive_rows(&self, query: &str) -> Vec<Row> {
+        let hits: Vec<TransitiveHit> = self
+            .transitive_hits()
+            .into_iter()
+            .filter(|hit| query.is_empty() || hit.id.to_ascii_lowercase().contains(query))
             .collect();
-        if wanted.is_empty() {
-            return;
+        if hits.is_empty() {
+            return Vec::new();
         }
-        for (id, _) in &wanted {
-            self.icon_requested.insert(id.to_ascii_lowercase());
-        }
-        if let Some(index) = &self.service_index {
-            for (id, version) in wanted {
-                self.icons.insert(
-                    id.to_ascii_lowercase(),
-                    icon_url(&index.package_base_address, &id, &version).into(),
-                );
-            }
-            return;
-        }
-        let http = self.http.clone();
-        self.icon_task = Some(cx.spawn(async move |this, cx| {
-            let index = load_service_index(http).await;
-            this.update(cx, |this, cx| match index {
-                Ok(index) => {
-                    for (id, version) in wanted {
-                        this.icons.insert(
-                            id.to_ascii_lowercase(),
-                            icon_url(&index.package_base_address, &id, &version).into(),
-                        );
-                    }
-                    this.service_index = Some(index);
-                    cx.notify();
-                }
-                Err(error) => log::warn!("icons: {error:#}"),
-            })
-            .log_err();
+        let row = |id: String, subtitle: String, severity: Option<String>, header: bool| Row {
+            id,
+            subtitle,
+            projects_using: None,
+            versions_differ: false,
+            has_update: false,
+            severity,
+            deprecated: false,
+            installed: true,
+            downloads: None,
+            verified: false,
+            source: RowSource::Local,
+            pinned: None,
+            version_hint: None,
+            transitive: !header,
+            header,
+        };
+        let mut rows = vec![row(
+            TRANSITIVE_HEADING.to_string(),
+            String::new(),
+            None,
+            true,
+        )];
+        rows.extend(hits.into_iter().map(|hit| {
+            let names: Vec<String> = hit
+                .projects
+                .iter()
+                .map(|path| self.project_name(path))
+                .collect();
+            row(
+                hit.id,
+                format!(
+                    "{} \u{b7} in {}",
+                    display_version(&hit.version),
+                    names.join(", ")
+                ),
+                Some(severity_label(hit.severity).to_string()),
+                false,
+            )
         }));
+        rows
     }
 
     fn selected_row_id(&self) -> Option<String> {
@@ -1100,13 +1481,23 @@ impl NuGetPage {
         self.installed_usage().len()
     }
 
-    pub(crate) fn updates_count(&self) -> Option<usize> {
-        (self.checks[Check::Outdated.index()] == CheckState::Done).then(|| self.update_rows().len())
+    /// Every package has its latest version in: the stage finished, or is only asking again for
+    /// what an edit changed.
+    fn updates_ready(&self) -> bool {
+        match self.stages[Stage::Updates.index()] {
+            CheckState::Done => true,
+            CheckState::Running => self.latest_complete(),
+            CheckState::Pending | CheckState::Failed(_) => false,
+        }
     }
 
-    /// The check for updates failed: how many there are is not known.
+    pub(crate) fn updates_count(&self) -> Option<usize> {
+        self.updates_ready().then(|| self.update_rows().len())
+    }
+
+    /// The latest versions could not be asked for: how many updates there are is not known.
     pub(crate) fn updates_unknown(&self) -> bool {
-        matches!(self.checks[Check::Outdated.index()], CheckState::Failed(_))
+        matches!(self.stages[Stage::Updates.index()], CheckState::Failed(_))
     }
 
     // ----- tab, scope, query ---------------------------------------------------------------
@@ -1134,6 +1525,33 @@ impl NuGetPage {
         self.rebuild(cx);
     }
 
+    /// Selects a package of the Installed tab, now or as soon as the list has it, and scrolls it
+    /// into view.
+    pub(crate) fn select_package(&mut self, id: String, cx: &mut Context<Self>) {
+        self.set_tab(Tab::Installed, cx);
+        self.pending_select = Some(id);
+        self.apply_pending_select(cx);
+    }
+
+    fn apply_pending_select(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.pending_select.clone() else {
+            return;
+        };
+        if self.tab != Tab::Installed || !self.files_loaded {
+            return;
+        }
+        self.pending_select = None;
+        let position = self
+            .rows
+            .iter()
+            .position(|row| !row.header && row.id.eq_ignore_ascii_case(&id));
+        if let Some(index) = position {
+            self.select_row(index, cx);
+            self.list_scroll
+                .scroll_to_item(index, gpui::ScrollStrategy::Center);
+        }
+    }
+
     fn on_query_edited(&mut self, cx: &mut Context<Self>) {
         match self.tab {
             Tab::Browse => self.fetch_browse(false, true, cx),
@@ -1146,17 +1564,19 @@ impl NuGetPage {
             return;
         }
         self.include_prerelease = include;
-        self.start_status(&[Check::Outdated], cx);
+        self.start_status(&[Stage::Updates], cx);
         if self.tab == Tab::Browse {
             self.fetch_browse(false, false, cx);
         }
         cx.notify();
     }
 
+    /// Reads everything again: the files, the sources, and every answer the page had cached.
     pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.icon_requested.clear();
-        self.reload_files(cx);
-        self.start_status(&CHECKS, cx);
+        self.knowledge = Knowledge::default();
+        self.service_index = None;
+        self.icons.clear();
+        self.reload_files(true, cx);
         if self.tab == Tab::Browse {
             self.fetch_browse(false, false, cx);
         }
@@ -1360,7 +1780,7 @@ impl NuGetPage {
     // ----- details -------------------------------------------------------------------------
 
     pub(crate) fn select_row(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(row) = self.rows.get(index).cloned() else {
+        let Some(row) = self.rows.get(index).cloned().filter(|row| !row.header) else {
             return;
         };
         self.selected = Some(index);
@@ -1372,7 +1792,17 @@ impl NuGetPage {
                 package.id.eq_ignore_ascii_case(&row.id) && package.source == row.source
             })
             .cloned();
+        let transitive_projects: BTreeSet<PathBuf> = if row.transitive {
+            self.transitive_hits()
+                .into_iter()
+                .filter(|hit| hit.id.eq_ignore_ascii_case(&row.id))
+                .flat_map(|hit| hit.projects)
+                .collect()
+        } else {
+            BTreeSet::new()
+        };
         let checked: BTreeSet<PathBuf> = match &self.scope {
+            _ if row.transitive => transitive_projects,
             Scope::Project(path) => BTreeSet::from([path.clone()]),
             Scope::Solution => self
                 .loaded
@@ -1559,8 +1989,7 @@ impl NuGetPage {
 
     /// Without a version list: the latest the checks or the search know, else the installed one.
     fn known_version(&self, details: &Details) -> Option<String> {
-        self.statuses_of(&details.id)
-            .find_map(|status| status.latest_version.clone())
+        self.latest_for(&details.id)
             .or_else(|| {
                 details
                     .summary
@@ -1590,10 +2019,7 @@ impl NuGetPage {
             .details
             .as_ref()
             .filter(|_| self.tab == Tab::Updates)
-            .and_then(|details| {
-                self.statuses_of(&details.id)
-                    .find_map(|status| status.latest_version.clone())
-            });
+            .and_then(|details| self.latest_for(&details.id));
         let central_version = self
             .details
             .as_ref()
@@ -1850,6 +2276,18 @@ impl NuGetPage {
         (display_version(&chosen) != display_version(&info.version)).then_some((info, chosen))
     }
 
+    /// Under the project list, whenever the selected package gets its version from a central
+    /// props file.
+    pub(crate) fn central_line(&self) -> Option<String> {
+        let details = self.details.as_ref()?;
+        let info = self.central_info(&details.id)?;
+        Some(format!(
+            "Versions are managed centrally in {}: changing it applies to all {} that use this package",
+            info.file,
+            plural(info.projects, "project", "projects"),
+        ))
+    }
+
     fn central_note(&self) -> Option<String> {
         let (info, chosen) = self.central_change()?;
         let id = self.details.as_ref()?.id.clone();
@@ -1978,22 +2416,6 @@ impl NuGetPage {
             .collect())
     }
 
-    /// Every outdated top-level package of the scope, each to its latest version, pinned ones
-    /// included.
-    fn outdated_updates(&self) -> Vec<PackageUpdate> {
-        let Some(report) = &self.reports[Check::Outdated.index()] else {
-            return Vec::new();
-        };
-        let project = match &self.scope {
-            Scope::Solution => None,
-            Scope::Project(path) => Some(path.to_string_lossy().into_owned()),
-        };
-        updates_from_outdated(report, project.as_deref())
-            .into_iter()
-            .filter(|update| self.in_scope(&update.project))
-            .collect()
-    }
-
     /// The outdated top-level packages of the scope, each to its latest version; with `only`,
     /// just those ids. Pinned packages are never in it: they change one at a time, from the
     /// details.
@@ -2037,17 +2459,9 @@ impl NuGetPage {
         let mut jumps = Vec::new();
         for update in updates {
             let current = self
-                .statuses
-                .iter()
-                .find(|status| {
-                    status.project == update.project && status.id.eq_ignore_ascii_case(&update.id)
-                })
-                .and_then(|status| {
-                    status
-                        .resolved_version
-                        .clone()
-                        .or_else(|| status.requested_version.clone())
-                });
+                .requested_text(&update.project, &update.id)
+                .and_then(|text| restored_version(&text))
+                .map(|version| version.to_string());
             if let Some(current) = current
                 && let (Some(before), Some(after)) = (major_of(&current), major_of(&update.version))
                 && after > before
@@ -2097,13 +2511,24 @@ impl NuGetPage {
         for (path, name) in projects {
             text = text.replace(&path, &name);
         }
+        for central in &self.loaded.central {
+            if let Some(name) = central.path.file_name() {
+                text = text.replace(
+                    central.path.to_string_lossy().as_ref(),
+                    &name.to_string_lossy(),
+                );
+            }
+        }
         let solution = self.solution_file.to_string_lossy().into_owned();
         let name = self
             .solution_file
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
-        text.replace(&solution, &name)
+        text.replace(&solution, &name).replace(
+            &format!("{}/", self.solution_directory.to_string_lossy()),
+            "",
+        )
     }
 
     pub(crate) fn is_busy(&self) -> bool {
@@ -2210,7 +2635,7 @@ impl NuGetPage {
         let updates = self.planned_updates(None);
         let skipped = self.skipped_pins();
         if updates.is_empty() {
-            let message = match &self.checks[Check::Outdated.index()] {
+            let message = match &self.stages[Stage::Updates.index()] {
                 CheckState::Done if !skipped.is_empty() => format!(
                     "Only pinned packages have updates: {}. A pin is replaced from the package's details.",
                     Self::pins_text(&skipped)
@@ -2444,9 +2869,8 @@ impl NuGetPage {
             .log_err();
             this.update(cx, |this, cx| {
                 this.operation = None;
-                this.reload_files(cx);
+                this.reload_files(true, cx);
                 if outcome.completed > 0 || outcome.restore_failure.is_some() {
-                    this.start_status(&CHECKS, cx);
                     notify_files_changed(&this.project, &touched, cx).log_err();
                 }
                 cx.notify();
@@ -2460,35 +2884,274 @@ impl NuGetPage {
         });
         cx.notify();
     }
+}
 
-    /// Opens Build Output with what a failed check printed.
-    pub(crate) fn show_check_output(
-        &mut self,
-        check: Check,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(output) = output_for_workspace(&self.workspace, cx) else {
-            return;
-        };
-        let lines = self.check_output[check.index()].clone();
-        let summary = match &self.checks[check.index()] {
-            CheckState::Failed(message) => format!("{}: {message}", check.failed_label()),
-            _ => check.failed_label().to_string(),
-        };
-        output.update(cx, |output, cx| {
-            output.begin_run(
-                &format!("NuGet: {}", check.running_label()),
-                "",
-                Some(window),
-                cx,
-            );
-            for line in &lines {
-                output.append_line(line, cx);
-            }
-            output.finish_run(&summary, false, cx);
-        });
+async fn run_latest_stage(this: &WeakEntity<NuGetPage>, cx: &mut AsyncApp, plan: &StatusPlan) {
+    if !plan.stages.contains(&Stage::Updates) {
+        return;
     }
+    let work = this.update(cx, |this, cx| {
+        this.set_stage(Stage::Updates, CheckState::Running, cx);
+        this.latest_work(plan)
+    });
+    let Ok((on_nuget_org, mut elsewhere)) = work else {
+        return;
+    };
+    if let Some(index) = &plan.index {
+        let mut errors: Vec<String> = Vec::new();
+        let mut answers = futures::stream::iter(on_nuget_org.iter().cloned())
+            .map(|id| {
+                let (http, index) = (plan.http.clone(), index.clone());
+                async move {
+                    let found = load_package_versions(http, index, id.clone()).await;
+                    (id, found)
+                }
+            })
+            .buffer_unordered(LOOKUPS);
+        while let Some((id, found)) = answers.next().await {
+            let key = id.to_ascii_lowercase();
+            match &found {
+                Ok(None) => elsewhere.push(id.clone()),
+                Err(error) => errors.push(format!("{error:#}")),
+                Ok(Some(_)) => {}
+            }
+            let base = index.package_base_address.clone();
+            let applied = this.update(cx, |this, cx| {
+                match found {
+                    Ok(Some(versions)) => {
+                        if let Some(newest) = latest_version(&versions, true) {
+                            this.icons
+                                .insert(key.clone(), icon_url(&base, &id, newest).into());
+                        }
+                        this.knowledge
+                            .latest
+                            .insert(key, Latest::NugetOrg(versions));
+                    }
+                    Ok(None) => {}
+                    Err(_) => {
+                        this.knowledge.failed.insert(key);
+                    }
+                }
+                this.rebuild(cx);
+            });
+            if applied.is_err() {
+                return;
+            }
+        }
+        drop(answers);
+        if let Some(message) = errors.first()
+            && errors.len() == on_nuget_org.len()
+        {
+            let message = message.clone();
+            this.update(cx, |this, cx| {
+                for id in &on_nuget_org {
+                    this.knowledge.failed.remove(&id.to_ascii_lowercase());
+                }
+                this.set_stage(Stage::Updates, CheckState::Failed(message), cx);
+            })
+            .log_err();
+            return;
+        }
+    }
+    if !elsewhere.is_empty() {
+        match (&plan.cli, plan.private_sources.is_empty()) {
+            (Some(cli), false) => {
+                let lookup_cx = cx.clone();
+                let mut answers = futures::stream::iter(elsewhere)
+                    .map(|id| {
+                        let cli = cli.clone();
+                        let mut cx = lookup_cx.clone();
+                        let sources = plan.private_sources.clone();
+                        let prerelease = plan.prerelease;
+                        async move {
+                            let mut found = None;
+                            let mut failed = false;
+                            for source in &sources {
+                                match cli.versions(source, &id, prerelease, &mut cx).await {
+                                    Ok(versions) if !versions.is_empty() => {
+                                        found = Some(versions);
+                                        break;
+                                    }
+                                    Ok(_) => {}
+                                    Err(error) => {
+                                        log::warn!("versions of {id} on {source}: {error:#}");
+                                        failed = true;
+                                    }
+                                }
+                            }
+                            (id, found, failed)
+                        }
+                    })
+                    .buffer_unordered(PRIVATE_LOOKUPS);
+                while let Some((id, found, failed)) = answers.next().await {
+                    let key = id.to_ascii_lowercase();
+                    let prerelease = plan.prerelease;
+                    let applied = this.update(cx, |this, cx| {
+                        match found {
+                            Some(versions) => {
+                                this.knowledge.latest.insert(
+                                    key,
+                                    Latest::Private {
+                                        prerelease,
+                                        versions,
+                                    },
+                                );
+                            }
+                            None if failed => {
+                                this.knowledge.failed.insert(key);
+                            }
+                            None => {
+                                this.knowledge.latest.insert(key, Latest::Unknown);
+                            }
+                        }
+                        this.rebuild(cx);
+                    });
+                    if applied.is_err() {
+                        return;
+                    }
+                }
+            }
+            _ => {
+                this.update(cx, |this, cx| {
+                    for id in elsewhere {
+                        this.knowledge
+                            .latest
+                            .entry(id.to_ascii_lowercase())
+                            .or_insert(Latest::Unknown);
+                    }
+                    this.rebuild(cx);
+                })
+                .log_err();
+            }
+        }
+    }
+    this.update(cx, |this, cx| {
+        this.set_stage(Stage::Updates, CheckState::Done, cx);
+        this.rebuild(cx);
+    })
+    .log_err();
+}
+
+async fn run_vulnerability_stage(
+    this: &WeakEntity<NuGetPage>,
+    cx: &mut AsyncApp,
+    plan: &StatusPlan,
+) {
+    if !plan.stages.contains(&Stage::Vulnerabilities) {
+        return;
+    }
+    if this
+        .update(cx, |this, cx| {
+            this.set_stage(Stage::Vulnerabilities, CheckState::Running, cx)
+        })
+        .is_err()
+    {
+        return;
+    }
+    let assets = cx
+        .background_spawn(read_assets(plan.fs.clone(), plan.projects.clone()))
+        .await;
+    let known = this.update(cx, |this, cx| {
+        this.knowledge.assets = assets.into_iter().collect();
+        this.rebuild(cx);
+        this.knowledge.vulnerabilities.is_some()
+    });
+    let Ok(known) = known else {
+        return;
+    };
+    if !known && let Some(index) = &plan.index {
+        let loaded = cx
+            .background_spawn(load_vulnerability_data(plan.http.clone(), index.clone()))
+            .await;
+        match loaded {
+            Ok(data) => {
+                this.update(cx, |this, cx| {
+                    this.knowledge.vulnerabilities = Some(data);
+                    this.rebuild(cx);
+                })
+                .log_err();
+            }
+            Err(error) => {
+                let message = format!("{error:#}");
+                this.update(cx, |this, cx| {
+                    this.set_stage(Stage::Vulnerabilities, CheckState::Failed(message), cx)
+                })
+                .log_err();
+                return;
+            }
+        }
+    }
+    this.update(cx, |this, cx| {
+        this.set_stage(Stage::Vulnerabilities, CheckState::Done, cx)
+    })
+    .log_err();
+}
+
+async fn run_deprecation_stage(this: &WeakEntity<NuGetPage>, cx: &mut AsyncApp, plan: &StatusPlan) {
+    if !plan.stages.contains(&Stage::Deprecations) {
+        return;
+    }
+    let work = this.update(cx, |this, cx| {
+        let updates_failed = matches!(this.stages[Stage::Updates.index()], CheckState::Failed(_));
+        if updates_failed || plan.index.is_none() {
+            this.set_stage(Stage::Deprecations, CheckState::Done, cx);
+            return Vec::new();
+        }
+        this.set_stage(Stage::Deprecations, CheckState::Running, cx);
+        this.deprecation_work()
+    });
+    let Ok(pairs) = work else {
+        return;
+    };
+    let Some(index) = &plan.index else {
+        return;
+    };
+    let mut errors: Vec<String> = Vec::new();
+    let mut answers = futures::stream::iter(pairs.iter().cloned())
+        .map(|(id, version)| {
+            let (http, index) = (plan.http.clone(), index.clone());
+            async move {
+                let found = load_deprecation(http, index, id.clone(), version.clone()).await;
+                (id, version, found)
+            }
+        })
+        .buffer_unordered(LOOKUPS);
+    while let Some((id, version, found)) = answers.next().await {
+        if let Err(error) = &found {
+            errors.push(format!("{error:#}"));
+        }
+        let applied = this.update(cx, |this, cx| {
+            match found {
+                Ok(deprecation) => {
+                    this.knowledge
+                        .deprecations
+                        .insert(deprecation_key(&id, &version), deprecation);
+                }
+                Err(_) => {
+                    this.knowledge.failed.insert(id.to_ascii_lowercase());
+                }
+            }
+            this.rebuild(cx);
+        });
+        if applied.is_err() {
+            return;
+        }
+    }
+    drop(answers);
+    let failure = errors
+        .first()
+        .filter(|_| errors.len() == pairs.len())
+        .cloned();
+    this.update(cx, |this, cx| match failure {
+        Some(message) => {
+            for (id, _) in &pairs {
+                this.knowledge.failed.remove(&id.to_ascii_lowercase());
+            }
+            this.set_stage(Stage::Deprecations, CheckState::Failed(message), cx);
+        }
+        None => this.set_stage(Stage::Deprecations, CheckState::Done, cx),
+    })
+    .log_err();
 }
 
 /// Tells Roslyn the project and props files changed, the way a file watcher would. Nothing
@@ -2713,13 +3376,8 @@ impl NuGetPage {
                 add(label, vulnerability.advisory_url.clone());
             }
         }
-        for status in self.statuses_of(&details.id) {
-            for vulnerability in &status.vulnerabilities {
-                add(
-                    vulnerability.severity.clone(),
-                    vulnerability.advisory_url.clone(),
-                );
-            }
+        for (severity, url) in self.advisories_of(&details.id) {
+            add(severity_label(severity).to_string(), url);
         }
         notes
     }
@@ -2739,13 +3397,12 @@ impl NuGetPage {
                     .map(|package| package.id.clone()),
             });
         }
-        self.statuses_of(&details.id)
-            .find(|status| !status.deprecation_reasons.is_empty())
-            .map(|status| DeprecationNote {
-                reasons: status.deprecation_reasons.clone(),
-                message: None,
-                alternative: status
-                    .alternative_package
+        self.deprecation_of(&details.id)
+            .map(|deprecation| DeprecationNote {
+                reasons: deprecation.reasons.clone(),
+                message: deprecation.message.clone(),
+                alternative: deprecation
+                    .alternate_package
                     .as_ref()
                     .map(|package| package.id.clone()),
             })
@@ -2915,7 +3572,7 @@ impl NuGetPage {
                     .child(
                         h_flex()
                             .gap_2()
-                            .when_some(self.running_check(), |this, check| {
+                            .when_some(self.progress_text(), |this, progress| {
                                 this.child(
                                     h_flex()
                                         .gap_1p5()
@@ -2926,7 +3583,7 @@ impl NuGetPage {
                                                 .with_rotate_animation(2),
                                         )
                                         .child(
-                                            Label::new(format!("{}...", check.running_label()))
+                                            Label::new(progress)
                                                 .size(LabelSize::Small)
                                                 .color(Color::Muted),
                                         ),
@@ -3018,62 +3675,64 @@ impl NuGetPage {
             )
     }
 
+    fn render_notes(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .px_4()
+            .children(self.notes().into_iter().enumerate().map(|(index, note)| {
+                let line = Label::new(note.text())
+                    .size(LabelSize::Small)
+                    .color(Color::Muted);
+                match &note {
+                    Note::TransitiveUnchecked(_) => h_flex()
+                        .gap_2()
+                        .child(line)
+                        .child(
+                            Button::new(("nuget-restore", index), "Restore")
+                                .style(ButtonStyle::Subtle)
+                                .label_size(LabelSize::Small)
+                                .disabled(self.is_busy())
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.restore_packages(window, cx)
+                                })),
+                        )
+                        .into_any_element(),
+                    Note::LookupsFailed(ids) => div()
+                        .id(("nuget-lookups-failed", index))
+                        .child(line)
+                        .tooltip(Tooltip::text(ids.join(", ")))
+                        .into_any_element(),
+                }
+            }))
+    }
+
     fn render_notices(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let notices = self.notices();
         v_flex().gap_2().px_4().when(!notices.is_empty(), |this| {
             this.pt_3()
                 .children(notices.into_iter().enumerate().map(|(index, notice)| {
-                    let action: Option<AnyElement> = match &notice {
-                        Notice::RestoreNeeded(_) => Some(
-                            Button::new(("nuget-restore", index), "Restore")
-                                .style(ButtonStyle::Outlined)
-                                .disabled(self.is_busy())
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.restore_packages(window, cx)
-                                }))
-                                .into_any_element(),
-                        ),
-                        Notice::CheckFailed(check, _) => {
-                            let check = *check;
-                            Some(
-                                h_flex()
-                                    .gap_1()
-                                    .child(
-                                        Button::new(("nuget-retry-check", index), "Retry")
-                                            .style(ButtonStyle::Outlined)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                let pending: Vec<Check> = CHECKS
-                                                    .into_iter()
-                                                    .filter(|check| {
-                                                        this.checks[check.index()]
-                                                            != CheckState::Done
-                                                    })
-                                                    .collect();
-                                                this.start_status(&pending, cx)
-                                            })),
-                                    )
-                                    .child(
-                                        Button::new(("nuget-check-output", index), "Show output")
-                                            .style(ButtonStyle::Outlined)
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.show_check_output(check, window, cx)
-                                            })),
-                                    )
-                                    .into_any_element(),
-                            )
-                        }
-                        Notice::BrowseFailed(_) => {
-                            Some(
+                    let action: Option<AnyElement> =
+                        match &notice {
+                            Notice::StageFailed(stage, _) => {
+                                let stage = *stage;
+                                Some(
+                                    Button::new(("nuget-retry-check", index), "Retry")
+                                        .style(ButtonStyle::Outlined)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.start_status(&[stage], cx)
+                                        }))
+                                        .into_any_element(),
+                                )
+                            }
+                            Notice::BrowseFailed(_) => Some(
                                 Button::new(("nuget-retry-browse", index), "Retry")
                                     .style(ButtonStyle::Outlined)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.fetch_browse(false, false, cx)
                                     }))
                                     .into_any_element(),
-                            )
-                        }
-                        Notice::Warning(_) => None,
-                    };
+                            ),
+                            Notice::Warning(_) => None,
+                        };
                     Banner::new()
                         .severity(Severity::Warning)
                         .child(Label::new(notice.text()).mt_0p5())
@@ -3083,6 +3742,23 @@ impl NuGetPage {
     }
 
     fn render_row(&self, index: usize, row: &Row, cx: &mut Context<Self>) -> AnyElement {
+        if row.header {
+            return h_flex()
+                .id(("nuget-row", index))
+                .w_full()
+                .px_3()
+                .py_2()
+                .gap_3()
+                .child(div().size(px(32.)).flex_none())
+                .child(
+                    v_flex().flex_1().min_w_0().justify_center().child(
+                        Label::new(row.id.clone())
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    ),
+                )
+                .into_any_element();
+        }
         let selected = self.selected == Some(index);
         let key = row.id.to_ascii_lowercase();
         let checked = self.update_selection.contains(&key);
@@ -3272,11 +3948,8 @@ impl NuGetPage {
                     "No installed package matches the search.".to_string()
                 }
             }
-            Tab::Updates => match &self.checks[Check::Outdated.index()] {
-                CheckState::Done if self.restore_needed.is_empty() => {
-                    "Every package is up to date.".to_string()
-                }
-                CheckState::Done => "Restore the packages to check for updates.".to_string(),
+            Tab::Updates => match &self.stages[Stage::Updates.index()] {
+                CheckState::Done => "Every package is up to date.".to_string(),
                 CheckState::Failed(_) => "Checking for updates failed.".to_string(),
                 _ => "Checking for updates...".to_string(),
             },
@@ -3440,9 +4113,8 @@ impl NuGetPage {
                     .map(|(index, project)| {
                         let path = project.path.clone();
                         let installed = self.installed_version(&details.id, Some(&project.path));
-                        let installed_hint = installed
-                            .clone()
-                            .filter(|raw| display_version(raw) != *raw);
+                        let installed_hint =
+                            installed.clone().filter(|raw| display_version(raw) != *raw);
                         h_flex()
                             .gap_2()
                             .justify_between()
@@ -3479,16 +4151,8 @@ impl NuGetPage {
                             )
                     }),
             )
-            .when_some(self.central_change(), |this, (info, _)| {
-                this.child(
-                    Label::new(format!(
-                        "Versions are managed centrally in {}: changing it applies to all {} that use this package",
-                        info.file,
-                        plural(info.projects, "project", "projects"),
-                    ))
-                    .size(LabelSize::Small)
-                    .color(Color::Muted),
-                )
+            .when_some(self.central_line(), |this, line| {
+                this.child(Label::new(line).size(LabelSize::Small).color(Color::Muted))
             })
     }
 
@@ -3718,6 +4382,7 @@ impl Render for NuGetPage {
             .bg(cx.theme().colors().editor_background)
             .child(self.render_toolbar(window, cx))
             .child(self.render_notices(cx))
+            .child(self.render_notes(cx))
             .child(
                 h_flex()
                     .flex_1()

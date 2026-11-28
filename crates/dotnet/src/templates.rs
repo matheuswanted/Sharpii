@@ -971,7 +971,8 @@ fn remove_access_key(text: &str) -> String {
     result
 }
 
-/// `use-controllers` -> `Use controllers`, `NoHttps` -> `No https`, `auth` -> `Auth`.
+/// `use-controllers` -> `Use controllers`, `NoHttps` -> `No HTTPS`, `auth` -> `Auth`. Whole words
+/// in `ACRONYMS` keep their own casing.
 fn option_words(name: &str) -> String {
     let characters: Vec<char> = name.chars().collect();
     let mut words: Vec<String> = Vec::new();
@@ -999,17 +1000,47 @@ fn option_words(name: &str) -> String {
     if !current.is_empty() {
         words.push(current);
     }
-    let mut result = words
+    let words: Vec<String> = words
         .iter()
-        .map(|word| word.to_lowercase())
-        .collect::<Vec<_>>()
-        .join(" ");
-    if let Some(first) = result.chars().next() {
+        .map(|word| {
+            let lower = word.to_lowercase();
+            match ACRONYMS.iter().find(|(spelled, _)| *spelled == lower) {
+                Some((_, acronym)) => (*acronym).to_string(),
+                None => lower,
+            }
+        })
+        .collect();
+    let mut result = words.join(" ");
+    if let Some(first) = result.chars().next()
+        && !words
+            .first()
+            .is_some_and(|word| ACRONYMS.iter().any(|(_, acronym)| acronym == word))
+    {
         let upper: String = first.to_uppercase().collect();
         result.replace_range(..first.len_utf8(), &upper);
     }
     result
 }
+
+/// Words of an option name that keep their own casing in a label, by lowercase spelling.
+const ACRONYMS: [(&str, &str); 16] = [
+    ("https", "HTTPS"),
+    ("http", "HTTP"),
+    ("openapi", "OpenAPI"),
+    ("db", "DB"),
+    ("aad", "AAD"),
+    ("b2c", "B2C"),
+    ("aot", "AOT"),
+    ("api", "API"),
+    ("url", "URL"),
+    ("id", "ID"),
+    ("tls", "TLS"),
+    ("cli", "CLI"),
+    ("sdk", "SDK"),
+    ("mvc", "MVC"),
+    ("pwa", "PWA"),
+    ("grpc", "gRPC"),
+];
 
 /// `path` as the command takes it: relative to the directory it runs in when inside it (`.` for
 /// the directory itself), absolute otherwise.
@@ -2275,10 +2306,18 @@ mod tests {
     fn without_a_display_name_the_option_name_becomes_words() {
         for (name, option_name, expected) in [
             ("UseControllers", "use-controllers", "Use controllers"),
-            ("NoHttps", "NoHttps", "No https"),
+            ("NoHttps", "NoHttps", "No HTTPS"),
             ("auth", "auth", "Auth"),
             ("OrgReadAccess", "OrgReadAccess", "Org read access"),
-            ("kestrelHttpPort", "kestrelHttpPort", "Kestrel http port"),
+            ("kestrelHttpPort", "kestrelHttpPort", "Kestrel HTTP port"),
+            ("NoOpenapi", "NoOpenapi", "No OpenAPI"),
+            ("UseLocalDB", "UseLocalDB", "Use local DB"),
+            ("a", "individual-b2c-auth", "Individual B2C auth"),
+            ("PublishAot", "publish-aot", "Publish AOT"),
+            ("grpc", "grpc", "gRPC"),
+            ("ApiUrlId", "api-url-id", "API URL ID"),
+            ("TlsSdkCli", "tls-sdk-cli", "TLS SDK CLI"),
+            ("MvcPwa", "mvc-pwa", "MVC PWA"),
             ("a", "use_http2", "Use http2"),
         ] {
             assert_eq!(
@@ -2296,7 +2335,7 @@ mod tests {
         let labels: Vec<String> = webapi.parameters.iter().map(parameter_label).collect();
         assert!(labels.contains(&"Do not use top-level statements".to_string()));
         assert!(labels.contains(&"Auth".to_string()));
-        assert!(labels.contains(&"No https".to_string()));
+        assert!(labels.contains(&"No HTTPS".to_string()));
         assert!(labels.contains(&"Org read access".to_string()));
         assert!(
             labels

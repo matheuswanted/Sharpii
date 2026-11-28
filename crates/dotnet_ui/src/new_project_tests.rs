@@ -27,7 +27,7 @@ use crate::{
     build_problems_tests::recorded_toast,
     new_project::{
         Entry, LanguageFilter, Mode, NewProject, NewProjectMessage, NewProjectModal,
-        NewProjectProgress, NewProjectResult, NewSolution,
+        NewProjectProgress, NewProjectResult, NewSolution, collapsed_preview,
     },
     restore::{RestorableProjects, RestoreProjects, RestoreResult},
     test_runner::{DotnetInvocation, ProcessEvent, ProcessLauncher, RunningProcess, TestLauncher},
@@ -2056,6 +2056,16 @@ async fn create_git_repository_writes_a_gitignore_in_the_solution_directory_firs
     assert!(output.contains("$ git init"), "{output}");
 }
 
+fn scroll_form(modal: &Entity<NewProjectModal>, delta_y: f32, cx: &mut VisualTestContext) {
+    let position = modal.read_with(cx, |modal, _| modal.form_scroll.bounds().center());
+    cx.simulate_event(gpui::ScrollEvent {
+        position,
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(delta_y))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+}
+
 #[gpui::test]
 async fn selecting_another_template_scrolls_the_form_back_to_the_top(cx: &mut TestAppContext) {
     let (harness, cx) = setup(
@@ -2068,11 +2078,17 @@ async fn selecting_another_template_scrolls_the_form_back_to_the_top(cx: &mut Te
     .await;
     let modal = harness.open(solution_row(), cx).expect("the dialog opens");
     choose_template(&modal, "webapi", cx);
-    modal.read_with(cx, |modal, _| {
-        modal
-            .form_scroll
-            .set_offset(gpui::point(gpui::px(0.), gpui::px(-120.)));
-    });
+    assert!(
+        modal.read_with(cx, |modal, _| modal.form_scroll.max_offset().y) > gpui::px(0.),
+        "the webapi form is taller than the dialog"
+    );
+
+    scroll_form(&modal, -120., cx);
+    let scrolled = modal.read_with(cx, |modal, _| modal.form_scroll.offset());
+    assert!(
+        scrolled.y < gpui::px(0.),
+        "the wheel scrolled the laid-out form: {scrolled:?}"
+    );
 
     choose_template(&modal, "classlib", cx);
 
@@ -2080,6 +2096,89 @@ async fn selecting_another_template_scrolls_the_form_back_to_the_top(cx: &mut Te
         modal.read_with(cx, |modal, _| modal.form_scroll.offset()),
         gpui::point(gpui::px(0.), gpui::px(0.))
     );
+}
+
+#[gpui::test]
+async fn tab_scrolls_the_focused_control_into_view(cx: &mut TestAppContext) {
+    let (harness, cx) = setup(
+        cx,
+        Options {
+            cache: true,
+            ..Options::default()
+        },
+    )
+    .await;
+    let modal = harness.open(solution_row(), cx).expect("the dialog opens");
+    choose_template(&modal, "webapi", cx);
+    let overflow = modal.read_with(cx, |modal, _| modal.form_scroll.max_offset().y);
+    assert!(overflow > gpui::px(0.), "the form scrolls: {overflow:?}");
+
+    let mut seen_scrolled = false;
+    for step in 0..30 {
+        cx.simulate_keystrokes("tab");
+        let visible = cx.update(|window, cx| modal.read(cx).focused_form_row_visible(window, cx));
+        if let Some(visible) = visible {
+            assert!(
+                visible,
+                "after {step} tabs the focused control is out of view"
+            );
+        }
+        seen_scrolled |=
+            modal.read_with(cx, |modal, _| modal.form_scroll.offset().y) < gpui::px(0.);
+    }
+    assert!(seen_scrolled, "Tab reached options below the first screen");
+
+    for step in 0..30 {
+        cx.simulate_keystrokes("shift-tab");
+        let visible = cx.update(|window, cx| modal.read(cx).focused_form_row_visible(window, cx));
+        if let Some(visible) = visible {
+            assert!(
+                visible,
+                "after {step} shift-tabs the focused control is out of view"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+async fn the_restore_checkbox_sits_in_the_footer_below_the_form(cx: &mut TestAppContext) {
+    let (harness, cx) = setup(
+        cx,
+        Options {
+            cache: true,
+            ..Options::default()
+        },
+    )
+    .await;
+    let modal = harness.open(solution_row(), cx).expect("the dialog opens");
+    choose_template(&modal, "classlib", cx);
+
+    let restore = cx
+        .debug_bounds("new-project-footer-restore")
+        .expect("the footer draws the restore checkbox");
+    let form = modal.read_with(cx, |modal, _| modal.form_scroll.bounds());
+
+    assert!(
+        restore.top() >= form.bottom(),
+        "restore {restore:?} is below the scrolling form {form:?}"
+    );
+}
+
+#[test]
+fn a_long_command_list_collapses_to_the_first_a_count_and_the_last() {
+    let lines = |count: usize| -> Vec<String> { (1..=count).map(|n| format!("cmd {n}")).collect() };
+
+    assert_eq!(collapsed_preview(lines(2)), lines(2));
+    assert_eq!(collapsed_preview(lines(3)), lines(3));
+    assert_eq!(
+        collapsed_preview(lines(6)),
+        vec![
+            "cmd 1".to_string(),
+            "... 4 more commands (hover for all)".to_string(),
+            "cmd 6".to_string()
+        ]
+    );
+    assert_eq!(collapsed_preview(Vec::new()), Vec::<String>::new());
 }
 
 #[gpui::test]
