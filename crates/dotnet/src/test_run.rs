@@ -1026,7 +1026,12 @@ mod tests {
     #[test]
     fn run_arguments_with_mode_and_restore_fallback() {
         assert_eq!(
-            test_run_arguments_with_mode("/w/T/T.csproj", None, TestBuildMode::BuildNoRestore, "/tmp/r"),
+            test_run_arguments_with_mode(
+                "/w/T/T.csproj",
+                None,
+                TestBuildMode::BuildNoRestore,
+                "/tmp/r"
+            ),
             [
                 "test",
                 "/w/T/T.csproj",
