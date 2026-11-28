@@ -281,3 +281,72 @@ async fn adjust_namespaces_command_follows_active_worktree_over_other_editor(
         "expected namespace updated in active second worktree, got:\n{updated}"
     );
 }
+
+#[gpui::test]
+async fn moving_one_type_out_of_a_namespace_only_touches_files_that_use_it(
+    cx: &mut TestAppContext,
+) {
+    let program = "using System;\nusing Lib.Models;\n\nvar order = new Order();\nvar customer = new Customer();\nvar line = new OrderLine();\n";
+    let checkout = "using Lib.Models;\n\nnamespace Lib.Checkout;\n\npublic class Checkout\n{\n    Order order;\n    Pricing pricing;\n}\n";
+    let pricing = "namespace Lib.Models;\n\npublic class Pricing\n{\n}\n";
+
+    let (harness, cx) = setup_workspace(
+        cx,
+        json!({
+            "Lib": {
+                "Lib.csproj": "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><RootNamespace>Lib</RootNamespace></PropertyGroup></Project>",
+                "Program.cs": program,
+                "Checkout": { "Checkout.cs": checkout },
+                "Models": {
+                    "Order.cs": "namespace Lib.Models;\n\npublic class Order {}\n",
+                    "Customer.cs": "namespace Lib.Models;\n\npublic class Customer {}\n",
+                    "OrderLine.cs": "namespace Lib.Models;\n\npublic class OrderLine {}\n",
+                },
+                "Services": { "Pricing.cs": pricing },
+            }
+        }),
+    )
+    .await;
+
+    let pricing_path = PathBuf::from(path!("/root/Lib/Services/Pricing.cs"));
+    harness.workspace.update_in(cx, |_, window, cx| {
+        prompt_namespace_sync_after_move(
+            harness.workspace.downgrade(),
+            vec![pricing_path.clone()],
+            window,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+
+    let modal = take_last_modal(cx).expect("expected NamespaceSyncModal");
+    modal.read_with(cx, |modal, _| {
+        assert_eq!(modal.plan.using_changes.len(), 1);
+        assert_eq!(modal.plan.total_using_edits(), 1);
+    });
+    cx.dispatch_action(menu::Confirm);
+    cx.run_until_parked();
+
+    assert_eq!(
+        harness.fs.load(&pricing_path).await.unwrap(),
+        "namespace Lib.Services;\n\npublic class Pricing\n{\n}\n"
+    );
+    assert_eq!(
+        harness
+            .fs
+            .load(std::path::Path::new(path!("/root/Lib/Program.cs")))
+            .await
+            .unwrap(),
+        program
+    );
+    assert_eq!(
+        harness
+            .fs
+            .load(std::path::Path::new(path!(
+                "/root/Lib/Checkout/Checkout.cs"
+            )))
+            .await
+            .unwrap(),
+        "using Lib.Models;\nusing Lib.Services;\n\nnamespace Lib.Checkout;\n\npublic class Checkout\n{\n    Order order;\n    Pricing pricing;\n}\n"
+    );
+}
