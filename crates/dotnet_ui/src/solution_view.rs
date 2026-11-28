@@ -64,7 +64,8 @@ pub struct RowInfo {
     /// of the test projects of the row: one for a test project, every present test project below a
     /// folder, none otherwise.
     pub test_projects: Vec<String>,
-    /// Where the row comes from in the solution file; set for project and solution item rows.
+    /// Where the row comes from in the solution file; set for project, solution item and solution
+    /// folder rows (for a folder, `path` is the folder path, names joined with `/`).
     pub entry: Option<SolutionEntry>,
 }
 
@@ -816,7 +817,11 @@ impl LayoutRequest {
                         projects,
                         name: file_name_of(path).to_string(),
                     });
-                    (target, test_projects, None)
+                    let entry = SolutionEntry {
+                        solution_file: solution_file.clone(),
+                        path: path.to_string(),
+                    };
+                    (target, test_projects, Some(entry))
                 }
                 RowKey::Project { path, .. } => {
                     let present = row.state != RowState::Missing && is_present_project(path);
@@ -1443,8 +1448,26 @@ pub fn extend_row_menu(
     workspace: WeakEntity<Workspace>,
 ) -> ContextMenu {
     match (&row.role, &row.target) {
-        (RowRole::Root { .. }, Some(target @ BuildTarget::Solution(_))) => {
-            build_menu_group(menu, target).separator()
+        (RowRole::Root { .. }, Some(target @ BuildTarget::Solution(solution_file))) => {
+            let menu = build_menu_group(menu, target).separator();
+            let is_solution_file = solution_file
+                .extension()
+                .is_some_and(|extension| extension == "sln" || extension == "slnx");
+            if !is_solution_file {
+                return menu;
+            }
+            menu.action(
+                "New Project…",
+                Box::new(crate::new_project::NewProject {
+                    solution: Some(solution_file.clone()),
+                    solution_folder: None,
+                }),
+            )
+            .action(
+                "Manage NuGet Packages…",
+                Box::new(crate::nuget_page::ManageNuGetPackages { project: None }),
+            )
+            .separator()
         }
         (RowRole::Project { .. }, Some(target @ BuildTarget::Project(project_file))) => {
             let menu = build_menu_group(menu, target).separator();
@@ -1475,6 +1498,12 @@ pub fn extend_row_menu(
                     cx,
                 );
             })
+            .action(
+                "Manage NuGet Packages…",
+                Box::new(crate::nuget_page::ManageNuGetPackages {
+                    project: Some(project_file.clone()),
+                }),
+            )
             .separator()
         }
         _ => menu,
@@ -1487,14 +1516,15 @@ pub fn has_virtual_row_menu(row: &RowInfo) -> bool {
     if row.state == RowState::Missing {
         return missing_path(row).is_some() || row.entry.is_some();
     }
-    matches!(
-        (&row.role, &row.target),
-        (RowRole::Folder, Some(_)) | (RowRole::Project { .. }, Some(BuildTarget::Project(_)))
-    )
+    match (&row.role, &row.target) {
+        (RowRole::Folder, target) => target.is_some() || row.entry.is_some(),
+        (RowRole::Project { .. }, Some(BuildTarget::Project(_))) => true,
+        _ => false,
+    }
 }
 
 /// The whole menu of a row that has no worktree entry. A solution folder: the build group, then
-/// Run Tests when a test project is below it. A project that is only a row (its directory has no
+/// Run Tests when a test project is below it, then New Project. A project that is only a row (its directory has no
 /// entry): the build group, the test entries, Open Project File, Reveal in Finder and Copy Path. A
 /// missing project or solution item: Copy Path and Open Solution File at This Entry.
 pub fn virtual_row_menu(
@@ -1529,18 +1559,34 @@ pub fn virtual_row_menu(
         return menu;
     }
     match (&row.role, &row.target) {
-        (RowRole::Folder, Some(target)) => {
-            let menu = build_menu_group(menu, target);
-            if row.test_projects.is_empty() {
-                menu
-            } else {
-                test_entries(
-                    menu.separator(),
-                    &row.test_projects,
-                    false,
-                    &workspace,
-                    target_root_path(row.target.as_ref()),
-                )
+        (RowRole::Folder, target) => {
+            let menu = match target {
+                Some(target) => {
+                    let menu = build_menu_group(menu, target);
+                    if row.test_projects.is_empty() {
+                        menu
+                    } else {
+                        test_entries(
+                            menu.separator(),
+                            &row.test_projects,
+                            false,
+                            &workspace,
+                            target_root_path(row.target.as_ref()),
+                        )
+                    }
+                    .separator()
+                }
+                None => menu,
+            };
+            match &row.entry {
+                Some(entry) => menu.action(
+                    "New Project…",
+                    Box::new(crate::new_project::NewProject {
+                        solution: Some(entry.solution_file.clone()),
+                        solution_folder: Some(entry.path.clone()),
+                    }),
+                ),
+                None => menu,
             }
         }
         (RowRole::Project { .. }, Some(target @ BuildTarget::Project(project_file))) => {
@@ -1555,7 +1601,13 @@ pub fn virtual_row_menu(
             let open = project_file.clone();
             let reveal = project_file.clone();
             let copy = project_file.clone();
-            menu.entry("Open Project File", None, move |window, cx| {
+            menu.action(
+                "Manage NuGet Packages…",
+                Box::new(crate::nuget_page::ManageNuGetPackages {
+                    project: Some(project_file.clone()),
+                }),
+            )
+            .entry("Open Project File", None, move |window, cx| {
                 open_in_editor(&workspace, open.clone(), window, cx)
             })
             .separator()

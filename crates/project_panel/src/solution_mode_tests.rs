@@ -2050,8 +2050,8 @@ async fn a_solution_folder_row_has_a_menu_with_the_build_actions(cx: &mut TestAp
     );
     assert_eq!(
         selectable_entries(&setup, cx),
-        4,
-        "Build, Rebuild, Clean, Restore: no Run Tests without a test project, never Debug Tests"
+        5,
+        "Build, Rebuild, Clean, Restore, New Project: no Run Tests without a test project, never Debug Tests"
     );
     for (nth, action) in [
         BuildAction::Build,
@@ -2073,7 +2073,7 @@ async fn a_solution_folder_row_has_a_menu_with_the_build_actions(cx: &mut TestAp
 }
 
 #[gpui::test]
-async fn a_solution_folder_without_projects_opens_no_menu(cx: &mut TestAppContext) {
+async fn a_solution_folder_without_projects_offers_only_new_project(cx: &mut TestAppContext) {
     // Synthetic: a folder that holds only a `<File>`, like `/Solution Items/` of the target.
     const ITEMS_ONLY_SLN: &str = r#"<Solution>
   <Folder Name="/Solution Items/">
@@ -2093,11 +2093,10 @@ async fn a_solution_folder_without_projects_opens_no_menu(cx: &mut TestAppContex
     let folder = row_id(&setup.panel, "Solution Items", cx);
     deploy(&setup, folder, cx);
 
-    assert!(
-        setup
-            .panel
-            .read_with(cx, |panel, _| panel.context_menu.is_none()),
-        "a folder with no project has no entry to offer"
+    assert_eq!(
+        selectable_entries(&setup, cx),
+        1,
+        "a folder with no project has nothing to build, only New Project"
     );
     let project = row_id(&setup.panel, "App", cx);
     deploy(&setup, project, cx);
@@ -2119,10 +2118,18 @@ async fn a_folder_with_a_test_project_offers_run_tests_and_never_debug_tests(
 
     let tests_folder = row_id(&setup.panel, "Tests", cx);
     deploy(&setup, tests_folder, cx);
-    assert_eq!(selectable_entries(&setup, cx), 5, "the group and Run Tests");
+    assert_eq!(
+        selectable_entries(&setup, cx),
+        6,
+        "the group, Run Tests and New Project"
+    );
     let plain_folder = row_id(&setup.panel, "Plain", cx);
     deploy(&setup, plain_folder, cx);
-    assert_eq!(selectable_entries(&setup, cx), 4, "the group only");
+    assert_eq!(
+        selectable_entries(&setup, cx),
+        5,
+        "the group and New Project"
+    );
 
     let rows = all_details(&setup.panel, cx);
     let row = |label: &str| {
