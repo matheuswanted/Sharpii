@@ -5,13 +5,17 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
+    time::Duration,
 };
 
 use anyhow::{Context as _, Result, anyhow};
 use dotnet::{SolutionFormat, template_cache_path};
 use fs::{FakeFs, Fs as _};
 use futures::{StreamExt as _, channel::oneshot};
-use gpui::{App, AppContext as _, Context, Entity, TestAppContext, VisualTestContext, Window};
+use gpui::{
+    App, AppContext as _, Context, Entity, Focusable as _, KeyBinding, TestAppContext,
+    VisualTestContext, Window,
+};
 use language::{FakeLspAdapter, Language, LanguageConfig, LanguageMatcher};
 use pretty_assertions::assert_eq;
 use project::Project;
@@ -199,6 +203,15 @@ async fn setup(cx: &mut TestAppContext, options: Options) -> (Harness, &mut Visu
         cx.set_global(TestLauncher(launcher.clone()));
         crate::build_problems::init(cx);
         crate::new_project::init(cx);
+        // The default keymap is not loaded in tests: the bindings the dialog relies on.
+        cx.bind_keys([
+            KeyBinding::new("tab", menu::SelectNext, None),
+            KeyBinding::new("shift-tab", menu::SelectPrevious, None),
+            KeyBinding::new("down", menu::SelectNext, None),
+            KeyBinding::new("up", menu::SelectPrevious, None),
+            KeyBinding::new("enter", menu::Confirm, None),
+            KeyBinding::new("escape", menu::Cancel, None),
+        ]);
     });
     fs.insert_tree("/root", options.tree.unwrap_or_else(tree))
         .await;
@@ -434,6 +447,12 @@ fn create(modal: &Entity<NewProjectModal>, cx: &mut VisualTestContext) {
     edit(modal, cx, |modal, window, cx| modal.create(window, cx));
 }
 
+/// Lets the debounced folder check run.
+fn settle(cx: &mut VisualTestContext) {
+    cx.executor().advance_clock(Duration::from_millis(400));
+    cx.run_until_parked();
+}
+
 fn strings(values: &[&str]) -> Vec<String> {
     values.iter().map(ToString::to_string).collect()
 }
@@ -564,7 +583,7 @@ async fn an_unreadable_cache_falls_back_to_dotnet_new_list_without_options(
             "-n",
             "Lib2",
             "-o",
-            "/root/Lib2",
+            "Lib2",
             "--no-restore"
         ])
     );
@@ -621,7 +640,9 @@ async fn an_invalid_name_blocks_create(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn an_existing_target_directory_blocks_create(cx: &mut TestAppContext) {
+async fn an_existing_target_directory_is_reported_while_typing_and_blocks_create(
+    cx: &mut TestAppContext,
+) {
     let (harness, cx) = setup(
         cx,
         Options {
@@ -634,12 +655,21 @@ async fn an_existing_target_directory_blocks_create(cx: &mut TestAppContext) {
     choose_template(&modal, "classlib", cx);
 
     set_name(&modal, "Lib", cx);
-    create(&modal, cx);
+    assert!(
+        modal.read_with(cx, |modal, _| modal.exists_error.is_none()),
+        "the check waits for the typing to stop"
+    );
+    settle(cx);
 
     let error = modal
-        .read_with(cx, |modal, _| modal.target_error.clone())
-        .expect("an inline error");
-    assert!(error.contains("/root/Lib already exists"), "{error}");
+        .read_with(cx, |modal, _| modal.exists_error.clone())
+        .expect("an inline error without pressing Create");
+    assert_eq!(error, "A folder named 'Lib' already exists here.");
+    assert_eq!(
+        modal.read_with(cx, |modal, cx| modal.name.read(cx).text(cx)),
+        "Lib"
+    );
+    create(&modal, cx);
     assert_eq!(
         harness.commands(),
         Vec::new(),
@@ -648,7 +678,31 @@ async fn an_existing_target_directory_blocks_create(cx: &mut TestAppContext) {
     assert!(harness.modal(cx).is_some());
 
     set_name(&modal, "Lib2", cx);
-    assert!(modal.read_with(cx, |modal, _| modal.target_error.is_none()));
+    settle(cx);
+    assert!(modal.read_with(cx, |modal, _| modal.exists_error.is_none()));
+}
+
+#[gpui::test]
+async fn create_checks_the_folder_even_when_the_typing_check_has_not_run(cx: &mut TestAppContext) {
+    let (harness, cx) = setup(
+        cx,
+        Options {
+            cache: true,
+            ..Options::default()
+        },
+    )
+    .await;
+    let modal = harness.open(solution_row(), cx).expect("the dialog opens");
+    choose_template(&modal, "classlib", cx);
+    set_name(&modal, "Lib", cx);
+
+    create(&modal, cx);
+
+    assert_eq!(
+        modal.read_with(cx, |modal, _| modal.exists_error.clone()),
+        Some("A folder named 'Lib' already exists here.".into())
+    );
+    assert_eq!(harness.commands(), Vec::new());
 }
 
 #[gpui::test]
@@ -661,6 +715,7 @@ async fn from_the_solution_row_the_project_goes_in_the_root(cx: &mut TestAppCont
                 Reply::ok("The template \"Class Library\" was created successfully.")
                     .creating("/root/Lib2/Lib2.csproj"),
                 Reply::ok(SLN_ADDED),
+                Reply::ok("Restored /root/Lib2/Lib2.csproj (in 80 ms)."),
             ],
             ..Options::default()
         },
@@ -682,38 +737,52 @@ async fn from_the_solution_row_the_project_goes_in_the_root(cx: &mut TestAppCont
                     "-n",
                     "Lib2",
                     "-o",
-                    "/root/Lib2",
+                    "Lib2",
                     "--no-restore"
                 ]),
                 PathBuf::from("/root")
             ),
             (
-                strings(&[
-                    "sln",
-                    "/root/Demo.slnx",
-                    "add",
-                    "/root/Lib2/Lib2.csproj",
-                    "--in-root"
-                ]),
+                strings(&["sln", "Demo.slnx", "add", "Lib2/Lib2.csproj", "--in-root"]),
                 PathBuf::from("/root")
             ),
-        ]
+            (
+                strings(&["restore", "Lib2/Lib2.csproj"]),
+                PathBuf::from("/root")
+            ),
+        ],
+        "restore is the last step, run by the dialog itself"
     );
     assert!(harness.modal(cx).is_none(), "the dialog closes");
     let (message, autohide) = harness.result_toast(cx).expect("a result");
-    assert!(
-        message.starts_with("Created the project /root/Lib2/Lib2.csproj"),
-        "{message}"
+    assert_eq!(
+        message,
+        "Created project Lib2.\nLib2/Lib2.csproj added to Demo.slnx."
     );
     assert!(autohide);
     let output = harness.build_output(cx);
+    assert_eq!(
+        output.matches("=== ").count(),
+        1,
+        "one section for the whole run: {output}"
+    );
+    for expected in [
+        "The template \"Class Library\" was created successfully.",
+        "Project `Lib/Lib.csproj` added to the solution.",
+        "$ dotnet restore Lib2/Lib2.csproj",
+        "Restored /root/Lib2/Lib2.csproj (in 80 ms).",
+    ] {
+        assert!(output.contains(expected), "{expected} in {output}");
+    }
+    let position = |needle: &str| output.find(needle).expect(needle);
     assert!(
-        output.contains("The template \"Class Library\" was created successfully."),
+        position("$ dotnet new classlib") < position("$ dotnet sln")
+            && position("$ dotnet sln") < position("$ dotnet restore"),
         "{output}"
     );
     assert!(
-        output.contains("Project `Lib/Lib.csproj` added to the solution."),
-        "{output}"
+        position("Created project Lib2.") > position("$ dotnet restore"),
+        "the summary closes the same section: {output}"
     );
     for launch in harness.launched() {
         assert_eq!(
@@ -737,6 +806,7 @@ async fn from_a_solution_folder_the_project_is_created_in_its_folder_and_added_t
             replies: vec![
                 Reply::ok("created").creating("/root/src/libs/Lib2/Lib2.csproj"),
                 Reply::ok(SLN_ADDED),
+                Reply::ok("Restored."),
             ],
             ..Options::default()
         },
@@ -771,7 +841,7 @@ async fn from_a_solution_folder_the_project_is_created_in_its_folder_and_added_t
                     "-n",
                     "Lib2",
                     "-o",
-                    "/root/src/libs/Lib2",
+                    "src/libs/Lib2",
                     "--no-restore"
                 ]),
                 PathBuf::from("/root")
@@ -779,12 +849,16 @@ async fn from_a_solution_folder_the_project_is_created_in_its_folder_and_added_t
             (
                 strings(&[
                     "sln",
-                    "/root/Demo.slnx",
+                    "Demo.slnx",
                     "add",
-                    "/root/src/libs/Lib2/Lib2.csproj",
+                    "src/libs/Lib2/Lib2.csproj",
                     "--solution-folder",
                     "src/libs"
                 ]),
+                PathBuf::from("/root")
+            ),
+            (
+                strings(&["restore", "src/libs/Lib2/Lib2.csproj"]),
                 PathBuf::from("/root")
             ),
         ]
@@ -831,6 +905,7 @@ async fn from_the_palette_the_project_uses_the_active_solution_and_the_default_p
             replies: vec![
                 Reply::ok("created").creating("/root/Lib2/Lib2.csproj"),
                 Reply::ok(SLN_ADDED),
+                Reply::ok("Restored."),
             ],
             ..Options::default()
         },
@@ -861,13 +936,17 @@ async fn from_the_palette_the_project_uses_the_active_solution_and_the_default_p
                     "-n",
                     "Lib2",
                     "-o",
-                    "/root/Lib2",
+                    "Lib2",
                     "--no-restore"
                 ]),
                 PathBuf::from("/root")
             ),
             (
-                strings(&["sln", "/root/Demo.slnx", "add", "/root/Lib2/Lib2.csproj"]),
+                strings(&["sln", "Demo.slnx", "add", "Lib2/Lib2.csproj"]),
+                PathBuf::from("/root")
+            ),
+            (
+                strings(&["restore", "Lib2/Lib2.csproj"]),
                 PathBuf::from("/root")
             ),
         ]
@@ -921,15 +1000,7 @@ async fn only_the_parameters_that_differ_from_the_default_are_passed(cx: &mut Te
         .expect("a plan");
     assert_eq!(
         default_plan.project.expect("a project step").arguments,
-        strings(&[
-            "new",
-            "webapi",
-            "-n",
-            "Api",
-            "-o",
-            "/root/Api",
-            "--no-restore"
-        ]),
+        strings(&["new", "webapi", "-n", "Api", "-o", "Api", "--no-restore"]),
         "nothing changed, nothing passed"
     );
 
@@ -976,7 +1047,7 @@ async fn only_the_parameters_that_differ_from_the_default_are_passed(cx: &mut Te
             "-n".to_string(),
             "Api".to_string(),
             "-o".to_string(),
-            "/root/Api".to_string(),
+            "Api".to_string(),
             format!("--{auth}"),
             "Windows".to_string(),
             format!("--{called_api}"),
@@ -1018,7 +1089,7 @@ async fn changing_language_or_framework_picks_the_identity_and_keeps_values_that
             "-n",
             "Lib2",
             "-o",
-            "/root/Lib2",
+            "Lib2",
             "-lang",
             "F#",
             "-f",
@@ -1106,7 +1177,7 @@ async fn a_failing_sln_add_says_the_project_exists_but_is_not_in_the_solution(
     let (message, autohide) = harness.result_toast(cx).expect("a result");
     assert!(
         message.starts_with(
-            "The project exists on disk at /root/Lib2/Lib2.csproj but is not in the solution /root/Demo.slnx."
+            "The project exists on disk at Lib2/Lib2.csproj but is not in the solution Demo.slnx."
         ),
         "{message}"
     );
@@ -1127,6 +1198,7 @@ async fn a_project_that_is_already_in_the_solution_counts_as_added(cx: &mut Test
             replies: vec![
                 Reply::ok("created").creating("/root/Lib2/Lib2.csproj"),
                 Reply::ok(SLN_ALREADY),
+                Reply::ok("Restored."),
             ],
             ..Options::default()
         },
@@ -1139,7 +1211,7 @@ async fn a_project_that_is_already_in_the_solution_counts_as_added(cx: &mut Test
     create(&modal, cx);
 
     let (message, autohide) = harness.result_toast(cx).expect("a result");
-    assert!(message.starts_with("Created the project"), "{message}");
+    assert!(message.starts_with("Created project Lib2."), "{message}");
     assert!(autohide);
 }
 
@@ -1177,7 +1249,7 @@ async fn stop_kills_the_running_process_and_says_what_was_left_on_disk(cx: &mut 
     let (message, _) = harness.result_toast(cx).expect("a result");
     assert_eq!(
         message,
-        "Stopped. /root/Lib2 may be partly created and was not added to the solution."
+        "Stopped. Lib2 may be partly created and was not added to the solution."
     );
 }
 
@@ -1212,7 +1284,7 @@ async fn the_language_server_is_told_about_the_new_project_and_the_changed_solut
 }
 
 #[gpui::test]
-async fn with_restore_on_the_new_project_is_restored_through_the_language_server(
+async fn with_restore_on_the_dialog_runs_dotnet_restore_and_then_tells_the_language_server(
     cx: &mut TestAppContext,
 ) {
     let (harness, cx) = setup(
@@ -1223,6 +1295,7 @@ async fn with_restore_on_the_new_project_is_restored_through_the_language_server
             replies: vec![
                 Reply::ok("created").creating("/root/Lib2/Lib2.csproj"),
                 Reply::ok(SLN_ADDED),
+                Reply::ok("Restored."),
             ],
             ..Options::default()
         },
@@ -1238,21 +1311,131 @@ async fn with_restore_on_the_new_project_is_restored_through_the_language_server
 
     create(&modal, cx);
 
-    let calls = harness.calls();
-    assert!(
-        calls.contains(
-            &"watched created /root/Lib2/Lib2.csproj, changed /root/Demo.slnx".to_string()
-        ),
-        "{calls:?}"
-    );
-    assert!(
-        calls.contains(&"restore {\"projectFilePaths\":[\"/root/Lib2/Lib2.csproj\"]}".to_string()),
-        "{calls:?}"
+    assert_eq!(
+        harness.calls(),
+        vec!["watched created /root/Lib2/Lib2.csproj, changed /root/Demo.slnx".to_string()],
+        "the language server hears about the files and is never asked to restore"
     );
     assert_eq!(
-        harness.commands().len(),
-        2,
-        "the restore is not a dotnet process"
+        harness
+            .commands()
+            .last()
+            .map(|(arguments, _)| arguments.clone()),
+        Some(strings(&["restore", "Lib2/Lib2.csproj"]))
+    );
+}
+
+#[gpui::test]
+async fn without_a_language_server_restore_still_runs_and_nothing_is_said_about_it(
+    cx: &mut TestAppContext,
+) {
+    let (harness, cx) = setup(
+        cx,
+        Options {
+            cache: true,
+            replies: vec![
+                Reply::ok("created").creating("/root/Lib2/Lib2.csproj"),
+                Reply::ok(SLN_ADDED),
+                Reply::ok("Restored."),
+            ],
+            ..Options::default()
+        },
+    )
+    .await;
+    let modal = harness.open(solution_row(), cx).expect("the dialog opens");
+    choose_template(&modal, "classlib", cx);
+    set_name(&modal, "Lib2", cx);
+
+    create(&modal, cx);
+
+    assert_eq!(harness.commands().len(), 3);
+    let (message, autohide) = harness.result_toast(cx).expect("a result");
+    assert!(autohide, "{message}");
+    assert!(
+        !message.to_lowercase().contains("language server"),
+        "{message}"
+    );
+    assert!(
+        !harness
+            .build_output(cx)
+            .to_lowercase()
+            .contains("language server"),
+        "{}",
+        harness.build_output(cx)
+    );
+}
+
+#[gpui::test]
+async fn with_restore_off_no_restore_step_runs(cx: &mut TestAppContext) {
+    let (harness, cx) = setup(
+        cx,
+        Options {
+            cache: true,
+            replies: vec![
+                Reply::ok("created").creating("/root/Lib2/Lib2.csproj"),
+                Reply::ok(SLN_ADDED),
+            ],
+            ..Options::default()
+        },
+    )
+    .await;
+    let modal = harness.open(solution_row(), cx).expect("the dialog opens");
+    choose_template(&modal, "classlib", cx);
+    set_name(&modal, "Lib2", cx);
+    edit(&modal, cx, |modal, _, _| modal.restore = false);
+
+    create(&modal, cx);
+
+    assert_eq!(harness.commands().len(), 2);
+    assert!(modal.read_with(cx, |modal, cx| {
+        modal
+            .plan(cx)
+            .expect("a plan")
+            .commands
+            .iter()
+            .all(|command| !command.starts_with("dotnet restore"))
+    }));
+}
+
+#[gpui::test]
+async fn a_failing_restore_says_created_and_added_but_restore_failed(cx: &mut TestAppContext) {
+    let (harness, cx) = setup(
+        cx,
+        Options {
+            cache: true,
+            roslyn: true,
+            replies: vec![
+                Reply::ok("created").creating("/root/Lib2/Lib2.csproj"),
+                Reply::ok(SLN_ADDED),
+                Reply::exiting(
+                    1,
+                    "Determining projects to restore...\n/root/Lib2/Lib2.csproj : error NU1101: Unable to find package Nope. No packages exist with this id in source(s): nuget.org\n    1 Warning(s)",
+                ),
+            ],
+            ..Options::default()
+        },
+    )
+    .await;
+    let modal = harness.open(solution_row(), cx).expect("the dialog opens");
+    choose_template(&modal, "classlib", cx);
+    set_name(&modal, "Lib2", cx);
+
+    create(&modal, cx);
+
+    let (message, autohide) = harness.result_toast(cx).expect("a result");
+    assert!(
+        message.starts_with("Project Lib2 was created and added, but restore failed.\n"),
+        "{message}"
+    );
+    assert!(
+        message.contains("error NU1101: Unable to find package Nope"),
+        "{message}"
+    );
+    assert!(!autohide);
+    assert_eq!(
+        harness.calls(),
+        vec!["watched created /root/Lib2/Lib2.csproj, changed /root/Demo.slnx".to_string()],
+        "the project still counts as created: the language server hears about it"
     );
 }
 
@@ -1292,16 +1475,7 @@ async fn an_empty_solution_runs_dotnet_new_sln_and_asks_whether_to_open_it(
     assert_eq!(
         harness.commands(),
         vec![(
-            strings(&[
-                "new",
-                "sln",
-                "-n",
-                "Acme",
-                "--format",
-                "slnx",
-                "-o",
-                "/root/Acme"
-            ]),
+            strings(&["new", "sln", "-n", "Acme", "--format", "slnx", "-o", "Acme"]),
             PathBuf::from("/root")
         )]
     );
@@ -1337,16 +1511,7 @@ async fn declining_to_open_leaves_the_windows_as_they_are(cx: &mut TestAppContex
 
     assert_eq!(
         harness.commands()[0].0,
-        strings(&[
-            "new",
-            "sln",
-            "-n",
-            "Acme",
-            "--format",
-            "sln",
-            "-o",
-            "/root/Acme"
-        ])
+        strings(&["new", "sln", "-n", "Acme", "--format", "sln", "-o", "Acme"])
     );
     cx.simulate_prompt_answer("Don't open");
     cx.run_until_parked();
@@ -1381,29 +1546,15 @@ async fn a_solution_with_a_first_project_creates_the_project_inside_and_adds_it(
         harness.commands(),
         vec![
             (
-                strings(&[
-                    "new",
-                    "sln",
-                    "-n",
-                    "Acme",
-                    "--format",
-                    "slnx",
-                    "-o",
-                    "/root/Acme"
-                ]),
+                strings(&["new", "sln", "-n", "Acme", "--format", "slnx", "-o", "Acme"]),
                 PathBuf::from("/root")
             ),
             (
-                strings(&["new", "classlib", "-n", "Lib", "-o", "/root/Acme/Lib"]),
+                strings(&["new", "classlib", "-n", "Lib", "-o", "Lib"]),
                 PathBuf::from("/root/Acme")
             ),
             (
-                strings(&[
-                    "sln",
-                    "/root/Acme/Acme.slnx",
-                    "add",
-                    "/root/Acme/Lib/Lib.csproj"
-                ]),
+                strings(&["sln", "Acme.slnx", "add", "Lib/Lib.csproj"]),
                 PathBuf::from("/root/Acme")
             ),
         ],
@@ -1441,24 +1592,11 @@ async fn putting_solution_and_project_in_the_same_directory_uses_the_solution_di
         harness.commands()[1..].to_vec(),
         vec![
             (
-                strings(&[
-                    "new",
-                    "classlib",
-                    "-n",
-                    "Lib",
-                    "-o",
-                    "/root/Acme",
-                    "--no-restore"
-                ]),
+                strings(&["new", "classlib", "-n", "Lib", "-o", ".", "--no-restore"]),
                 PathBuf::from("/root/Acme")
             ),
             (
-                strings(&[
-                    "sln",
-                    "/root/Acme/Acme.slnx",
-                    "add",
-                    "/root/Acme/Lib.csproj"
-                ]),
+                strings(&["sln", "Acme.slnx", "add", "Lib.csproj"]),
                 PathBuf::from("/root/Acme")
             ),
         ]
@@ -1476,9 +1614,9 @@ async fn an_existing_solution_directory_blocks_new_solution(cx: &mut TestAppCont
     create(&modal, cx);
 
     let error = modal
-        .read_with(cx, |modal, _| modal.target_error.clone())
+        .read_with(cx, |modal, _| modal.exists_error.clone())
         .expect("an inline error");
-    assert!(error.contains("/root/Lib already exists"), "{error}");
+    assert_eq!(error, "A folder named 'Lib' already exists here.");
     assert_eq!(harness.commands(), Vec::new());
 }
 
@@ -1495,4 +1633,458 @@ async fn solution_and_project_names_are_validated_in_new_solution(cx: &mut TestA
 
     assert!(modal.read_with(cx, |modal, _| modal.solution_name_error.is_some()));
     assert_eq!(harness.commands(), Vec::new());
+}
+
+/// A key press the way a focused button sees it: the test context only sends the key down, and
+/// Enter and Space click on the key up.
+fn press(cx: &mut VisualTestContext, key: &'static str) {
+    cx.simulate_keystrokes(key);
+    let keystroke = gpui::Keystroke::parse(key).expect("a key");
+    cx.simulate_event(gpui::KeyUpEvent { keystroke });
+}
+
+fn focused_id(cx: &mut VisualTestContext) -> Option<gpui::FocusHandle> {
+    cx.update(|window, cx| window.focused(cx))
+}
+
+fn tab_order(
+    cx: &mut VisualTestContext,
+    search: gpui::FocusHandle,
+    key: &str,
+) -> Vec<gpui::FocusHandle> {
+    let mut order = Vec::new();
+    for _ in 0..60 {
+        cx.simulate_keystrokes(key);
+        let focused = focused_id(cx).expect("something stays focused");
+        if focused == search {
+            return order;
+        }
+        order.push(focused);
+    }
+    panic!("Tab never came back to the search box {search:?}: {order:?}");
+}
+
+#[gpui::test]
+async fn tab_cycles_search_name_location_options_advanced_restore_cancel_create(
+    cx: &mut TestAppContext,
+) {
+    let (harness, cx) = setup(
+        cx,
+        Options {
+            cache: true,
+            ..Options::default()
+        },
+    )
+    .await;
+    let modal = harness.open(solution_row(), cx).expect("the dialog opens");
+    choose_template(&modal, "webapi", cx);
+    cx.run_until_parked();
+    let (search, name, location, advanced, restore) = modal.read_with(cx, |modal, cx| {
+        (
+            modal.search.focus_handle(cx),
+            modal.name.focus_handle(cx),
+            modal.location.focus_handle(cx),
+            modal
+                .focus_handle_named("new-project-advanced")
+                .expect("the advanced header is rendered"),
+            modal
+                .focus_handle_named("new-project-restore")
+                .expect("the restore checkbox is rendered"),
+        )
+    });
+    assert_eq!(
+        focused_id(cx),
+        Some(search.clone()),
+        "the search box starts focused"
+    );
+
+    let order = tab_order(cx, search.clone(), "tab");
+
+    assert_eq!(order[0], name, "Tab in the search box goes to Name");
+    assert_eq!(order[1], location);
+    let position = |id: &gpui::FocusHandle| {
+        order
+            .iter()
+            .position(|candidate| candidate == id)
+            .expect("a stop")
+    };
+    let (advanced_at, restore_at) = (position(&advanced), position(&restore));
+    assert!(
+        advanced_at >= 4,
+        "Language, Framework and the shown options sit between Location and Advanced: {advanced_at}"
+    );
+    assert_eq!(
+        restore_at,
+        advanced_at + 1,
+        "the advanced options are closed"
+    );
+    assert_eq!(
+        order.len(),
+        restore_at + 3,
+        "Restore, then Cancel and Create, then the search box again"
+    );
+    for (index, stop) in order.iter().enumerate() {
+        assert!(
+            !order[..index].contains(stop),
+            "stop {index} is visited twice"
+        );
+    }
+    assert_eq!(
+        modal.read_with(cx, |modal, _| modal.selected),
+        modal.read_with(cx, |modal, _| modal.entry_for("webapi")),
+        "Tab did not move the template selection"
+    );
+
+    let mut backwards = tab_order(cx, search.clone(), "shift-tab");
+    backwards.reverse();
+    assert_eq!(
+        backwards, order,
+        "Shift-Tab walks the same stops in reverse"
+    );
+
+    edit(&modal, cx, |modal, _, _| modal.advanced_open = true);
+    let open_order = tab_order(cx, search, "tab");
+    assert!(
+        open_order.len() > order.len(),
+        "the advanced options are tab stops"
+    );
+    let open_position = |id: &gpui::FocusHandle| {
+        open_order
+            .iter()
+            .position(|candidate| candidate == id)
+            .expect("a stop")
+    };
+    assert!(open_position(&advanced) < open_position(&restore));
+    assert_eq!(open_position(&restore), open_order.len() - 3);
+}
+
+#[gpui::test]
+async fn up_and_down_move_the_selection_from_the_search_box_and_tab_does_not(
+    cx: &mut TestAppContext,
+) {
+    let (harness, cx) = setup(
+        cx,
+        Options {
+            cache: true,
+            ..Options::default()
+        },
+    )
+    .await;
+    let modal = harness.open(solution_row(), cx).expect("the dialog opens");
+    let selected = |cx: &mut VisualTestContext| modal.read_with(cx, |modal, _| modal.selected);
+    let entries = modal.read_with(cx, |modal, _| modal.entries.clone());
+    assert!(entries.len() >= 2);
+    let first = Some(entries[0]);
+    assert_eq!(selected(cx), first);
+
+    cx.simulate_keystrokes("down");
+    assert_eq!(selected(cx), Some(entries[1]));
+    cx.simulate_keystrokes("up");
+    assert_eq!(selected(cx), first);
+    cx.simulate_keystrokes("tab");
+    assert_eq!(selected(cx), first, "Tab only moves focus");
+    cx.simulate_keystrokes("down");
+    assert_eq!(
+        selected(cx),
+        first,
+        "Down in the Name field does not change the template"
+    );
+}
+
+#[gpui::test]
+async fn enter_in_a_text_field_creates(cx: &mut TestAppContext) {
+    let (harness, cx) = setup(
+        cx,
+        Options {
+            cache: true,
+            replies: vec![
+                Reply::ok("created").creating("/root/Lib2/Lib2.csproj"),
+                Reply::ok(SLN_ADDED),
+                Reply::ok("Restored."),
+            ],
+            ..Options::default()
+        },
+    )
+    .await;
+    let modal = harness.open(solution_row(), cx).expect("the dialog opens");
+    choose_template(&modal, "classlib", cx);
+    set_name(&modal, "Lib2", cx);
+    cx.simulate_keystrokes("tab");
+
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+
+    assert_eq!(harness.commands().len(), 3);
+}
+
+#[gpui::test]
+async fn space_toggles_a_focused_checkbox_and_the_whole_advanced_row(cx: &mut TestAppContext) {
+    let (harness, cx) = setup(
+        cx,
+        Options {
+            cache: true,
+            ..Options::default()
+        },
+    )
+    .await;
+    let modal = harness.open(solution_row(), cx).expect("the dialog opens");
+    choose_template(&modal, "webapi", cx);
+    cx.run_until_parked();
+    let focus = |key: &str, cx: &mut VisualTestContext| {
+        let handle = modal
+            .read_with(cx, |modal, _| modal.focus_handle_named(key))
+            .expect("the control is rendered");
+        cx.update(|window, cx| window.focus(&handle, cx));
+        cx.run_until_parked();
+    };
+
+    focus("new-project-restore", cx);
+    press(cx, "space");
+    assert!(!modal.read_with(cx, |modal, _| modal.restore));
+    press(cx, "space");
+    assert!(modal.read_with(cx, |modal, _| modal.restore));
+
+    focus("new-project-advanced", cx);
+    press(cx, "space");
+    assert!(modal.read_with(cx, |modal, _| modal.advanced_open));
+    press(cx, "space");
+    assert!(!modal.read_with(cx, |modal, _| modal.advanced_open));
+}
+
+#[gpui::test]
+async fn escape_closes_the_modal_when_no_dropdown_is_open(cx: &mut TestAppContext) {
+    let (harness, cx) = setup(
+        cx,
+        Options {
+            cache: true,
+            ..Options::default()
+        },
+    )
+    .await;
+    let modal = harness.open(solution_row(), cx).expect("the dialog opens");
+    choose_template(&modal, "webapi", cx);
+    let menu = modal
+        .read_with(cx, |modal, _| {
+            modal.menu_handle_named("new-project-language")
+        })
+        .expect("the Language dropdown is rendered");
+    assert!(!menu.is_deployed());
+
+    cx.simulate_keystrokes("escape");
+
+    assert!(harness.modal(cx).is_none());
+}
+
+#[gpui::test]
+async fn the_language_filter_sets_the_language_of_the_form_and_the_command(
+    cx: &mut TestAppContext,
+) {
+    let (harness, cx) = setup(
+        cx,
+        Options {
+            cache: true,
+            ..Options::default()
+        },
+    )
+    .await;
+    let modal = harness.open(solution_row(), cx).expect("the dialog opens");
+    choose_template(&modal, "classlib", cx);
+    set_name(&modal, "Lib2", cx);
+    assert_eq!(
+        modal.read_with(cx, |modal, _| modal.language.clone()),
+        Some("C#".to_string())
+    );
+
+    edit(&modal, cx, |modal, window, cx| {
+        modal.choose_language_filter(LanguageFilter::FSharp, window, cx);
+    });
+
+    assert_eq!(
+        modal.read_with(cx, |modal, _| modal.language.clone()),
+        Some("F#".to_string()),
+        "the Language field follows the filter"
+    );
+    let plan = modal
+        .read_with(cx, |modal, cx| modal.plan(cx))
+        .expect("a plan");
+    let arguments = plan.project.expect("a project step").arguments;
+    assert!(
+        arguments.windows(2).any(|pair| pair == ["-lang", "F#"]),
+        "{arguments:?}"
+    );
+
+    edit(&modal, cx, |modal, window, cx| {
+        modal.choose_language_filter(LanguageFilter::All, window, cx);
+    });
+    assert_eq!(
+        modal.read_with(cx, |modal, _| modal.language.clone()),
+        Some("F#".to_string()),
+        "All languages leaves the language alone"
+    );
+    edit(&modal, cx, |modal, window, cx| {
+        modal.choose_language_filter(LanguageFilter::CSharp, window, cx);
+    });
+    assert_eq!(
+        modal.read_with(cx, |modal, _| modal.language.clone()),
+        Some("C#".to_string())
+    );
+}
+
+#[gpui::test]
+async fn the_preview_lists_every_command_with_paths_relative_to_the_solution_directory(
+    cx: &mut TestAppContext,
+) {
+    let (harness, cx) = setup(
+        cx,
+        Options {
+            cache: true,
+            ..Options::default()
+        },
+    )
+    .await;
+    let modal = harness.open(solution_row(), cx).expect("the dialog opens");
+    choose_template(&modal, "classlib", cx);
+    set_name(&modal, "Lib2", cx);
+    set_location(&modal, "/root/src", cx);
+
+    let plan = modal
+        .read_with(cx, |modal, cx| modal.plan(cx))
+        .expect("a plan");
+    assert_eq!(
+        plan.commands,
+        strings(&[
+            "dotnet new classlib -n Lib2 -o src/Lib2 --no-restore",
+            "dotnet sln Demo.slnx add src/Lib2/Lib2.csproj --in-root",
+            "dotnet restore src/Lib2/Lib2.csproj",
+        ])
+    );
+    assert_eq!(
+        plan.project.expect("a project step").arguments,
+        strings(&[
+            "new",
+            "classlib",
+            "-n",
+            "Lib2",
+            "-o",
+            "src/Lib2",
+            "--no-restore"
+        ]),
+        "the real command carries the relative path too"
+    );
+    let tooltip = modal
+        .read_with(cx, |modal, cx| modal.preview_tooltip(cx))
+        .expect("a tooltip");
+    assert!(tooltip.contains("Creates /root/src/Lib2"), "{tooltip}");
+
+    set_location(&modal, "/empty/work", cx);
+    let plan = modal
+        .read_with(cx, |modal, cx| modal.plan(cx))
+        .expect("a plan");
+    assert_eq!(
+        plan.commands[0], "dotnet new classlib -n Lib2 -o /empty/work/Lib2 --no-restore",
+        "outside the solution directory the path stays absolute"
+    );
+}
+
+#[gpui::test]
+async fn new_solution_previews_every_command_including_the_gitignore_and_git_init(
+    cx: &mut TestAppContext,
+) {
+    let (harness, cx) = setup(cx, solution_mode_options(Vec::new())).await;
+    let modal = harness.open(NewSolution, cx).expect("the dialog opens");
+    choose_template(&modal, "classlib", cx);
+    set_name(&modal, "Lib", cx);
+    set_solution_name(&modal, "Acme", cx);
+    set_location(&modal, "/root", cx);
+
+    let commands = |cx: &mut VisualTestContext| {
+        modal
+            .read_with(cx, |modal, cx| modal.plan(cx))
+            .expect("a plan")
+            .commands
+    };
+    assert_eq!(
+        commands(cx),
+        strings(&[
+            "dotnet new sln -n Acme --format slnx -o Acme",
+            "dotnet new classlib -n Lib -o Lib",
+            "dotnet sln Acme.slnx add Lib/Lib.csproj",
+        ])
+    );
+
+    edit(&modal, cx, |modal, _, _| modal.create_git = true);
+    assert_eq!(
+        commands(cx),
+        strings(&[
+            "dotnet new sln -n Acme --format slnx -o Acme",
+            "dotnet new gitignore",
+            "git init",
+            "dotnet new classlib -n Lib -o Lib",
+            "dotnet sln Acme.slnx add Lib/Lib.csproj",
+        ])
+    );
+}
+
+#[gpui::test]
+async fn create_git_repository_writes_a_gitignore_in_the_solution_directory_first(
+    cx: &mut TestAppContext,
+) {
+    let (harness, cx) = setup(
+        cx,
+        solution_mode_options(vec![
+            Reply::ok("sln created").creating("/root/Acme/Acme.slnx"),
+            Reply::ok("The template \"dotnet gitignore file\" was created successfully."),
+        ]),
+    )
+    .await;
+    let modal = harness.open(NewSolution, cx).expect("the dialog opens");
+    choose_empty_solution(&modal, cx);
+    set_solution_name(&modal, "Acme", cx);
+    set_location(&modal, "/root", cx);
+    edit(&modal, cx, |modal, _, _| modal.create_git = true);
+
+    create(&modal, cx);
+
+    let commands = harness.commands();
+    assert_eq!(
+        commands[1],
+        (strings(&["new", "gitignore"]), PathBuf::from("/root/Acme")),
+        "the SDK template, run in the solution directory before git init"
+    );
+    let output = harness.build_output(cx);
+    assert!(output.contains("$ dotnet new gitignore"), "{output}");
+    assert!(output.contains("$ git init"), "{output}");
+}
+
+#[gpui::test]
+async fn selecting_another_template_scrolls_the_form_back_to_the_top(cx: &mut TestAppContext) {
+    let (harness, cx) = setup(
+        cx,
+        Options {
+            cache: true,
+            ..Options::default()
+        },
+    )
+    .await;
+    let modal = harness.open(solution_row(), cx).expect("the dialog opens");
+    choose_template(&modal, "webapi", cx);
+    modal.read_with(cx, |modal, _| {
+        modal
+            .form_scroll
+            .set_offset(gpui::point(gpui::px(0.), gpui::px(-120.)));
+    });
+
+    choose_template(&modal, "classlib", cx);
+
+    assert_eq!(
+        modal.read_with(cx, |modal, _| modal.form_scroll.offset()),
+        gpui::point(gpui::px(0.), gpui::px(0.))
+    );
+}
+
+#[gpui::test]
+async fn the_palette_names_read_naturally() {
+    use gpui::Action as _;
+    assert_eq!(NewProject::default().name(), "dotnet::NewProject");
+    assert_eq!(NewSolution.name(), "dotnet::NewSolution");
 }

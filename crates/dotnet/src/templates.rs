@@ -937,6 +937,129 @@ fn table_columns(header: &str, rule: &str) -> TableColumns {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Labels and paths shown in the dialog
+// ---------------------------------------------------------------------------------------------
+
+/// The label of a template option: the display name with its access-key underscore removed (a
+/// doubled `__` stays one underscore), else the CLI option name turned into words.
+pub fn parameter_label(parameter: &TemplateParameter) -> String {
+    let display_name = remove_access_key(parameter.display_name.trim());
+    if !display_name.is_empty() {
+        return display_name;
+    }
+    let words = option_words(&parameter.option_name);
+    if words.is_empty() {
+        option_words(&parameter.name)
+    } else {
+        words
+    }
+}
+
+fn remove_access_key(text: &str) -> String {
+    let mut result = String::with_capacity(text.len());
+    let mut characters = text.chars().peekable();
+    while let Some(character) = characters.next() {
+        if character == '_' {
+            if characters.peek() == Some(&'_') {
+                characters.next();
+                result.push('_');
+            }
+        } else {
+            result.push(character);
+        }
+    }
+    result
+}
+
+/// `use-controllers` -> `Use controllers`, `NoHttps` -> `No https`, `auth` -> `Auth`.
+fn option_words(name: &str) -> String {
+    let characters: Vec<char> = name.chars().collect();
+    let mut words: Vec<String> = Vec::new();
+    let mut current = String::new();
+    for (index, character) in characters.iter().enumerate() {
+        if matches!(character, '-' | '_' | ' ' | '.') {
+            if !current.is_empty() {
+                words.push(std::mem::take(&mut current));
+            }
+            continue;
+        }
+        let previous = index.checked_sub(1).and_then(|index| characters.get(index));
+        let next = characters.get(index + 1);
+        let starts_word = character.is_uppercase()
+            && previous.is_some_and(|previous| {
+                previous.is_lowercase()
+                    || previous.is_ascii_digit()
+                    || (previous.is_uppercase() && next.is_some_and(|next| next.is_lowercase()))
+            });
+        if starts_word && !current.is_empty() {
+            words.push(std::mem::take(&mut current));
+        }
+        current.push(*character);
+    }
+    if !current.is_empty() {
+        words.push(current);
+    }
+    let mut result = words
+        .iter()
+        .map(|word| word.to_lowercase())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if let Some(first) = result.chars().next() {
+        let upper: String = first.to_uppercase().collect();
+        result.replace_range(..first.len_utf8(), &upper);
+    }
+    result
+}
+
+/// `path` as the command takes it: relative to the directory it runs in when inside it (`.` for
+/// the directory itself), absolute otherwise.
+pub fn command_path(path: &Path, working_directory: &Path) -> String {
+    match path.strip_prefix(working_directory) {
+        Ok(relative) if relative.as_os_str().is_empty() => ".".to_string(),
+        Ok(relative) => relative.to_string_lossy().into_owned(),
+        Err(_) => path.to_string_lossy().into_owned(),
+    }
+}
+
+/// `path` for a message: relative to `base` when inside it, `~/...` when under `home`, absolute
+/// otherwise.
+pub fn display_path(path: &Path, base: Option<&Path>, home: &Path) -> String {
+    if let Some(base) = base
+        && let Ok(relative) = path.strip_prefix(base)
+    {
+        return if relative.as_os_str().is_empty() {
+            ".".to_string()
+        } else {
+            relative.to_string_lossy().into_owned()
+        };
+    }
+    match path.strip_prefix(home) {
+        Ok(relative) if relative.as_os_str().is_empty() => "~".to_string(),
+        Ok(relative) => format!("~/{}", relative.to_string_lossy()),
+        Err(_) => path.to_string_lossy().into_owned(),
+    }
+}
+
+/// The extension of the project file a template of `language` writes.
+pub fn project_file_extension(language: Option<&str>) -> &'static str {
+    match language {
+        Some("F#") => "fsproj",
+        Some("VB") => "vbproj",
+        _ => "csproj",
+    }
+}
+
+/// `dotnet new gitignore`: the SDK template that writes `.gitignore` in the working directory.
+pub fn new_gitignore_arguments() -> Vec<String> {
+    ["new", "gitignore"].map(str::to_string).to_vec()
+}
+
+/// `dotnet restore <project>`.
+pub fn restore_arguments(project: &str) -> Vec<String> {
+    ["restore", project].map(str::to_string).to_vec()
+}
+
+// ---------------------------------------------------------------------------------------------
 // Name validation
 // ---------------------------------------------------------------------------------------------
 
@@ -2113,5 +2236,129 @@ mod tests {
             NameError::InvalidCharacter('*').to_string(),
             "The name cannot contain '*'."
         );
+    }
+
+    // ----- labels and paths -----
+
+    fn labelled(name: &str, option_name: &str, display_name: &str) -> TemplateParameter {
+        TemplateParameter {
+            name: name.to_string(),
+            option_name: option_name.to_string(),
+            kind: ParameterKind::Bool,
+            default_value: None,
+            description: String::new(),
+            display_name: display_name.to_string(),
+            choices: Vec::new(),
+            is_hidden: false,
+            is_required: false,
+            allow_multiple_values: false,
+            default_if_option_without_value: None,
+        }
+    }
+
+    #[test]
+    fn a_display_name_loses_its_access_key_underscore() {
+        let program_main = labelled(
+            "UseProgramMain",
+            "use-program-main",
+            "Do not use _top-level statements",
+        );
+        assert_eq!(
+            parameter_label(&program_main),
+            "Do not use top-level statements"
+        );
+        let doubled = labelled("X", "x", "Snake__case and _key");
+        assert_eq!(parameter_label(&doubled), "Snake_case and key");
+    }
+
+    #[test]
+    fn without_a_display_name_the_option_name_becomes_words() {
+        for (name, option_name, expected) in [
+            ("UseControllers", "use-controllers", "Use controllers"),
+            ("NoHttps", "NoHttps", "No https"),
+            ("auth", "auth", "Auth"),
+            ("OrgReadAccess", "OrgReadAccess", "Org read access"),
+            ("kestrelHttpPort", "kestrelHttpPort", "Kestrel http port"),
+            ("a", "use_http2", "Use http2"),
+        ] {
+            assert_eq!(
+                parameter_label(&labelled(name, option_name, "")),
+                expected,
+                "{option_name}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_labels_of_the_webapi_options_read_as_words() {
+        let catalog = catalog();
+        let webapi = template(&catalog, "Microsoft.Web.WebApi.CSharp.9.0");
+        let labels: Vec<String> = webapi.parameters.iter().map(parameter_label).collect();
+        assert!(labels.contains(&"Do not use top-level statements".to_string()));
+        assert!(labels.contains(&"Auth".to_string()));
+        assert!(labels.contains(&"No https".to_string()));
+        assert!(labels.contains(&"Org read access".to_string()));
+        assert!(
+            labels
+                .iter()
+                .all(|label| !label.contains('_') || label.contains("__"))
+        );
+    }
+
+    #[test]
+    fn command_paths_are_relative_inside_the_working_directory_and_absolute_outside() {
+        let directory = Path::new("/work/Demo");
+        assert_eq!(
+            command_path(Path::new("/work/Demo/src/App"), directory),
+            "src/App"
+        );
+        assert_eq!(command_path(Path::new("/work/Demo"), directory), ".");
+        assert_eq!(
+            command_path(Path::new("/work/Other/App"), directory),
+            "/work/Other/App"
+        );
+        assert_eq!(
+            command_path(Path::new("/work/DemoX/App"), directory),
+            "/work/DemoX/App"
+        );
+    }
+
+    #[test]
+    fn displayed_paths_prefer_the_base_then_the_home_directory() {
+        let base = Path::new("/home/me/Demo");
+        let home = Path::new("/home/me");
+        assert_eq!(
+            display_path(
+                Path::new("/home/me/Demo/src/App/App.csproj"),
+                Some(base),
+                home
+            ),
+            "src/App/App.csproj"
+        );
+        assert_eq!(
+            display_path(Path::new("/home/me/Other/App"), Some(base), home),
+            "~/Other/App"
+        );
+        assert_eq!(
+            display_path(Path::new("/home/me/Demo"), None, home),
+            "~/Demo"
+        );
+        assert_eq!(
+            display_path(Path::new("/srv/App"), Some(base), home),
+            "/srv/App"
+        );
+    }
+
+    #[test]
+    fn the_extra_commands_are_the_sdk_templates_and_restore() {
+        assert_eq!(new_gitignore_arguments(), ["new", "gitignore"]);
+        assert_eq!(
+            restore_arguments("src/App/App.csproj"),
+            ["restore", "src/App/App.csproj"]
+        );
+        assert_eq!(project_file_extension(Some("F#")), "fsproj");
+        assert_eq!(project_file_extension(Some("VB")), "vbproj");
+        assert_eq!(project_file_extension(Some("C#")), "csproj");
+        assert_eq!(project_file_extension(None), "csproj");
     }
 }

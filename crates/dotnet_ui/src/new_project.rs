@@ -1,6 +1,7 @@
 use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use anyhow::{Context as _, Result, anyhow};
@@ -8,22 +9,25 @@ use collections::HashMap;
 use dotnet::{
     NewArguments, ParameterForm, ParameterKind, SolutionAddOutcome, SolutionFormat,
     SolutionPlacement, Template, TemplateGroup, TemplateKind, TemplateParameter, classify_sln_add,
-    command_line, effective_solution, group_templates, new_arguments, new_solution_arguments,
-    parse_template_cache, parse_template_table, pick_template, sln_add_arguments, split_parameters,
-    template_cache_path, validate_name,
+    command_line, command_path, display_path, effective_solution, group_templates, new_arguments,
+    new_gitignore_arguments, new_solution_arguments, parameter_label, parse_template_cache,
+    parse_template_table, pick_template, project_file_extension, restore_arguments,
+    sln_add_arguments, split_parameters, template_cache_path, validate_name,
 };
 use fs::Fs;
 use futures::{StreamExt as _, channel::mpsc::UnboundedSender, future::Shared};
 use gpui::{
-    Action as _, App, AppContext as _, AsyncWindowContext, Context, DismissEvent, Entity,
-    EventEmitter, FocusHandle, Focusable, IntoElement, PromptLevel, SharedString, Subscription,
-    Task, UniformListScrollHandle, WeakEntity, Window, actions, rems, uniform_list,
+    Action as _, App, AppContext as _, AsyncWindowContext, Context, DismissEvent, Div, Entity,
+    EventEmitter, FocusHandle, Focusable, IntoElement, KeystrokeEvent, PromptLevel, ScrollHandle,
+    SharedString, Stateful, Subscription, Task, UniformListScrollHandle, WeakEntity, Window,
+    actions, px, rems, transparent_black, uniform_list,
 };
 use project::Project;
 use serde::Deserialize;
 use ui::{
-    Button, ButtonStyle, Checkbox, ContextMenu, ContextMenuEntry, Disclosure, DocumentationSide,
-    DropdownMenu, DropdownStyle, IconPosition, ListItem, ListItemSpacing, Tooltip, prelude::*,
+    Button, ButtonSize, ButtonStyle, Checkbox, ContextMenu, ContextMenuEntry, Disclosure,
+    DocumentationSide, DropdownMenu, DropdownStyle, IconButton, IconPosition, ListItem,
+    ListItemSpacing, PopoverMenuHandle, Tooltip, WithScrollbar as _, prelude::*,
 };
 use ui_input::{ErasedEditorEvent, InputField};
 use util::ResultExt as _;
@@ -31,10 +35,7 @@ use workspace::{ModalView, OpenMode, Workspace, notifications::NotificationId};
 
 use crate::{
     build_output_pane::BuildOutputPane,
-    build_problems::{
-        BuildAction, BuildTarget, RunBuildAction, ToastAction, dismiss_toast, output_for_workspace,
-        show_toast,
-    },
+    build_problems::{ToastAction, dismiss_toast, output_for_workspace, show_toast},
     restore::roslyn_servers,
     solution_view::{active_dotnet_worktree, active_solution_worktree, stored_solution_file},
     test_runner::{DotnetInvocation, ProcessEvent, TestLauncher, project_environment},
@@ -73,6 +74,49 @@ const LANGUAGE_ENGLISH: (&str, &str) = ("DOTNET_CLI_UI_LANGUAGE", "en");
 const CLI_HOME_VARIABLE: &str = "DOTNET_CLI_HOME";
 const FRAMEWORK_PARAMETER: &str = "Framework";
 const TEMPLATE_LIST_ARGUMENTS: [&str; 3] = ["new", "list", "--columns-all"];
+const TARGET_CHECK_DELAY: Duration = Duration::from_millis(250);
+/// A description shorter than this also shows as muted text under its option.
+const SHORT_DESCRIPTION: usize = 80;
+const BUTTON_CANCEL: &str = "new-project-cancel";
+const BUTTON_CREATE: &str = "new-project-create";
+
+/// Tab order, top to bottom as drawn. The solution fields come before the project name in New
+/// Solution mode, which draws them in that order.
+const TAB_SEARCH: isize = 1;
+const TAB_FIRST_FIELD: isize = 2;
+const TAB_LOCATION: isize = 3;
+const TAB_FORMAT: isize = 4;
+const TAB_SAME_DIRECTORY: isize = 5;
+const TAB_GIT: isize = 6;
+const TAB_SOLUTION_PROJECT_NAME: isize = 7;
+const TAB_LANGUAGE: isize = 10;
+const TAB_FRAMEWORK: isize = 11;
+const TAB_PARAMETERS: isize = 20;
+const TAB_RESTORE: isize = 1000;
+const TAB_CANCEL: isize = 1001;
+const TAB_CREATE: isize = 1002;
+
+/// The tab stops of the option controls: the shown ones, the Advanced header, then the advanced
+/// ones.
+fn parameter_tab_index(form: &ParameterForm, name: &str) -> isize {
+    if let Some(position) = form
+        .shown
+        .iter()
+        .position(|parameter| parameter.name == name)
+    {
+        return TAB_PARAMETERS + position as isize;
+    }
+    let position = form
+        .advanced
+        .iter()
+        .position(|parameter| parameter.name == name)
+        .unwrap_or(0);
+    TAB_PARAMETERS + form.shown.len() as isize + 1 + position as isize
+}
+
+fn advanced_tab_index(form: &ParameterForm) -> isize {
+    TAB_PARAMETERS + form.shown.len() as isize
+}
 
 pub fn init(cx: &mut App) {
     cx.observe_new(|workspace: &mut Workspace, _, _| {
@@ -510,7 +554,7 @@ pub(crate) struct NewProjectModal {
     /// What the user chose for bool and choice parameters, by symbol name.
     pub(crate) values: HashMap<String, String>,
     pub(crate) text_inputs: HashMap<String, Entity<InputField>>,
-    advanced_open: bool,
+    pub(crate) advanced_open: bool,
     pub(crate) restore: bool,
     pub(crate) same_directory: bool,
     pub(crate) create_git: bool,
@@ -521,8 +565,15 @@ pub(crate) struct NewProjectModal {
     pub(crate) name_error: Option<SharedString>,
     pub(crate) solution_name_error: Option<SharedString>,
     pub(crate) target_error: Option<SharedString>,
+    /// The folder the project (New Project) or solution (New Solution) would create exists.
+    pub(crate) exists_error: Option<SharedString>,
     pub(crate) message: Option<SharedString>,
+    pub(crate) form_scroll: ScrollHandle,
+    root_focus: FocusHandle,
+    menu_handles: HashMap<SharedString, PopoverMenuHandle<ContextMenu>>,
+    focus_handles: HashMap<SharedString, FocusHandle>,
     creating: Option<Task<()>>,
+    _target_check: Option<Task<()>>,
     _load_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -549,12 +600,14 @@ impl NewProjectModal {
         let search = cx.new(|cx| {
             InputField::new(window, cx, "Search templates")
                 .start_icon(IconName::MagnifyingGlass)
-                .tab_index(1)
+                .tab_stop(true)
+                .tab_index(TAB_SEARCH)
         });
         let solution_name = cx.new(|cx| {
             InputField::new(window, cx, "Solution name")
                 .label("Solution name")
-                .tab_index(2)
+                .tab_stop(true)
+                .tab_index(TAB_FIRST_FIELD)
         });
         let name = cx.new(|cx| {
             InputField::new(window, cx, "Project name")
@@ -563,13 +616,19 @@ impl NewProjectModal {
                 } else {
                     "Name"
                 })
-                .tab_index(3)
+                .tab_stop(true)
+                .tab_index(if mode == Mode::Solution {
+                    TAB_SOLUTION_PROJECT_NAME
+                } else {
+                    TAB_FIRST_FIELD
+                })
         });
         let initial_location = location.to_string_lossy().into_owned();
         let location_field = cx.new(|cx| {
             InputField::new(window, cx, "Location")
                 .label("Location")
-                .tab_index(4)
+                .tab_stop(true)
+                .tab_index(TAB_LOCATION)
         });
         location_field.update(cx, |field, cx| {
             field.set_text(&initial_location, window, cx)
@@ -592,6 +651,12 @@ impl NewProjectModal {
                 cx,
             ));
         }
+
+        let weak = cx.weak_entity();
+        subscriptions.push(cx.intercept_keystrokes(move |event, window, cx| {
+            weak.update(cx, |this, cx| this.intercept_keystroke(event, window, cx))
+                .ok();
+        }));
 
         let mut this = Self {
             workspace,
@@ -625,8 +690,14 @@ impl NewProjectModal {
             name_error: None,
             solution_name_error: None,
             target_error: None,
+            exists_error: None,
             message: None,
+            form_scroll: ScrollHandle::new(),
+            root_focus: cx.focus_handle(),
+            menu_handles: HashMap::default(),
+            focus_handles: HashMap::default(),
             creating: None,
+            _target_check: None,
             _load_task: None,
             _subscriptions: subscriptions,
         };
@@ -670,6 +741,7 @@ impl NewProjectModal {
                 }
                 self.loading = Loading::Ready(Arc::new(loaded));
                 self.refresh_entries(window, cx);
+                self.schedule_target_check(window, cx);
             }
         }
         cx.notify();
@@ -702,8 +774,44 @@ impl NewProjectModal {
             self.target_error = None;
             self.message = None;
             self.revalidate(cx);
+            self.schedule_target_check(window, cx);
         }
         cx.notify();
+    }
+
+    /// The folder the run would create and its name: the project folder in New Project, the
+    /// solution folder in New Solution. `None` while the fields cannot name one.
+    fn target(&self, cx: &App) -> Option<(PathBuf, String)> {
+        let location = self.location_path(cx).ok()?;
+        let name = match self.mode {
+            Mode::Project { .. } => self.name.read(cx).text(cx),
+            Mode::Solution => self.solution_name.read(cx).text(cx),
+        };
+        validate_name(&name).ok()?;
+        Some((location.join(&name), name))
+    }
+
+    /// Looks for the target folder shortly after the last keystroke, through `Fs`, and shows the
+    /// problem under the name field the way a name error shows.
+    fn schedule_target_check(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((directory, name)) = self.target(cx) else {
+            self._target_check = None;
+            if self.exists_error.take().is_some() {
+                self.revalidate(cx);
+            }
+            return;
+        };
+        let fs = self.project.read(cx).fs().clone();
+        self._target_check = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(TARGET_CHECK_DELAY).await;
+            let exists = fs.metadata(&directory).await.ok().flatten().is_some();
+            this.update(cx, |this, cx| {
+                this.exists_error = exists.then(|| exists_message(&name));
+                this.revalidate(cx);
+                cx.notify();
+            })
+            .log_err();
+        }));
     }
 
     /// Rebuilds the visible list from the query and the language filter, keeping the selection
@@ -737,6 +845,9 @@ impl NewProjectModal {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.selected != entry {
+            self.form_scroll.set_offset(gpui::point(px(0.), px(0.)));
+        }
         self.selected = entry;
         if let Some(position) =
             entry.and_then(|entry| self.entries.iter().position(|e| *e == entry))
@@ -820,7 +931,7 @@ impl NewProjectModal {
             })
             .cloned()
             .collect();
-        for (offset, parameter) in parameters.into_iter().enumerate() {
+        for parameter in parameters {
             let label = parameter_label(&parameter);
             let placeholder = parameter
                 .default_value
@@ -832,10 +943,12 @@ impl NewProjectModal {
                 .cloned()
                 .or_else(|| parameter.default_value.clone())
                 .unwrap_or_default();
+            let tab_index = parameter_tab_index(&self.form, &parameter.name);
             let input = cx.new(|cx| {
                 InputField::new(window, cx, &placeholder)
                     .label(label)
-                    .tab_index(20 + offset as isize)
+                    .tab_stop(true)
+                    .tab_index(tab_index)
             });
             input.update(cx, |input, cx| input.set_text(&initial, window, cx));
             text_inputs.insert(parameter.name.clone(), input);
@@ -868,9 +981,17 @@ impl NewProjectModal {
             .then(|| validate_name(&solution_name).err())
             .flatten()
             .map(|error| SharedString::from(error.to_string()));
+        let exists = self.exists_error.clone();
+        let (name_exists, solution_exists) = match self.mode {
+            Mode::Project { .. } => (exists, None),
+            Mode::Solution => (None, exists),
+        };
         for (field, error) in [
-            (&self.name, self.name_error.clone()),
-            (&self.solution_name, self.solution_name_error.clone()),
+            (&self.name, self.name_error.clone().or(name_exists)),
+            (
+                &self.solution_name,
+                self.solution_name_error.clone().or(solution_exists),
+            ),
             (&self.location, self.target_error.clone()),
         ] {
             field.update(cx, |field, cx| field.set_error(error, cx));
@@ -915,6 +1036,21 @@ impl NewProjectModal {
     ) {
         self.language_filter = filter;
         self.refresh_entries(window, cx);
+        let Some(language) = filter.language() else {
+            return;
+        };
+        let has_language = self.selected_group().is_some_and(|(loaded, index)| {
+            loaded.groups.get(index).is_some_and(|group| {
+                group
+                    .languages
+                    .iter()
+                    .any(|candidate| candidate == language)
+            })
+        });
+        if has_language && self.language.as_deref() != Some(language) {
+            self.language = Some(language.to_string());
+            self.pick_template(window, cx);
+        }
     }
 
     fn move_selection(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
@@ -983,6 +1119,7 @@ impl NewProjectModal {
         &self,
         name: &str,
         output_directory: &Path,
+        working_directory: &Path,
         no_restore: bool,
         cx: &App,
     ) -> Result<Vec<String>, String> {
@@ -1018,7 +1155,7 @@ impl NewProjectModal {
             .as_deref()
             .filter(|framework| Some(*framework) != default_framework);
         let chosen = self.chosen_parameters(cx)?;
-        let output = output_directory.to_string_lossy();
+        let output = command_path(output_directory, working_directory);
         Ok(new_arguments(&NewArguments {
             short_name,
             name: Some(name),
@@ -1041,6 +1178,7 @@ impl NewProjectModal {
         }
         let location = self.location_path(cx)?;
         let name = self.name.read(cx).text(cx);
+        let language = self.language.as_deref();
         match &self.mode {
             Mode::Project {
                 solution,
@@ -1052,9 +1190,25 @@ impl NewProjectModal {
                     .ok_or_else(|| "The solution file has no directory.".to_string())?
                     .to_path_buf();
                 let output_directory = location.join(&name);
-                let arguments = self.project_arguments(&name, &output_directory, true, cx)?;
+                let arguments =
+                    self.project_arguments(&name, &output_directory, &working_directory, true, cx)?;
+                let expected_file =
+                    output_directory.join(format!("{name}.{}", project_file_extension(language)));
+                let mut commands = vec![arguments.clone()];
+                commands.push(sln_add_arguments(
+                    &command_path(solution, &working_directory),
+                    &command_path(&expected_file, &working_directory),
+                    placement.as_solution_placement(),
+                ));
+                if self.restore {
+                    commands.push(restore_arguments(&command_path(
+                        &expected_file,
+                        &working_directory,
+                    )));
+                }
                 Ok(Plan {
                     title: format!("New project {name}"),
+                    base: working_directory.clone(),
                     solution: None,
                     git_init: None,
                     project: Some(ProjectStep {
@@ -1064,10 +1218,11 @@ impl NewProjectModal {
                         output_directory,
                         solution: solution.clone(),
                         placement: placement.clone(),
-                        restore_with_language_server: self.restore,
+                        restore: self.restore,
                         notify_language_server: true,
                     }),
                     open: None,
+                    commands: command_lines(commands),
                 })
             }
             Mode::Solution => {
@@ -1080,12 +1235,13 @@ impl NewProjectModal {
                     arguments: new_solution_arguments(
                         &solution_name,
                         self.format,
-                        &solution_directory.to_string_lossy(),
+                        &command_path(&solution_directory, &location),
                     ),
                     working_directory: location,
                     directory: solution_directory.clone(),
                     file: solution_file.clone(),
                 };
+                let mut commands = vec![solution_step.arguments.clone()];
                 let project = if self.has_project() {
                     validate_name(&name).map_err(|error| error.to_string())?;
                     let output_directory = if self.same_directory {
@@ -1093,8 +1249,21 @@ impl NewProjectModal {
                     } else {
                         solution_directory.join(&name)
                     };
-                    let arguments =
-                        self.project_arguments(&name, &output_directory, !self.restore, cx)?;
+                    let arguments = self.project_arguments(
+                        &name,
+                        &output_directory,
+                        &solution_directory,
+                        !self.restore,
+                        cx,
+                    )?;
+                    let expected_file = output_directory
+                        .join(format!("{name}.{}", project_file_extension(language)));
+                    commands.push(arguments.clone());
+                    commands.push(sln_add_arguments(
+                        &command_path(&solution_file, &solution_directory),
+                        &command_path(&expected_file, &solution_directory),
+                        SolutionPlacement::Default,
+                    ));
                     Some(ProjectStep {
                         name,
                         arguments,
@@ -1102,35 +1271,53 @@ impl NewProjectModal {
                         output_directory,
                         solution: solution_file,
                         placement: Placement::Default,
-                        restore_with_language_server: false,
+                        restore: false,
                         notify_language_server: false,
                     })
                 } else {
                     None
                 };
+                let git = self.create_git;
+                let mut lines = command_lines(commands);
+                if git {
+                    lines.insert(1, command_line("dotnet", &[], &new_gitignore_arguments()));
+                    lines.insert(2, "git init".to_string());
+                }
                 Ok(Plan {
                     title: format!("New solution {solution_name}"),
-                    git_init: self.create_git.then(|| solution_directory.clone()),
+                    base: solution_directory.clone(),
+                    git_init: git.then(|| solution_directory.clone()),
                     open: Some(solution_directory),
                     solution: Some(solution_step),
                     project,
+                    commands: lines,
                 })
             }
         }
     }
 
-    /// The command the dialog shows at the bottom, and where its result lands.
-    fn preview(&self, cx: &App) -> Option<(String, String)> {
+    /// What the dialog shows at the bottom: every command the run starts, one per line, and the
+    /// full text for the tooltip.
+    fn preview(&self, cx: &App) -> Option<Preview> {
         let plan = self.plan(cx).ok()?;
-        let (arguments, path) = match (&plan.project, &plan.solution) {
-            (Some(project), _) => (&project.arguments, &project.output_directory),
-            (None, Some(solution)) => (&solution.arguments, &solution.directory),
+        if plan.commands.is_empty() {
+            return None;
+        }
+        let output = match (&plan.project, &plan.solution) {
+            (Some(project), _) => project.output_directory.clone(),
+            (None, Some(solution)) => solution.directory.clone(),
             (None, None) => return None,
         };
-        Some((
-            command_line("dotnet", &[], arguments),
-            path.to_string_lossy().into_owned(),
-        ))
+        let tooltip = format!(
+            "{}\nin {}\nCreates {}",
+            plan.commands.join("\n"),
+            plan.base.display(),
+            output.display()
+        );
+        Some(Preview {
+            lines: plan.commands,
+            tooltip: tooltip.into(),
+        })
     }
 
     // -----------------------------------------------------------------------------------------
@@ -1156,8 +1343,13 @@ impl NewProjectModal {
             this.update_in(cx, |this, window, cx| {
                 this.creating = None;
                 match problem {
-                    Some(problem) => {
+                    Some(Precheck::Location(problem)) => {
                         this.target_error = Some(problem.into());
+                        this.revalidate(cx);
+                        cx.notify();
+                    }
+                    Some(Precheck::Exists(name)) => {
+                        this.exists_error = Some(exists_message(&name));
                         this.revalidate(cx);
                         cx.notify();
                     }
@@ -1177,20 +1369,58 @@ impl NewProjectModal {
         }));
     }
 
+    /// Enter creates from a text field. On a button, checkbox or dropdown it is left to that
+    /// control, which treats Enter as a click.
     fn confirm(&mut self, _: &menu::Confirm, window: &mut Window, cx: &mut Context<Self>) {
-        self.create(window, cx);
+        let in_text_field = [
+            &self.search,
+            &self.name,
+            &self.solution_name,
+            &self.location,
+        ]
+        .into_iter()
+        .chain(self.text_inputs.values())
+        .any(|field| field.focus_handle(cx).is_focused(window));
+        if in_text_field {
+            self.create(window, cx);
+        } else {
+            cx.propagate();
+        }
     }
 
     fn cancel(&mut self, _: &menu::Cancel, _: &mut Window, cx: &mut Context<Self>) {
         cx.emit(DismissEvent);
     }
 
-    fn select_next(&mut self, _: &menu::SelectNext, window: &mut Window, cx: &mut Context<Self>) {
-        if self.search.focus_handle(cx).is_focused(window) {
-            self.move_selection(1, window, cx);
+    /// Whether the window's focus is somewhere in this dialog: the tab stops of the workspace
+    /// behind it are in the same order, so Tab must not run off the end into them.
+    fn focus_is_inside(&self, window: &Window, cx: &App) -> bool {
+        self.root_focus.contains_focused(window, cx)
+    }
+
+    fn move_focus(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if forward {
+            window.focus_next(cx);
+            if !self.focus_is_inside(window, cx) {
+                self.search.focus_handle(cx).focus(window, cx);
+            }
         } else {
-            cx.propagate();
+            window.focus_prev(cx);
+            if !self.focus_is_inside(window, cx) {
+                let last = if self.can_create() {
+                    BUTTON_CREATE
+                } else {
+                    BUTTON_CANCEL
+                };
+                if let Some(handle) = self.focus_handles.get(last) {
+                    handle.focus(window, cx);
+                }
+            }
         }
+    }
+
+    fn select_next(&mut self, _: &menu::SelectNext, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_focus(true, window, cx);
     }
 
     fn select_previous(
@@ -1199,11 +1429,48 @@ impl NewProjectModal {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.search.focus_handle(cx).is_focused(window) {
-            self.move_selection(-1, window, cx);
-        } else {
-            cx.propagate();
+        self.move_focus(false, window, cx);
+    }
+
+    /// Tab and Down are both `menu::SelectNext` in the keymap, and keymap contexts cannot tell
+    /// them apart, so the dialog reads the keystroke before an action is chosen: Tab and
+    /// Shift-Tab move focus, Up and Down move the template selection while the search box is
+    /// focused. Anything inside an open dropdown is left alone.
+    fn intercept_keystroke(
+        &mut self,
+        event: &KeystrokeEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let modifiers = &event.keystroke.modifiers;
+        if modifiers.control || modifiers.alt || modifiers.platform || modifiers.function {
+            return;
         }
+        if !self.focus_is_inside(window, cx)
+            || event
+                .context_stack
+                .iter()
+                .any(|context| context.contains("menu"))
+        {
+            return;
+        }
+        let in_search = self.search.focus_handle(cx).is_focused(window);
+        match (event.keystroke.key.as_str(), modifiers.shift) {
+            ("tab", shift) => self.move_focus(!shift, window, cx),
+            ("down", false) if in_search => self.move_selection(1, window, cx),
+            ("up", false) if in_search => self.move_selection(-1, window, cx),
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    fn can_create(&self) -> bool {
+        self.loaded_templates().is_some()
+            && self.creating.is_none()
+            && self.name_error.is_none()
+            && self.solution_name_error.is_none()
+            && self.exists_error.is_none()
+            && self.target_error.is_none()
     }
 
     fn browse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1265,6 +1532,18 @@ impl NewProjectModal {
         }
     }
 
+    pub(crate) fn preview_tooltip(&self, cx: &App) -> Option<String> {
+        self.preview(cx).map(|preview| preview.tooltip.to_string())
+    }
+
+    pub(crate) fn menu_handle_named(&self, key: &str) -> Option<PopoverMenuHandle<ContextMenu>> {
+        self.menu_handles.get(key).cloned()
+    }
+
+    pub(crate) fn focus_handle_named(&self, key: &str) -> Option<FocusHandle> {
+        self.focus_handles.get(key).cloned()
+    }
+
     pub(crate) fn frameworks(&self) -> Vec<String> {
         self.selected_group()
             .and_then(|(loaded, index)| {
@@ -1285,49 +1564,53 @@ fn group_matches_text(haystack: &str, query: &str) -> bool {
         .all(|word| haystack.contains(word))
 }
 
-fn parameter_label(parameter: &TemplateParameter) -> String {
-    if parameter.display_name.is_empty() {
-        parameter.name.clone()
-    } else {
-        parameter.display_name.clone()
-    }
+fn command_lines(commands: Vec<Vec<String>>) -> Vec<String> {
+    commands
+        .iter()
+        .map(|arguments| command_line("dotnet", &[], arguments))
+        .collect()
+}
+
+fn exists_message(name: &str) -> SharedString {
+    format!("A folder named '{name}' already exists here.").into()
+}
+
+enum Precheck {
+    /// The folder the solution is created in is missing.
+    Location(String),
+    /// The folder to create exists; carries its name.
+    Exists(String),
 }
 
 /// What must hold before anything runs: nothing is overwritten, and the folder the solution is
 /// created in exists.
-async fn precheck(fs: &Arc<dyn Fs>, plan: &Plan) -> Option<String> {
+async fn precheck(fs: &Arc<dyn Fs>, plan: &Plan) -> Option<Precheck> {
     if let Some(solution) = &plan.solution {
         if !fs.is_dir(&solution.working_directory).await {
-            return Some(format!(
+            return Some(Precheck::Location(format!(
                 "{} does not exist.",
                 solution.working_directory.display()
-            ));
+            )));
         }
-        if fs
+        return fs
             .metadata(&solution.directory)
             .await
             .ok()
             .flatten()
-            .is_some()
-        {
-            return Some(format!(
-                "{} already exists. Choose another name or location.",
-                solution.directory.display()
-            ));
-        }
-        return None;
+            .map(|_| Precheck::Exists(folder_name(&solution.directory)));
     }
     let project = plan.project.as_ref()?;
     fs.metadata(&project.output_directory)
         .await
         .ok()
         .flatten()
-        .map(|_| {
-            format!(
-                "{} already exists. Choose another name or location.",
-                project.output_directory.display()
-            )
-        })
+        .map(|_| Precheck::Exists(folder_name(&project.output_directory)))
+}
+
+fn folder_name(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1353,18 +1636,28 @@ pub(crate) struct ProjectStep {
     pub(crate) output_directory: PathBuf,
     pub(crate) solution: PathBuf,
     placement: Placement,
-    restore_with_language_server: bool,
+    /// Run `dotnet restore` on the project after it is in the solution.
+    restore: bool,
     notify_language_server: bool,
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct Plan {
     title: String,
+    /// The solution directory: messages show paths relative to it.
+    base: PathBuf,
     pub(crate) solution: Option<SolutionStep>,
     git_init: Option<PathBuf>,
     pub(crate) project: Option<ProjectStep>,
     /// The solution folder to offer to open when everything worked.
     open: Option<PathBuf>,
+    /// The commands the run starts, as the dialog previews them.
+    pub(crate) commands: Vec<String>,
+}
+
+struct Preview {
+    lines: Vec<String>,
+    tooltip: SharedString,
 }
 
 #[derive(Default)]
@@ -1397,6 +1690,8 @@ enum StepEnd {
 
 enum Outcome {
     Done(String),
+    /// Created, with a step after it that failed.
+    DoneWithProblem(String),
     Failed(String),
     Stopped(String),
 }
@@ -1535,6 +1830,10 @@ impl Run {
         }
     }
 
+    fn shown(&self, path: &Path) -> String {
+        display_path(path, Some(&self.plan.base), paths::home_dir())
+    }
+
     async fn execute(&self, cx: &mut AsyncWindowContext) -> Outcome {
         let mut git_note = None;
         if let Some(solution) = &self.plan.solution {
@@ -1554,22 +1853,23 @@ impl Run {
                 StepEnd::Stopped => {
                     return Outcome::Stopped(format!(
                         "Stopped. {} may be partly created.",
-                        solution.directory.display()
+                        self.shown(&solution.directory)
                     ));
                 }
             }
             if let Some(directory) = &self.plan.git_init {
-                git_note = self.git_init(directory, cx).await.err();
+                git_note = self.git_setup(directory, cx).await;
             }
         }
         let Some(project) = &self.plan.project else {
-            let solution = self.plan.solution.as_ref();
-            let message = format!(
-                "Created the solution {}.",
-                solution
-                    .map(|solution| solution.file.display().to_string())
-                    .unwrap_or_default()
-            );
+            let message = match &self.plan.solution {
+                Some(solution) => format!(
+                    "Created solution {}.\n{}",
+                    solution_name(solution),
+                    self.shown(&solution.directory)
+                ),
+                None => String::new(),
+            };
             return Outcome::Done(with_note(message, git_note));
         };
         let solution_left = self
@@ -1577,7 +1877,7 @@ impl Run {
             .solution
             .as_ref()
             .map_or(String::new(), |solution| {
-                format!(" The solution {} was created.", solution.file.display())
+                format!(" The solution {} was created.", solution_name(solution))
             });
         match self
             .step(project.arguments.clone(), &project.working_directory, cx)
@@ -1595,7 +1895,7 @@ impl Run {
             StepEnd::Stopped => {
                 return Outcome::Stopped(format!(
                     "Stopped. {} may be partly created and was not added to the solution.{solution_left}",
-                    project.output_directory.display()
+                    self.shown(&project.output_directory)
                 ));
             }
         }
@@ -1604,19 +1904,19 @@ impl Run {
         else {
             return Outcome::Failed(format!(
                 "dotnet new finished, but no project file was found in {}. Nothing was added to the solution.{solution_left}",
-                project.output_directory.display()
+                self.shown(&project.output_directory)
             ));
         };
         let arguments = sln_add_arguments(
-            &project.solution.to_string_lossy(),
-            &project_file.to_string_lossy(),
+            &command_path(&project.solution, &project.working_directory),
+            &command_path(&project_file, &project.working_directory),
             project.placement.as_solution_placement(),
         );
         let not_in_solution = |detail: &str| {
             format!(
                 "The project exists on disk at {} but is not in the solution {}.{detail}",
-                project_file.display(),
-                project.solution.display()
+                self.shown(&project_file),
+                self.shown(&project.solution)
             )
         };
         match self.step(arguments, &project.working_directory, cx).await {
@@ -1643,6 +1943,30 @@ impl Run {
                 return Outcome::Stopped(format!("Stopped. {}", not_in_solution("")));
             }
         }
+        let mut restore_problem = None;
+        if project.restore {
+            let arguments =
+                restore_arguments(&command_path(&project_file, &project.working_directory));
+            match self.step(arguments, &project.working_directory, cx).await {
+                StepEnd::Exited { code: 0, .. } => {}
+                StepEnd::Exited { code, lines } => {
+                    restore_problem = Some(
+                        last_error_line(&lines)
+                            .unwrap_or_else(|| format!("dotnet restore exited with code {code}")),
+                    );
+                }
+                StepEnd::FailedToStart(error) => {
+                    restore_problem = Some(format!("Could not start dotnet: {error}"));
+                }
+                StepEnd::Stopped => {
+                    return Outcome::Stopped(format!(
+                        "Stopped. The project {} was created and added to {}; restore did not finish.",
+                        project.name,
+                        self.shown(&project.solution)
+                    ));
+                }
+            }
+        }
         if project.notify_language_server {
             let project_entity = self.project.clone();
             let solution = project.solution.clone();
@@ -1652,32 +1976,49 @@ impl Run {
             })
             .log_err();
         }
-        if project.restore_with_language_server {
-            let target = BuildTarget::Project(project_file.clone());
-            cx.update(|window, cx| {
-                window.dispatch_action(
-                    Box::new(RunBuildAction {
-                        action: BuildAction::Restore,
-                        target,
-                    }),
-                    cx,
-                );
-            })
-            .log_err();
-        }
         let message = match &self.plan.solution {
             Some(solution) => format!(
-                "Created the solution {} with the project {}.",
-                solution.file.display(),
-                project_file.display()
+                "Created solution {} with the project {}.\n{}",
+                solution_name(solution),
+                project.name,
+                self.shown(&solution.directory)
             ),
             None => format!(
-                "Created the project {} and added it to {}.",
-                project_file.display(),
-                project.solution.display()
+                "Created project {}.\n{} added to {}.",
+                project.name,
+                self.shown(&project_file),
+                self.shown(&project.solution)
             ),
         };
-        Outcome::Done(with_note(message, git_note))
+        match restore_problem {
+            Some(problem) => Outcome::DoneWithProblem(with_note(
+                format!(
+                    "Project {} was created and added, but restore failed.\n{problem}",
+                    project.name
+                ),
+                git_note,
+            )),
+            None => Outcome::Done(with_note(message, git_note)),
+        }
+    }
+
+    /// `dotnet new gitignore`, then `git init`, in the solution directory. The first problem is
+    /// the note; the solution counts as created either way.
+    async fn git_setup(&self, directory: &Path, cx: &mut AsyncWindowContext) -> Option<String> {
+        let ignore = match self.step(new_gitignore_arguments(), directory, cx).await {
+            StepEnd::Exited { code: 0, .. } => None,
+            StepEnd::Exited { code, lines } => Some(format!(
+                ".gitignore was not written: {}",
+                last_error_line(&lines).unwrap_or_else(|| format!("exit code {code}"))
+            )),
+            StepEnd::FailedToStart(error) => Some(format!(".gitignore was not written: {error}")),
+            StepEnd::Stopped => return Some("Stopped before git init.".to_string()),
+        };
+        let init = self.git_init(directory, cx).await.err();
+        match (ignore, init) {
+            (Some(ignore), Some(init)) => Some(format!("{ignore} {init}")),
+            (note, None) | (None, note) => note,
+        }
     }
 
     async fn git_init(&self, directory: &Path, cx: &mut AsyncWindowContext) -> Result<(), String> {
@@ -1704,9 +2045,10 @@ impl Run {
     }
 
     async fn finish(&self, outcome: Outcome, cx: &mut AsyncWindowContext) {
-        let (message, succeeded) = match &outcome {
-            Outcome::Done(message) => (message.clone(), true),
-            Outcome::Failed(message) | Outcome::Stopped(message) => (message.clone(), false),
+        let (message, succeeded, created) = match &outcome {
+            Outcome::Done(message) => (message.clone(), true, true),
+            Outcome::DoneWithProblem(message) => (message.clone(), false, true),
+            Outcome::Failed(message) | Outcome::Stopped(message) => (message.clone(), false, false),
         };
         let workspace = self.workspace.clone();
         let output = self.output.clone();
@@ -1729,7 +2071,7 @@ impl Run {
             );
         })
         .log_err();
-        if let (true, Some(directory)) = (succeeded, &self.plan.open) {
+        if let (true, Some(directory)) = (created, &self.plan.open) {
             self.offer_to_open(directory, cx).await;
         }
     }
@@ -1742,7 +2084,7 @@ impl Run {
         let answer = cx.prompt(
             PromptLevel::Info,
             &format!("Open {name}?"),
-            Some(&directory.to_string_lossy()),
+            Some(&display_path(directory, None, paths::home_dir())),
             &["Add to this window", "Open in new window", "Don't open"],
         );
         let Ok(choice) = answer.await else { return };
@@ -1777,6 +2119,25 @@ impl Run {
             _ => {}
         }
     }
+}
+
+fn solution_name(solution: &SolutionStep) -> String {
+    solution
+        .file
+        .file_stem()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// The last line that reports an error, else the last line with text.
+fn last_error_line(lines: &[String]) -> Option<String> {
+    lines
+        .iter()
+        .rev()
+        .map(|line| line.trim())
+        .find(|line| line.to_lowercase().contains("error"))
+        .or_else(|| last_line(lines))
+        .map(str::to_string)
 }
 
 fn with_note(message: String, note: Option<String>) -> String {
@@ -1843,7 +2204,7 @@ pub(crate) fn notify_language_server(
 // ---------------------------------------------------------------------------------------------
 
 impl NewProjectModal {
-    fn render_list(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn render_list(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         match &self.loading {
             Loading::Loading => {
                 return h_flex()
@@ -1877,70 +2238,78 @@ impl NewProjectModal {
                 .child(Label::new("No templates match.").color(Color::Muted))
                 .into_any_element();
         }
-        uniform_list(
-            "new-project-templates",
-            self.entries.len(),
-            cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-                let Some(loaded) = this.loaded_templates().cloned() else {
-                    return Vec::new();
-                };
-                range
-                    .filter_map(|position| {
-                        let entry = *this.entries.get(position)?;
-                        let selected = this.selected == Some(entry);
-                        let (title, subtitle, detail) = match entry {
-                            Entry::EmptySolution => (
-                                "Empty solution".to_string(),
-                                String::new(),
-                                "No project".to_string(),
-                            ),
-                            Entry::Group(index) => {
-                                let group = loaded.groups.get(index)?;
-                                (
-                                    group.name.clone(),
-                                    group.short_names.join(", "),
-                                    group.classifications.join(" / "),
-                                )
-                            }
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .child(
+                uniform_list(
+                    "new-project-templates",
+                    self.entries.len(),
+                    cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                        let Some(loaded) = this.loaded_templates().cloned() else {
+                            return Vec::new();
                         };
-                        Some(
-                            ListItem::new(("new-project-template", position))
-                                .inset(true)
-                                .spacing(ListItemSpacing::Sparse)
-                                .toggle_state(selected)
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.select_entry(Some(entry), window, cx);
-                                }))
-                                .child(
-                                    v_flex()
-                                        .w_full()
+                        range
+                            .filter_map(|position| {
+                                let entry = *this.entries.get(position)?;
+                                let selected = this.selected == Some(entry);
+                                let (title, subtitle, detail) = match entry {
+                                    Entry::EmptySolution => (
+                                        "Empty solution".to_string(),
+                                        String::new(),
+                                        "No project".to_string(),
+                                    ),
+                                    Entry::Group(index) => {
+                                        let group = loaded.groups.get(index)?;
+                                        (
+                                            group.name.clone(),
+                                            group.short_names.join(", "),
+                                            group.classifications.join(" / "),
+                                        )
+                                    }
+                                };
+                                let full_name = title.clone();
+                                Some(
+                                    ListItem::new(("new-project-template", position))
+                                        .inset(true)
+                                        .spacing(ListItemSpacing::Sparse)
+                                        .toggle_state(selected)
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.select_entry(Some(entry), window, cx);
+                                        }))
                                         .child(
-                                            h_flex()
-                                                .gap_2()
+                                            v_flex()
+                                                .id(("new-project-template-text", position))
+                                                .w_full()
+                                                .min_w_0()
+                                                .overflow_hidden()
+                                                .tooltip(Tooltip::text(full_name))
                                                 .child(Label::new(title).truncate())
                                                 .child(
                                                     Label::new(subtitle)
                                                         .size(LabelSize::XSmall)
                                                         .color(Color::Muted)
                                                         .truncate(),
+                                                )
+                                                .child(
+                                                    Label::new(detail)
+                                                        .size(LabelSize::XSmall)
+                                                        .color(Color::Muted)
+                                                        .truncate(),
                                                 ),
-                                        )
-                                        .child(
-                                            Label::new(detail)
-                                                .size(LabelSize::XSmall)
-                                                .color(Color::Muted)
-                                                .truncate(),
                                         ),
-                                ),
-                        )
-                    })
-                    .collect()
-            }),
-        )
-        .track_scroll(&self.scroll_handle)
-        .flex_1()
-        .min_h_0()
-        .into_any_element()
+                                )
+                            })
+                            .collect()
+                    }),
+                )
+                .track_scroll(&self.scroll_handle)
+                .size_full(),
+            )
+            .vertical_scrollbar_for(&self.scroll_handle, window, cx)
+            .into_any_element()
     }
 
     fn language_filter_menu(&self, window: &mut Window, cx: &mut Context<Self>) -> DropdownMenu {
@@ -1967,11 +2336,10 @@ impl NewProjectModal {
             }),
         )
         .style(DropdownStyle::Outlined)
-        .full_width(true)
     }
 
     fn choice_menu(
-        &self,
+        &mut self,
         id: impl Into<SharedString>,
         current: SharedString,
         choices: Vec<(String, String, String)>,
@@ -1982,8 +2350,10 @@ impl NewProjectModal {
         cx: &mut Context<Self>,
     ) -> DropdownMenu {
         let weak = cx.weak_entity();
+        let id = id.into();
+        let handle = self.menu_handles.entry(id.clone()).or_default().clone();
         DropdownMenu::new(
-            id.into(),
+            id,
             current,
             ContextMenu::build(window, cx, move |mut menu, _, _| {
                 for (value, label, description) in choices {
@@ -2014,7 +2384,7 @@ impl NewProjectModal {
             }),
         )
         .style(DropdownStyle::Outlined)
-        .full_width(true)
+        .handle(handle)
         .tab_index(tab_index)
     }
 
@@ -2022,14 +2392,93 @@ impl NewProjectModal {
         v_flex()
             .w_full()
             .gap_1()
+            .items_start()
             .child(Label::new(label.into()).size(LabelSize::Small))
             .child(control)
     }
 
+    /// The tab stop that `render` wraps around a control that is not focusable by itself.
+    fn focus_handle_for(
+        &mut self,
+        key: impl Into<SharedString>,
+        tab_index: isize,
+        cx: &mut Context<Self>,
+    ) -> FocusHandle {
+        self.focus_handles
+            .entry(key.into())
+            .or_insert_with(|| cx.focus_handle())
+            .clone()
+            .tab_index(tab_index)
+            .tab_stop(true)
+    }
+
+    fn focusable_row(
+        &mut self,
+        id: impl Into<SharedString>,
+        tab_index: isize,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let id = id.into();
+        let handle = self.focus_handle_for(id.clone(), tab_index, cx);
+        let focus_color = cx.theme().colors().border_focused;
+        div()
+            .id(id)
+            .track_focus(&handle)
+            .rounded_sm()
+            .border_1()
+            .border_color(transparent_black())
+            .focus_visible(move |style| style.border_color(focus_color))
+            .cursor_pointer()
+    }
+
+    /// A stock checkbox in a row that Tab reaches; a click, Space or Enter-as-click toggles it.
+    fn checkbox_row(
+        &mut self,
+        id: impl Into<SharedString>,
+        tab_index: isize,
+        checked: bool,
+        label: impl Into<SharedString>,
+        description: Option<String>,
+        on_toggle: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let id = id.into();
+        let short = description
+            .clone()
+            .filter(|description| description.chars().count() < SHORT_DESCRIPTION);
+        self.focusable_row(id.clone(), tab_index, cx)
+            .on_click(cx.listener(move |this, _, window, cx| on_toggle(this, window, cx)))
+            .child(
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .child(
+                        Checkbox::new(
+                            SharedString::from(format!("{id}-box")),
+                            ToggleState::from(checked),
+                        )
+                        .label(label),
+                    )
+                    .when_some(short, |this, short| {
+                        this.child(
+                            div().pl(rems(1.75)).child(
+                                Label::new(short)
+                                    .size(LabelSize::XSmall)
+                                    .color(Color::Muted),
+                            ),
+                        )
+                    }),
+            )
+            .when_some(description, |this, description| {
+                this.tooltip(Tooltip::text(description))
+            })
+            .into_any_element()
+    }
+
     fn render_parameter(
-        &self,
+        &mut self,
         parameter: &TemplateParameter,
-        offset: isize,
+        tab_index: isize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
@@ -2043,21 +2492,19 @@ impl NewProjectModal {
                     .get(&name)
                     .or(parameter.default_value.as_ref())
                     .is_some_and(|value| value.eq_ignore_ascii_case("true"));
-                let weak = cx.weak_entity();
-                let mut checkbox = Checkbox::new(
-                    SharedString::from(format!("new-project-parameter-{name}")),
-                    ToggleState::from(current),
+                let toggled = name.clone();
+                self.checkbox_row(
+                    format!("new-project-parameter-{name}"),
+                    tab_index,
+                    current,
+                    label,
+                    (!description.is_empty()).then_some(description),
+                    move |this, _, cx| {
+                        let value = if current { "false" } else { "true" };
+                        this.set_value(&toggled, value, cx);
+                    },
+                    cx,
                 )
-                .label(label)
-                .on_click(move |state, _, cx| {
-                    let value = if state.selected() { "true" } else { "false" };
-                    weak.update(cx, |this, cx| this.set_value(&name, value, cx))
-                        .ok();
-                });
-                if !description.is_empty() {
-                    checkbox = checkbox.tooltip(Tooltip::text(description));
-                }
-                checkbox.into_any_element()
             }
             ParameterKind::Choice => {
                 let selected = self
@@ -2090,11 +2537,29 @@ impl NewProjectModal {
                     choices,
                     selected,
                     move |this, value, _, cx| this.set_value(&parameter_name, &value, cx),
-                    10 + offset,
+                    tab_index,
                     window,
                     cx,
                 );
-                Self::labelled(label, menu).into_any_element()
+                let short = (!description.is_empty()
+                    && description.chars().count() < SHORT_DESCRIPTION)
+                    .then(|| description.clone());
+                v_flex()
+                    .id(SharedString::from(format!("new-project-choice-{name}")))
+                    .w_full()
+                    .gap_1()
+                    .when(!description.is_empty(), |this| {
+                        this.tooltip(Tooltip::text(description.clone()))
+                    })
+                    .child(Self::labelled(label, menu))
+                    .when_some(short, |this, short| {
+                        this.child(
+                            Label::new(short)
+                                .size(LabelSize::XSmall)
+                                .color(Color::Muted),
+                        )
+                    })
+                    .into_any_element()
             }
             ParameterKind::Text | ParameterKind::Integer => match self.text_inputs.get(&name) {
                 Some(input) => input.clone().into_any_element(),
@@ -2127,7 +2592,7 @@ impl NewProjectModal {
                 choices,
                 self.language.clone(),
                 |this, language, window, cx| this.choose_language(language, window, cx),
-                5,
+                TAB_LANGUAGE,
                 window,
                 cx,
             );
@@ -2145,46 +2610,46 @@ impl NewProjectModal {
                 choices,
                 self.framework.clone(),
                 |this, framework, window, cx| this.choose_framework(framework, window, cx),
-                6,
+                TAB_FRAMEWORK,
                 window,
                 cx,
             );
             elements.push(Self::labelled("Framework", menu).into_any_element());
         }
         let shown = self.form.shown.clone();
-        for (offset, parameter) in shown.iter().enumerate() {
-            elements.push(self.render_parameter(parameter, offset as isize, window, cx));
+        for parameter in &shown {
+            let tab_index = parameter_tab_index(&self.form, &parameter.name);
+            elements.push(self.render_parameter(parameter, tab_index, window, cx));
         }
         if !self.form.advanced.is_empty() {
             let advanced = self.form.advanced.clone();
             let open = self.advanced_open;
+            let hover = cx.theme().colors().element_hover;
+            let tab_index = advanced_tab_index(&self.form);
             elements.push(
-                h_flex()
-                    .gap_1()
+                self.focusable_row("new-project-advanced", tab_index, cx)
+                    .hover(move |style| style.bg(hover))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.advanced_open = !this.advanced_open;
+                        cx.notify();
+                    }))
                     .child(
-                        Disclosure::new("new-project-advanced", open).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.advanced_open = !this.advanced_open;
-                                cx.notify();
-                            },
-                        )),
-                    )
-                    .child(
-                        Label::new("Advanced")
-                            .size(LabelSize::Small)
-                            .color(Color::Muted),
+                        h_flex()
+                            .gap_1()
+                            .px_1()
+                            .child(Disclosure::new("new-project-advanced-chevron", open))
+                            .child(
+                                Label::new("Advanced")
+                                    .size(LabelSize::Small)
+                                    .color(Color::Muted),
+                            ),
                     )
                     .into_any_element(),
             );
             if open {
-                let base = shown.len() as isize;
-                for (offset, parameter) in advanced.iter().enumerate() {
-                    elements.push(self.render_parameter(
-                        parameter,
-                        base + offset as isize,
-                        window,
-                        cx,
-                    ));
+                for parameter in &advanced {
+                    let tab_index = parameter_tab_index(&self.form, &parameter.name);
+                    elements.push(self.render_parameter(parameter, tab_index, window, cx));
                 }
             }
         }
@@ -2192,7 +2657,7 @@ impl NewProjectModal {
     }
 
     fn render_form(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let mut form = v_flex().tab_group().gap_3().p_3().w_full();
+        let mut form = v_flex().gap_3().p_3().w_full().min_w_0();
         let title = match (&self.mode, self.selected) {
             (_, Some(Entry::EmptySolution)) => Some(("Empty solution".to_string(), String::new())),
             (_, Some(Entry::Group(index))) => self
@@ -2204,6 +2669,8 @@ impl NewProjectModal {
         if let Some((name, description)) = title {
             form = form.child(
                 v_flex()
+                    .w_full()
+                    .min_w_0()
                     .gap_0p5()
                     .child(Label::new(name).size(LabelSize::Large))
                     .when(!description.is_empty(), |this| {
@@ -2230,22 +2697,29 @@ impl NewProjectModal {
         if self.mode == Mode::Solution {
             form = form.child(self.solution_name.clone());
         }
-        let location = |cx: &mut Context<Self>| {
+        let location = |this: &Self, cx: &mut Context<Self>| {
             h_flex()
                 .w_full()
                 .gap_1()
-                .items_end()
-                .child(div().flex_1().child(self.location.clone()))
-                .when(self.mode == Mode::Solution, |this| {
-                    this.child(
-                        Button::new("new-project-browse", "...")
-                            .style(ButtonStyle::Subtle)
-                            .on_click(cx.listener(|this, _, window, cx| this.browse(window, cx))),
+                .items_start()
+                .child(div().flex_1().min_w_0().child(this.location.clone()))
+                .when(this.mode == Mode::Solution, |row| {
+                    row.child(
+                        div().mt(rems(1.5)).child(
+                            IconButton::new("new-project-browse", IconName::Folder)
+                                .icon_size(IconSize::Small)
+                                .size(ButtonSize::Large)
+                                .style(ButtonStyle::Subtle)
+                                .tooltip(Tooltip::text("Choose folder…"))
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.browse(window, cx)),
+                                ),
+                        ),
                     )
                 })
         };
         if self.mode == Mode::Solution {
-            form = form.child(location(cx));
+            form = form.child(location(self, cx));
             let current = SharedString::from(self.format.as_str());
             let menu = self.choice_menu(
                 "new-project-format",
@@ -2268,53 +2742,91 @@ impl NewProjectModal {
                     };
                     cx.notify();
                 },
-                7,
+                TAB_FORMAT,
                 window,
                 cx,
             );
             form = form.child(Self::labelled("Format", menu));
             if self.has_project() {
-                form = form.child(
-                    Checkbox::new(
-                        "new-project-same-directory",
-                        ToggleState::from(self.same_directory),
-                    )
-                    .label("Put solution and project in the same directory")
-                    .on_click(cx.listener(
-                        |this, state: &ToggleState, _, cx| {
-                            this.same_directory = state.selected();
-                            cx.notify();
-                        },
-                    )),
-                );
-            }
-            form = form.child(
-                Checkbox::new("new-project-git", ToggleState::from(self.create_git))
-                    .label("Create Git repository")
-                    .on_click(cx.listener(|this, state: &ToggleState, _, cx| {
-                        this.create_git = state.selected();
+                form = form.child(self.checkbox_row(
+                    "new-project-same-directory",
+                    TAB_SAME_DIRECTORY,
+                    self.same_directory,
+                    "Put solution and project in the same directory",
+                    None,
+                    |this, _, cx| {
+                        this.same_directory = !this.same_directory;
                         cx.notify();
-                    })),
-            );
+                    },
+                    cx,
+                ));
+            }
+            form = form.child(self.checkbox_row(
+                "new-project-git",
+                TAB_GIT,
+                self.create_git,
+                "Create Git repository",
+                None,
+                |this, _, cx| {
+                    this.create_git = !this.create_git;
+                    cx.notify();
+                },
+                cx,
+            ));
         }
         if self.has_project() {
             form = form.child(self.name.clone());
             if self.mode != Mode::Solution {
-                form = form.child(location(cx));
+                form = form.child(location(self, cx));
             }
             for element in self.render_template_form(window, cx) {
                 form = form.child(element);
             }
-            form = form.child(
-                Checkbox::new("new-project-restore", ToggleState::from(self.restore))
-                    .label("Restore packages after creating")
-                    .on_click(cx.listener(|this, state: &ToggleState, _, cx| {
-                        this.restore = state.selected();
-                        cx.notify();
-                    })),
-            );
+            form = form.child(self.checkbox_row(
+                "new-project-restore",
+                TAB_RESTORE,
+                self.restore,
+                "Restore packages after creating",
+                None,
+                |this, _, cx| {
+                    this.restore = !this.restore;
+                    cx.notify();
+                },
+                cx,
+            ));
         }
         form.into_any_element()
+    }
+
+    fn render_preview(&self, preview: Option<Preview>, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let Some(Preview { lines, tooltip }) = preview else {
+            return v_flex()
+                .child(
+                    Label::new("Fill in the form to see the command.")
+                        .size(LabelSize::XSmall)
+                        .color(Color::Muted),
+                )
+                .into_any_element();
+        };
+        v_flex()
+            .id("new-project-preview")
+            .w_full()
+            .min_w_0()
+            .gap_0p5()
+            .tooltip(Tooltip::text(tooltip))
+            .children(lines.into_iter().map(|line| {
+                let wraps = line.starts_with("dotnet new ") && !line.starts_with("dotnet new sln");
+                let label = Label::new(line)
+                    .size(LabelSize::XSmall)
+                    .color(Color::Muted)
+                    .buffer_font(cx);
+                if wraps {
+                    label.line_clamp(3)
+                } else {
+                    label.truncate()
+                }
+            }))
+            .into_any_element()
     }
 }
 
@@ -2331,18 +2843,26 @@ impl Render for NewProjectModal {
             ),
             Mode::Solution => "New Solution".to_string(),
         };
+        let viewport = window.viewport_size();
+        let max_width = (viewport.width - px(48.)).max(px(320.));
+        let max_height = (viewport.height - px(120.)).max(px(240.));
         let preview = self.preview(cx);
-        let list = self.render_list(cx);
+        let preview = self.render_preview(preview, cx);
+        let list = self.render_list(window, cx);
         let filter = self.language_filter_menu(window, cx);
         let form = self.render_form(window, cx);
-        let can_create = self.loaded_templates().is_some() && self.creating.is_none();
+        let can_create = self.can_create();
+        let cancel_focus = self.focus_handle_for(BUTTON_CANCEL, TAB_CANCEL, cx);
+        let create_focus = self
+            .focus_handle_for(BUTTON_CREATE, TAB_CREATE, cx)
+            .tab_stop(can_create);
         let footer_message = self.message.clone();
-        let focus_handle = self.search.focus_handle(cx);
 
         v_flex()
             .id("new-project-modal")
             .key_context("NewProjectModal")
-            .track_focus(&focus_handle)
+            .track_focus(&self.root_focus)
+            .tab_group()
             .on_action(cx.listener(Self::cancel))
             .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(|this, _: &menu::SecondaryConfirm, window, cx| {
@@ -2352,15 +2872,18 @@ impl Render for NewProjectModal {
             .on_action(cx.listener(Self::select_previous))
             .elevation_3(cx)
             .overflow_hidden()
-            .w(rems(54.))
-            .h(rems(34.))
+            .w(rems(40.))
+            .h(rems(32.))
+            .max_w(max_width)
+            .max_h(max_height)
             .child(
                 h_flex()
+                    .flex_none()
                     .px_3()
                     .py_2()
                     .border_b_1()
                     .border_color(colors.border_variant)
-                    .child(Label::new(title)),
+                    .child(Label::new(title).truncate()),
             )
             .child(
                 h_flex()
@@ -2368,78 +2891,67 @@ impl Render for NewProjectModal {
                     .min_h_0()
                     .child(
                         v_flex()
-                            .w(rems(19.))
+                            .w(rems(15.))
+                            .flex_none()
                             .h_full()
+                            .min_h_0()
                             .p_2()
                             .gap_2()
                             .border_r_1()
                             .border_color(colors.border_variant)
                             .child(self.search.clone())
-                            .child(filter)
+                            .child(div().flex_none().child(filter))
                             .child(list),
                     )
                     .child(
                         div()
                             .id("new-project-form")
                             .flex_1()
+                            .min_w_0()
                             .h_full()
+                            .min_h_0()
                             .overflow_y_scroll()
-                            .child(form),
+                            .child(form)
+                            .vertical_scrollbar_for(&self.form_scroll, window, cx),
                     ),
             )
             .child(
                 v_flex()
+                    .flex_none()
                     .px_3()
                     .py_2()
                     .gap_2()
                     .border_t_1()
                     .border_color(colors.border_variant)
-                    .child(match preview {
-                        Some((command, path)) => v_flex()
-                            .gap_0p5()
-                            .child(
-                                Label::new(command)
-                                    .size(LabelSize::XSmall)
-                                    .color(Color::Muted)
-                                    .buffer_font(cx)
-                                    .truncate(),
-                            )
-                            .child(
-                                Label::new(path)
-                                    .size(LabelSize::XSmall)
-                                    .color(Color::Muted)
-                                    .buffer_font(cx)
-                                    .truncate(),
-                            ),
-                        None => v_flex().child(
-                            Label::new("Fill in the form to see the command.")
-                                .size(LabelSize::XSmall)
-                                .color(Color::Muted),
-                        ),
-                    })
+                    .child(preview)
                     .child(
                         h_flex()
                             .justify_between()
                             .gap_2()
                             .child(
-                                Label::new(footer_message.unwrap_or_default())
-                                    .size(LabelSize::Small)
-                                    .color(Color::Error)
-                                    .truncate(),
+                                div().flex_1().min_w_0().child(
+                                    Label::new(footer_message.unwrap_or_default())
+                                        .size(LabelSize::Small)
+                                        .color(Color::Error)
+                                        .line_clamp(2),
+                                ),
                             )
                             .child(
                                 h_flex()
+                                    .flex_none()
                                     .gap_2()
                                     .child(
-                                        Button::new("new-project-cancel", "Cancel")
+                                        Button::new(BUTTON_CANCEL, "Cancel")
                                             .style(ButtonStyle::Subtle)
+                                            .track_focus(&cancel_focus)
                                             .on_click(cx.listener(|_, _, _, cx| {
                                                 cx.emit(DismissEvent);
                                             })),
                                     )
                                     .child(
-                                        Button::new("new-project-create", "Create")
+                                        Button::new(BUTTON_CREATE, "Create")
                                             .style(ButtonStyle::Filled)
+                                            .track_focus(&create_focus)
                                             .disabled(!can_create)
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.create(window, cx);
