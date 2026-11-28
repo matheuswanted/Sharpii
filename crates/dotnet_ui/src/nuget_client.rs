@@ -10,8 +10,8 @@ use dotnet::{
     CentralPackages, ListKind, ListQuery, NUGET_ORG_SERVICE_INDEX_URL, NuGetConfig, PackageEntry,
     PackageListReport, PackageSource, ProjectFile, ProjectPackages, RegistrationPage,
     SearchPackage, SearchQuery, SearchResponse, ServiceIndex, Solution, central_props_candidates,
-    flat_container_versions_url, installed_packages, list_arguments, merge_nuget_configs,
-    parse_flat_container_versions, parse_nuget_config, parse_package_list, parse_package_search,
+    flat_container_versions_url, installed_packages, list_arguments, list_check_report,
+    merge_nuget_configs, parse_flat_container_versions, parse_nuget_config, parse_package_search,
     parse_registration_index, parse_registration_page, parse_search_response, parse_service_index,
     readme_url, registration_index_url, remove_package_version, search_arguments, search_url,
     unused_central_versions,
@@ -357,10 +357,21 @@ pub(crate) struct Cli {
     pub environment: HashMap<String, String>,
 }
 
+/// Why a background check failed, and everything it printed (for "Show output").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CheckFailure {
+    pub message: String,
+    pub output: Vec<String>,
+}
+
 impl Cli {
+    /// Every `dotnet` the page starts: no MSBuild worker nodes or build server left behind, in
+    /// English so the output can be read for errors.
     pub(crate) fn invocation(&self, arguments: Vec<String>) -> DotnetInvocation {
         let mut environment = self.environment.clone();
         environment.insert("DOTNET_CLI_UI_LANGUAGE".to_string(), "en".to_string());
+        environment.insert("MSBUILDDISABLENODEREUSE".to_string(), "1".to_string());
+        environment.insert("DOTNET_CLI_USE_MSBUILD_SERVER".to_string(), "0".to_string());
         DotnetInvocation {
             arguments,
             directory: self.directory.clone(),
@@ -372,7 +383,11 @@ impl Cli {
     async fn run(&self, arguments: Vec<String>, cx: &mut AsyncApp) -> Result<DotnetOutput> {
         let launcher = self.launcher.0.clone();
         let invocation = self.invocation(arguments);
-        let mut process = cx.update(|cx| launcher.launch_stdout_only(invocation, cx))?;
+        let process = cx.update(|cx| launcher.launch_stdout_only(invocation, cx))?;
+        Self::collect(process).await
+    }
+
+    async fn collect(mut process: crate::test_runner::RunningProcess) -> Result<DotnetOutput> {
         let mut lines = Vec::new();
         let mut exit_code = None;
         while let Some(event) = process.events.next().await {
@@ -387,32 +402,41 @@ impl Cli {
         Ok(DotnetOutput { lines, exit_code })
     }
 
-    /// One `dotnet package list --format json` check over the whole solution.
+    /// One `dotnet package list --format json` check over the whole solution. It must not
+    /// restore or build: `--no-restore`, and `HUSKY=0` for the `dotnet husky install` targets that
+    /// repositories hook before `CollectPackageReferences`, which the listing runs anyway.
+    ///
+    /// stderr is read too, to have the error text; the JSON document is cut out of the lines.
     pub(crate) async fn list_check(
         &self,
         solution_file: &Path,
         kind: ListKind,
         include_prerelease: bool,
         cx: &mut AsyncApp,
-    ) -> Result<PackageListReport> {
+    ) -> std::result::Result<PackageListReport, CheckFailure> {
+        let fail = |message: String, output: Vec<String>| CheckFailure { message, output };
         let arguments = list_arguments(&ListQuery {
             project: Some(solution_file.to_string_lossy().into_owned()),
             kind,
             include_transitive: kind == ListKind::Vulnerable,
             include_prerelease: include_prerelease && kind == ListKind::Outdated,
             sources: Vec::new(),
-            no_restore: false,
-        })?;
-        let output = self.run(arguments, cx).await?;
-        match parse_package_list(&output.lines.join("\n")) {
+            no_restore: true,
+        })
+        .map_err(|error| fail(format!("{error:#}"), Vec::new()))?;
+        let mut invocation = self.invocation(arguments);
+        invocation
+            .environment
+            .insert("HUSKY".to_string(), "0".to_string());
+        let launcher = self.launcher.0.clone();
+        let output = match cx.update(|cx| launcher.launch(invocation, cx)) {
+            Ok(process) => Self::collect(process).await,
+            Err(error) => Err(error),
+        }
+        .map_err(|error| fail(format!("{error:#}"), Vec::new()))?;
+        match list_check_report(&output.lines, output.exit_code) {
             Ok(report) => Ok(report),
-            Err(error) => match output.exit_code {
-                Some(0) => Err(error),
-                code => Err(error.context(format!(
-                    "`dotnet package list` ended with {}",
-                    code.map_or("a signal".to_string(), |code| format!("exit code {code}"))
-                ))),
-            },
+            Err(message) => Err(fail(message, output.lines)),
         }
     }
 

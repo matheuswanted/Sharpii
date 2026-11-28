@@ -1,0 +1,14 @@
+info : X.509 certificate chain validation will use the fallback certificate bundle at '/usr/local/share/dotnet/sdk/11.0.100/trustedroots/codesignctl.pem'.
+info : X.509 certificate chain validation will use the fallback certificate bundle at '/usr/local/share/dotnet/sdk/11.0.100/trustedroots/timestampctl.pem'.
+info : Adding PackageReference for package 'Serilog.Sinks.Console' into project 'C.csproj'.
+info : Restoring packages for /private/tmp/claude-501/-Users-matheussantos-Projects/0aece2e9-dddd-435c-a27e-78608786f9d9/scratchpad/fix-nuget/conflict/C.csproj...
+info :   CACHE https://api.nuget.org/v3/vulnerabilities/index.json
+info :   CACHE https://api.nuget.org/v3-vulnerabilities/2026.11.20.05.34.20/vulnerability.base.json
+info :   CACHE https://api.nuget.org/v3-vulnerabilities/2026.11.20.05.34.20/2026.11.28.11.35.14/vulnerability.update.json
+error: NU1605: Warning As Error: Detected package downgrade: Serilog from 4.0.0 to 2.0.0. Reference the package directly from the project to select a different version. 
+error:  C -> Serilog.Sinks.Console 6.1.1 -> Serilog (>= 4.0.0) 
+error:  C -> Serilog (>= 2.0.0)
+info : Package 'Serilog.Sinks.Console' is compatible with all the specified frameworks in project 'C.csproj'.
+info : PackageReference for package 'Serilog.Sinks.Console' version '6.1.1' added to file '/private/tmp/claude-501/-Users-matheussantos-Projects/0aece2e9-dddd-435c-a27e-78608786f9d9/scratchpad/fix-nuget/conflict/C.csproj'.
+info : Writing assets file to disk. Path: /private/tmp/claude-501/-Users-matheussantos-Projects/0aece2e9-dddd-435c-a27e-78608786f9d9/scratchpad/fix-nuget/conflict/obj/project.assets.json
+log  : Failed to restore /private/tmp/claude-501/-Users-matheussantos-Projects/0aece2e9-dddd-435c-a27e-78608786f9d9/scratchpad/fix-nuget/conflict/C.csproj (in 68 ms).

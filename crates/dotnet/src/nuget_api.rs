@@ -526,6 +526,153 @@ fn framework_version(framework: &str, prefix: &str, minimum_major: u32) -> Optio
     (major >= minimum_major).then_some((major, minor))
 }
 
+// ---------------------------------------------------------------------------------------------
+// README text
+// ---------------------------------------------------------------------------------------------
+
+/// Tags that only lay out or decorate: dropped, their inner text stays.
+const STRIPPED_TAGS: [&str; 10] = [
+    "img", "picture", "source", "p", "div", "span", "center", "br", "a", "sub",
+];
+
+/// The README without what the markdown view cannot draw: images (`![alt](url)`), badge links
+/// (`[![alt](img)](link)`) and layout tags (`<img>`, `<p align="center">`, ...), outside code
+/// fences. A heading or line that held only those is dropped, so a row of badges does not become
+/// a heading of links.
+pub fn strip_readme_images(text: &str) -> String {
+    let mut output: Vec<String> = Vec::new();
+    let mut in_fence = false;
+    for line in text.lines() {
+        if line.trim_start().starts_with("```") || line.trim_start().starts_with("~~~") {
+            in_fence = !in_fence;
+            output.push(line.to_string());
+            continue;
+        }
+        if in_fence {
+            output.push(line.to_string());
+            continue;
+        }
+        let mut stripped = strip_html_tags(&strip_markdown_images(line));
+        if stripped != line {
+            let indent = &line[..line.len() - line.trim_start().len()];
+            let words: Vec<&str> = stripped.split_whitespace().collect();
+            stripped = format!("{indent}{}", words.join(" "));
+        }
+        let was_blank = line.trim().is_empty();
+        let heading_text = stripped.trim_start().trim_start_matches('#');
+        let is_empty_heading =
+            stripped.trim_start().starts_with('#') && heading_text.trim().is_empty();
+        if is_empty_heading || (stripped.trim().is_empty() && !was_blank) {
+            continue;
+        }
+        output.push(stripped);
+    }
+    let mut collapsed: Vec<String> = Vec::new();
+    for line in output {
+        if line.trim().is_empty()
+            && collapsed
+                .last()
+                .is_some_and(|previous| previous.trim().is_empty())
+        {
+            continue;
+        }
+        collapsed.push(line);
+    }
+    let mut result = collapsed.join("\n");
+    if text.ends_with('\n') {
+        result.push('\n');
+    }
+    result
+}
+
+/// The index just past the `close` that matches the `open` at `start` (which is `open`).
+fn matching_bracket(text: &str, start: usize, open: char, close: char) -> Option<usize> {
+    let mut depth = 0usize;
+    for (offset, character) in text.get(start..)?.char_indices() {
+        if character == open {
+            depth += 1;
+        } else if character == close {
+            depth -= 1;
+            if depth == 0 {
+                return Some(start + offset + close.len_utf8());
+            }
+        }
+    }
+    None
+}
+
+/// `![alt](url)` starting at `start`: the index past it.
+fn image_end(text: &str, start: usize) -> Option<usize> {
+    let rest = text.get(start..)?;
+    if !rest.starts_with("![") {
+        return None;
+    }
+    let alt_end = matching_bracket(text, start + 1, '[', ']')?;
+    if !text.get(alt_end..)?.starts_with('(') {
+        return None;
+    }
+    matching_bracket(text, alt_end, '(', ')')
+}
+
+/// Removes `![alt](url)` and `[![alt](img)](link)`.
+fn strip_markdown_images(line: &str) -> String {
+    let mut output = String::new();
+    let mut position = 0;
+    while position < line.len() {
+        let rest = &line[position..];
+        if rest.starts_with("[![")
+            && let Some(inner_end) = image_end(line, position + 1)
+            && line[inner_end..].starts_with(']')
+            && line[inner_end + 1..].starts_with('(')
+            && let Some(end) = matching_bracket(line, inner_end + 1, '(', ')')
+        {
+            position = end;
+            continue;
+        }
+        if let Some(end) = image_end(line, position) {
+            position = end;
+            continue;
+        }
+        let Some(character) = rest.chars().next() else {
+            break;
+        };
+        output.push(character);
+        position += character.len_utf8();
+    }
+    output
+}
+
+/// Removes the tags of `STRIPPED_TAGS` (opening, closing, self-closing), keeping the text between.
+fn strip_html_tags(line: &str) -> String {
+    let mut output = String::new();
+    let mut position = 0;
+    while position < line.len() {
+        let rest = &line[position..];
+        if rest.starts_with('<')
+            && let Some(close) = rest.find('>')
+        {
+            let inner = rest[1..close].trim_start_matches('/');
+            let name: String = inner
+                .chars()
+                .take_while(|character| character.is_ascii_alphanumeric())
+                .collect();
+            if STRIPPED_TAGS
+                .iter()
+                .any(|tag| tag.eq_ignore_ascii_case(&name))
+            {
+                position += close + 1;
+                continue;
+            }
+        }
+        let Some(character) = rest.chars().next() else {
+            break;
+        };
+        output.push(character);
+        position += character.len_utf8();
+    }
+    output
+}
+
 /// 1234 gives `1.2K`, 206000 gives `206K`, 1_500_000_000 gives `1.5B`.
 pub fn format_downloads(downloads: u64) -> String {
     const UNITS: [(u64, &str); 3] = [(1_000, "K"), (1_000_000, "M"), (1_000_000_000, "B")];
@@ -1619,5 +1766,63 @@ mod tests {
     #[test]
     fn nuget_org_service_index_constant_is_a_nuget_org_url() {
         assert!(is_nuget_org_url(NUGET_ORG_SERVICE_INDEX_URL));
+    }
+
+    // -- README text ----------------------------------------------------------------------
+
+    #[test]
+    fn badges_after_a_heading_leave_the_heading_alone() {
+        // real: the README of Serilog 4.0.0 as nuget.org serves it
+        let readme = include_str!("fixtures_nuget/readme_serilog.md");
+
+        let text = strip_readme_images(readme);
+
+        assert_eq!(text.lines().next(), Some("# Serilog"));
+        assert!(!text.contains("!["));
+        assert!(!text.contains("img.shields.io"));
+        assert!(text.contains("Serilog is a diagnostic logging library"));
+    }
+
+    #[test]
+    fn a_heading_that_starts_with_a_logo_keeps_its_name() {
+        // real: the README of Newtonsoft.Json 13.0.4
+        let readme = include_str!("fixtures_nuget/readme_newtonsoft.md");
+
+        let text = strip_readme_images(readme);
+
+        assert_eq!(text.lines().next(), Some("# Json.NET"));
+        assert!(!text.contains("!["));
+        assert!(!text.contains("shields.io"));
+    }
+
+    #[test]
+    fn image_markdown_and_layout_tags_go_and_text_stays() {
+        let text = strip_readme_images(
+            "<p align=\"center\">\n  <img src=\"logo.png\" width=\"80\" />\n</p>\n\n![alt text](a.png) Plain [link](https://x) text\n[![b](i.svg)](https://l) after\n<a href=\"u\">kept words</a>\n",
+        );
+
+        assert_eq!(text, "\nPlain [link](https://x) text\nafter\nkept words\n");
+    }
+
+    #[test]
+    fn an_empty_heading_is_dropped_and_code_fences_are_left_alone() {
+        let text = strip_readme_images(
+            "# ![logo](a.png)\n## Usage\n```html\n<img src=\"x\"> ![kept](in-code.png)\n```\n### [![only](b.svg)](l)\n",
+        );
+
+        assert_eq!(
+            text,
+            "## Usage\n```html\n<img src=\"x\"> ![kept](in-code.png)\n```\n"
+        );
+    }
+
+    #[test]
+    fn a_broken_image_is_left_as_it_is_and_nested_brackets_work() {
+        assert_eq!(
+            strip_readme_images("![unclosed(a.png)"),
+            "![unclosed(a.png)"
+        );
+        assert_eq!(strip_readme_images("x ![a [b] c](u(1).png) y"), "x y");
+        assert_eq!(strip_readme_images("naïve ![é](ü.png) text"), "naïve text");
     }
 }

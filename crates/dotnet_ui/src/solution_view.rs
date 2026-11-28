@@ -1528,7 +1528,7 @@ pub fn activate_dependency(
 ) {
     match row {
         DependencyRow::Package { project, .. } => window.dispatch_action(
-            Box::new(crate::nuget_page::ManageNuGetPackages {
+            Box::new(crate::nuget_page::ManageNugetPackages {
                 project: Some(project.clone()),
             }),
             cx,
@@ -1691,7 +1691,7 @@ pub fn extend_row_menu(
             })
             .action(
                 "Manage NuGet Packages…",
-                Box::new(crate::nuget_page::ManageNuGetPackages { project: None }),
+                Box::new(crate::nuget_page::ManageNugetPackages { project: None }),
             )
             .separator()
         }
@@ -1705,9 +1705,7 @@ pub fn extend_row_menu(
                 target_root_path(row.target.as_ref()),
             );
             let project_file_for_open = project_file.clone();
-            let project_file_for_ns = project_file.clone();
             let workspace_for_open = workspace.clone();
-            let workspace_for_ns = workspace.clone();
             let menu = menu
                 .entry("Open Project File", None, move |window, cx| {
                     open_in_editor(
@@ -1717,17 +1715,9 @@ pub fn extend_row_menu(
                         cx,
                     )
                 })
-                .entry("Adjust Namespaces…", None, move |window, cx| {
-                    crate::namespace_sync::adjust_namespaces_for_path(
-                        workspace_for_ns.clone(),
-                        project_file_for_ns.clone(),
-                        window,
-                        cx,
-                    );
-                })
                 .action(
                     "Manage NuGet Packages…",
-                    Box::new(crate::nuget_page::ManageNuGetPackages {
+                    Box::new(crate::nuget_page::ManageNugetPackages {
                         project: Some(project_file.clone()),
                     }),
                 );
@@ -1871,7 +1861,7 @@ pub fn virtual_row_menu(
         (RowRole::Dependency(DependencyRow::Dependencies { project }), _)
         | (RowRole::Dependency(DependencyRow::Packages { project }), _) => menu.action(
             "Manage NuGet Packages…",
-            Box::new(crate::nuget_page::ManageNuGetPackages {
+            Box::new(crate::nuget_page::ManageNugetPackages {
                 project: Some(project.clone()),
             }),
         ),
@@ -1891,7 +1881,7 @@ pub fn virtual_row_menu(
             let menu = menu
                 .action(
                     "Manage NuGet Packages…",
-                    Box::new(crate::nuget_page::ManageNuGetPackages {
+                    Box::new(crate::nuget_page::ManageNugetPackages {
                         project: Some(project_file.clone()),
                     }),
                 )

@@ -2238,6 +2238,22 @@ async fn every_entry_of_the_test_project_menu_does_what_its_place_says(cx: &mut 
 }
 
 #[gpui::test]
+async fn a_project_menu_offers_adjust_namespaces_once(cx: &mut TestAppContext) {
+    let (setup, window) = open_panel(cx, &[(path!("/root"), tests_tree())]).await;
+    let cx = &mut VisualTestContext::from_window(window, cx);
+    choose(&setup, project_files("Sln.slnx"), cx);
+    let library = row_id(&setup.panel, "Lib", cx);
+
+    deploy(&setup, library, cx);
+
+    assert_eq!(
+        selectable_entries(&setup, cx),
+        21,
+        "the extension of the solution view no longer adds a second Adjust Namespaces: the panel's own entry is the one"
+    );
+}
+
+#[gpui::test]
 async fn every_entry_of_the_root_menu_sends_its_solution_action(cx: &mut TestAppContext) {
     use dotnet_ui::{BuildAction, BuildTarget};
     let (setup, window) = open_panel(cx, &[(path!("/root"), solution_tree())]).await;
@@ -3301,12 +3317,12 @@ async fn clicking_a_reference_opens_its_csproj_and_a_package_opens_the_nuget_pag
         toggle(&setup, id, cx);
     }
     let recorded = std::rc::Rc::new(std::cell::RefCell::new(
-        Vec::<dotnet_ui::ManageNuGetPackages>::new(),
+        Vec::<dotnet_ui::ManageNugetPackages>::new(),
     ));
     setup.workspace.update(cx, |workspace, cx| {
         workspace.register_action({
             let recorded = recorded.clone();
-            move |_, action: &dotnet_ui::ManageNuGetPackages, _, _| {
+            move |_, action: &dotnet_ui::ManageNugetPackages, _, _| {
                 recorded.borrow_mut().push(action.clone())
             }
         });
@@ -3332,7 +3348,7 @@ async fn clicking_a_reference_opens_its_csproj_and_a_package_opens_the_nuget_pag
     click_label(&setup, serilog, 1, cx);
     assert_eq!(
         *recorded.borrow(),
-        vec![dotnet_ui::ManageNuGetPackages {
+        vec![dotnet_ui::ManageNugetPackages {
             project: Some(PathBuf::from(path!("/root/src/Web/Web.csproj"))),
         }]
     );
@@ -3352,12 +3368,12 @@ async fn the_dependencies_and_packages_menus_manage_packages_and_the_rest_have_n
         toggle(&setup, id, cx);
     }
     let recorded = std::rc::Rc::new(std::cell::RefCell::new(
-        Vec::<dotnet_ui::ManageNuGetPackages>::new(),
+        Vec::<dotnet_ui::ManageNugetPackages>::new(),
     ));
     setup.workspace.update(cx, |workspace, cx| {
         workspace.register_action({
             let recorded = recorded.clone();
-            move |_, action: &dotnet_ui::ManageNuGetPackages, _, _| {
+            move |_, action: &dotnet_ui::ManageNugetPackages, _, _| {
                 recorded.borrow_mut().push(action.clone())
             }
         });
@@ -3376,10 +3392,10 @@ async fn the_dependencies_and_packages_menus_manage_packages_and_the_rest_have_n
     assert_eq!(
         *recorded.borrow(),
         vec![
-            dotnet_ui::ManageNuGetPackages {
+            dotnet_ui::ManageNugetPackages {
                 project: project.clone()
             },
-            dotnet_ui::ManageNuGetPackages { project },
+            dotnet_ui::ManageNugetPackages { project },
         ]
     );
 
@@ -3435,7 +3451,7 @@ async fn the_folder_menu_offers_add_existing_project_and_the_project_menu_asks_b
 
     let library = row_id(&setup.panel, "Lib", cx);
     deploy(&setup, library, cx);
-    press(&setup, 9, cx);
+    press(&setup, 8, cx);
     let prompt = cx
         .pending_prompt()
         .expect("Remove from Solution asks first");

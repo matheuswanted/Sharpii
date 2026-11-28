@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "parameters": "--outdated",
+  "sources": [
+    "https://api.nuget.org/v3/index.json"
+  ],
+  "projects": [
+    {
+      "path": "/private/tmp/claude-501/-Users-matheussantos-Projects/0aece2e9-dddd-435c-a27e-78608786f9d9/scratchpad/fix-nuget/app/App.csproj",
+      "frameworks": [
+        {
+          "framework": "net11.0",
+          "topLevelPackages": [
+            {
+              "id": "Dapper",
+              "requestedVersion": "2.1.35",
+              "resolvedVersion": "2.1.35",
+              "latestVersion": "2.1.100"
+            },
+            {
+              "id": "Newtonsoft.Json",
+              "requestedVersion": "12.0.1",
+              "resolvedVersion": "12.0.1",
+              "latestVersion": "13.0.4"
+            },
+            {
+              "id": "Serilog",
+              "requestedVersion": "[3.0.0]",
+              "resolvedVersion": "3.0.0",
+              "latestVersion": "4.4.0"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

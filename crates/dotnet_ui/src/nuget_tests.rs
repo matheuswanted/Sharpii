@@ -21,8 +21,8 @@ use workspace::{AppState, MultiWorkspace, Workspace};
 use crate::{
     build_problems::{ShownToasts, output_for_workspace},
     nuget_page::{
-        Check, CheckState, DetailState, ManageNuGetPackages, Notice, NuGetPage, NuGetToast, Row,
-        RowSource, Scope, SourceChoice, Tab,
+        Check, CheckState, DetailState, ManageNugetPackages, Notice, NuGetPage, NuGetToast, Readme,
+        Row, RowSource, Scope, SourceChoice, Tab,
     },
     test_runner::{DotnetInvocation, ProcessEvent, ProcessLauncher, RunningProcess, TestLauncher},
 };
@@ -38,6 +38,11 @@ const LIST_VULNERABLE: &str =
 const LIST_NO_RESTORE: &str =
     include_str!("../../dotnet/src/fixtures_packages/list_no_restore.json");
 const LIST_PLAIN: &str = include_str!("../../dotnet/src/fixtures_packages/list_plain.json");
+const LIST_OUTDATED_PINNED: &str =
+    include_str!("../../dotnet/src/fixtures_packages/list_outdated_pinned.json");
+const ADD_RESTORE_FAILED: &str =
+    include_str!("../../dotnet/src/fixtures_packages/add_restore_failed.txt");
+const README_SERILOG: &str = include_str!("../../dotnet/src/fixtures_nuget/readme_serilog.md");
 const SEARCH_EXACT: &str =
     include_str!("../../dotnet/src/fixtures_packages/search_exact_match.json");
 const REAL_PROJECT: &str = include_str!("../../dotnet/src/fixtures_packages/VendorCoreApi.csproj");
@@ -338,7 +343,7 @@ async fn setup(
 
 impl Harness {
     fn open(&self, project: Option<&str>, cx: &mut VisualTestContext) -> Entity<NuGetPage> {
-        cx.dispatch_action(ManageNuGetPackages {
+        cx.dispatch_action(ManageNugetPackages {
             project: project.map(PathBuf::from),
         });
         cx.run_until_parked();
@@ -547,6 +552,12 @@ async fn the_search_box_filters_the_installed_list_locally(cx: &mut TestAppConte
     let (harness, cx) = setup(cx, plain_tree(), quiet_responder()).await;
     let page = harness.open(None, cx);
     let launched_before = harness.launched().len();
+    let requests_before = harness.http.urls();
+    assert_eq!(
+        requests_before,
+        ["https://api.nuget.org/v3/index.json"],
+        "opening asks nuget.org for the service index, to place the package icons"
+    );
 
     set_query(&page, "json", cx);
     cx.run_until_parked();
@@ -559,7 +570,11 @@ async fn the_search_box_filters_the_installed_list_locally(cx: &mut TestAppConte
     assert_eq!(row_ids(&page, cx).len(), 5);
 
     assert_eq!(harness.launched().len(), launched_before);
-    assert!(harness.http.urls().is_empty());
+    assert_eq!(
+        harness.http.urls(),
+        requests_before,
+        "filtering searches nothing"
+    );
 }
 
 #[gpui::test]
@@ -604,7 +619,7 @@ async fn without_a_solution_the_action_says_so_and_opens_nothing(cx: &mut TestAp
         quiet_responder(),
     )
     .await;
-    cx.dispatch_action(ManageNuGetPackages { project: None });
+    cx.dispatch_action(ManageNugetPackages { project: None });
     cx.run_until_parked();
     assert!(harness.page(cx).is_none());
     let id = workspace::notifications::NotificationId::unique::<NuGetToast>();
@@ -649,7 +664,8 @@ async fn the_checks_run_one_at_a_time_and_fill_the_marks_in(cx: &mut TestAppCont
         harness
             .launched()
             .iter()
-            .all(|(_, stdout_only)| *stdout_only)
+            .all(|(_, stdout_only)| !*stdout_only),
+        "the checks read stderr too, to have the error text of a failure"
     );
 
     gates.lock().expect("gates").remove(0).send(()).ok();
@@ -694,6 +710,12 @@ async fn the_checks_run_one_at_a_time_and_fill_the_marks_in(cx: &mut TestAppCont
             invocation
                 .arguments
                 .contains(&"/root/Sample.slnx".to_string())
+        );
+        // A check must not restore or build: no MSBuild targets of the owner's projects run.
+        assert!(invocation.arguments.contains(&"--no-restore".to_string()));
+        assert_eq!(
+            invocation.environment.get("HUSKY").map(String::as_str),
+            Some("0")
         );
     }
 }
@@ -1497,10 +1519,10 @@ async fn a_change_that_spans_projects_runs_them_one_after_another_in_order(
         ]
     );
     assert!(
-        harness
-            .toasts(cx)
-            .iter()
-            .any(|message| message == "Update Newtonsoft.Json to 13.0.3 finished.")
+        harness.toasts(cx).iter().any(|message| message
+            == "Newtonsoft.Json was updated to 13.0.3 in Api. Newtonsoft.Json was updated to 13.0.3 in Lib."),
+        "the toast names the package and each project: {:?}",
+        harness.toasts(cx)
     );
     // After a success the checks run again.
     let lists = harness
@@ -1900,4 +1922,709 @@ async fn no_credential_text_reaches_a_request_a_command_or_the_screen(cx: &mut T
                 .all(|source| !format!("{source:?}").contains(SECRET))
         );
     });
+}
+
+// ----- fixes of the live review ------------------------------------------------------------
+
+fn swap_responder(harness: &Harness, responder: Responder) {
+    *harness.dotnet.responder.lock().expect("responder") = responder;
+}
+
+fn is_outdated(invocation: &DotnetInvocation) -> bool {
+    invocation
+        .arguments
+        .iter()
+        .any(|argument| argument == "--outdated")
+}
+
+/// SYNTHETIC project mirroring the throwaway one `list_outdated_pinned.json` was listed from.
+fn pinned_tree() -> serde_json::Value {
+    json!({
+        "Sample.slnx": "<Solution><Project Path=\"App/App.csproj\" /></Solution>",
+        "App": { "App.csproj": csproj(
+            "<PackageReference Include=\"Newtonsoft.Json\" Version=\"12.0.1\" /><PackageReference Include=\"Serilog\" Version=\"[3.0.0]\" /><PackageReference Include=\"Dapper\" Version=\"2.1.35\" />") },
+    })
+}
+
+fn pinned_responder() -> Responder {
+    list_responder(
+        LIST_OUTDATED_PINNED.replace(
+            &format!("{THROWAWAY_ROOT}/fix-nuget/app/App.csproj"),
+            "/root/App/App.csproj",
+        ),
+        LIST_PLAIN.to_string(),
+        LIST_PLAIN.to_string(),
+    )
+}
+
+#[gpui::test]
+async fn a_pinned_package_is_marked_unticked_and_left_out_of_upgrade_all(cx: &mut TestAppContext) {
+    let (harness, cx) = setup(cx, pinned_tree(), pinned_responder()).await;
+    let page = harness.open(None, cx);
+    set_tab(&page, Tab::Updates, cx);
+
+    assert_eq!(row_ids(&page, cx), ["Dapper", "Newtonsoft.Json", "Serilog"]);
+    let serilog = row(&page, "Serilog", cx);
+    assert_eq!(serilog.pinned.as_deref(), Some("[3.0.0]"));
+    assert_eq!(serilog.subtitle, "3.0.0 \u{2192} 4.4.0", "no brackets");
+    assert_eq!(row(&page, "Dapper", cx).pinned, None);
+    assert_eq!(page.read_with(cx, |page, _| page.updates_count()), Some(3));
+    assert_eq!(
+        page.read_with(cx, |page, _| page.upgrade_all_label()),
+        "Upgrade all (2)"
+    );
+
+    // A pinned row cannot be ticked, and Update selected never takes it.
+    page.update(cx, |page, cx| {
+        for id in ["dapper", "newtonsoft.json", "serilog"] {
+            page.update_selection.insert(id.to_string());
+        }
+        page.rebuild(cx);
+    });
+    assert_eq!(
+        page.read_with(cx, |page, _| page.update_selected_label()),
+        "Update selected (2)"
+    );
+    page.update(cx, |page, cx| {
+        page.update_selection.clear();
+        cx.notify();
+    });
+
+    page.update_in(cx, |page, window, cx| page.upgrade_all(window, cx));
+    cx.run_until_parked();
+    let (_, detail) = cx.pending_prompt().expect("the confirmation");
+    assert!(detail.contains("2 packages will move"), "{detail}");
+    assert!(
+        detail.contains("1 pinned package is skipped: Serilog [3.0.0]"),
+        "{detail}"
+    );
+    cx.simulate_prompt_answer("Upgrade");
+    cx.run_until_parked();
+    assert_eq!(
+        harness.changes(),
+        [[
+            "package",
+            "update",
+            "Dapper@2.1.100",
+            "Newtonsoft.Json@13.0.4",
+            "--project",
+            "/root/App/App.csproj"
+        ]]
+    );
+}
+
+#[gpui::test]
+async fn replacing_a_pin_from_the_details_asks_first(cx: &mut TestAppContext) {
+    let (harness, cx) = setup(cx, pinned_tree(), pinned_responder()).await;
+    nuget_org_routes(&harness.http);
+    route_package(
+        &harness.http,
+        "Serilog",
+        &["3.0.0", "4.4.0"],
+        REGISTRATION_VULNERABLE,
+    );
+    let page = harness.open(None, cx);
+    set_tab(&page, Tab::Updates, cx);
+    select(&page, "Serilog", cx);
+
+    page.update_in(cx, |page, window, cx| page.update_package(window, cx));
+    cx.run_until_parked();
+    let (message, _) = cx.pending_prompt().expect("the pin question");
+    assert_eq!(
+        message,
+        "Serilog is pinned to [3.0.0]. Replace the pin with 4.4.0?"
+    );
+    assert!(harness.changes().is_empty());
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert!(harness.changes().is_empty());
+
+    page.update_in(cx, |page, window, cx| page.update_package(window, cx));
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Replace");
+    cx.run_until_parked();
+    assert_eq!(
+        harness.changes(),
+        [[
+            "package",
+            "update",
+            "Serilog@4.4.0",
+            "--project",
+            "/root/App/App.csproj"
+        ]]
+    );
+}
+
+#[gpui::test]
+async fn pins_and_build_metadata_are_shown_without_brackets_and_metadata(cx: &mut TestAppContext) {
+    // The owner's real pin, and the version shape of the live review ("8.4.0+build.694").
+    let tree = json!({
+        "Sample.slnx": "<Solution><Project Path=\"A/A.csproj\" /></Solution>",
+        "A": { "A.csproj": csproj(
+            "<PackageReference Include=\"FluentAssertions\" Version=\"[7.2.2]\" /><PackageReference Include=\"Some.Pkg\" Version=\"8.4.0+build.694\" /><PackageReference Include=\"Ranged.Pkg\" Version=\"[1.0,2.0)\" />") },
+    });
+    let (harness, cx) = setup(cx, tree, quiet_responder()).await;
+    let page = harness.open(None, cx);
+
+    let fluent = row(&page, "FluentAssertions", cx);
+    assert_eq!(fluent.subtitle, "7.2.2");
+    assert_eq!(fluent.pinned.as_deref(), Some("[7.2.2]"));
+    assert_eq!(fluent.version_hint.as_deref(), Some("[7.2.2]"));
+    let metadata = row(&page, "Some.Pkg", cx);
+    assert_eq!(metadata.subtitle, "8.4.0");
+    assert_eq!(metadata.pinned, None);
+    assert_eq!(metadata.version_hint.as_deref(), Some("8.4.0+build.694"));
+    let ranged = row(&page, "Ranged.Pkg", cx);
+    assert_eq!(ranged.subtitle, "[1.0,2.0)");
+    assert_eq!(ranged.pinned.as_deref(), Some("[1.0,2.0)"));
+}
+
+#[gpui::test]
+async fn a_failed_check_keeps_the_marks_says_why_and_is_never_up_to_date(cx: &mut TestAppContext) {
+    let (harness, cx) = setup(cx, central_tree(), plain_responder()).await;
+    let page = harness.open(None, cx);
+    set_tab(&page, Tab::Updates, cx);
+    let before = row_ids(&page, cx);
+    assert!(!before.is_empty());
+
+    let inner = plain_responder();
+    swap_responder(
+        &harness,
+        Box::new(move |invocation| {
+            if is_outdated(invocation) {
+                Reply {
+                    lines: vec![
+                        "warn : NU1507: two sources".to_string(),
+                        "error: NU1605: Detected package downgrade: Serilog from 4.0.0 to 2.0.0"
+                            .to_string(),
+                        "error:  App -> Serilog (>= 4.0.0)".to_string(),
+                    ],
+                    exit_code: Some(1),
+                    ..Reply::default()
+                }
+            } else {
+                inner(invocation)
+            }
+        }),
+    );
+    page.update(cx, |page, cx| page.refresh(cx));
+    cx.run_until_parked();
+
+    let message = "NU1605: Detected package downgrade: Serilog from 4.0.0 to 2.0.0";
+    assert_eq!(
+        page.read_with(cx, |page, _| page.checks[0].clone()),
+        CheckState::Failed(message.to_string())
+    );
+    let notices = page.read_with(cx, |page, _| page.notices());
+    assert_eq!(
+        notices[0].text(),
+        format!("Checking for updates failed: {message}")
+    );
+    assert_eq!(page.read_with(cx, |page, _| page.updates_count()), None);
+    assert!(page.read_with(cx, |page, _| page.updates_unknown()));
+    assert_eq!(row_ids(&page, cx), before, "the previous marks are kept");
+    assert!(
+        !page
+            .read_with(cx, |page, cx| page.visible_text(cx))
+            .contains("Every package is up to date.")
+    );
+
+    page.update_in(cx, |page, window, cx| {
+        page.show_check_output(Check::Outdated, window, cx)
+    });
+    cx.run_until_parked();
+    let output = harness.output(cx);
+    assert!(output.contains("error: NU1605"), "{output}");
+    assert!(output.contains("Checking for updates failed"), "{output}");
+}
+
+#[gpui::test]
+async fn nothing_parseable_and_error_problems_fail_the_check(cx: &mut TestAppContext) {
+    let inner = plain_responder();
+    let responder: Responder = Box::new(move |invocation| {
+        if is_outdated(invocation) {
+            Reply::lines("")
+        } else if invocation
+            .arguments
+            .iter()
+            .any(|argument| argument == "--deprecated")
+        {
+            Reply::lines(
+                r#"{ "version": 1, "problems": [ { "project": "/root/Api/Api.csproj", "level": "error", "text": "NU1301: Unable to load the service index for source https://example.invalid/v3/index.json." } ], "projects": [] }"#,
+            )
+        } else {
+            inner(invocation)
+        }
+    });
+    let (harness, cx) = setup(cx, plain_tree(), responder).await;
+    let page = harness.open(None, cx);
+    set_tab(&page, Tab::Updates, cx);
+
+    let checks = page.read_with(cx, |page, _| page.checks.clone());
+    assert_eq!(
+        checks[0],
+        CheckState::Failed("dotnet exited with code 0".to_string())
+    );
+    assert!(matches!(&checks[1], CheckState::Failed(message) if message.starts_with("NU1301")));
+    assert_eq!(checks[2], CheckState::Done);
+    let shown = page.read_with(cx, |page, cx| page.visible_text(cx));
+    assert!(!shown.contains("Every package is up to date."), "{shown}");
+    assert!(shown.contains("Checking for updates failed."), "{shown}");
+}
+
+#[gpui::test]
+async fn restore_needed_with_the_real_exit_code_one_is_not_a_failed_check(cx: &mut TestAppContext) {
+    // Real: SDK 11.0.100 exits with 1 and prints this document for a project that was never restored.
+    let no_restore = rooted(LIST_NO_RESTORE);
+    let responder: Responder = Box::new(move |_| Reply {
+        exit_code: Some(1),
+        ..Reply::lines(&no_restore)
+    });
+    let (harness, cx) = setup(cx, plain_tree(), responder).await;
+    let page = harness.open(None, cx);
+    set_tab(&page, Tab::Updates, cx);
+
+    assert_eq!(
+        page.read_with(cx, |page, _| page.notices()),
+        [Notice::RestoreNeeded(vec!["Lib".to_string()])]
+    );
+    assert_eq!(
+        page.read_with(cx, |page, _| page.checks[0].clone()),
+        CheckState::Done
+    );
+    assert!(
+        !page
+            .read_with(cx, |page, cx| page.visible_text(cx))
+            .contains("Every package is up to date.")
+    );
+}
+
+#[gpui::test]
+async fn every_dotnet_the_page_starts_keeps_msbuild_from_leaving_processes_behind(
+    cx: &mut TestAppContext,
+) {
+    let (harness, cx) = setup(cx, plain_tree(), quiet_responder()).await;
+    let page = harness.open(None, cx);
+    select_newtonsoft(&harness, &page, cx);
+    page.update_in(cx, |page, window, cx| page.update_package(window, cx));
+    cx.run_until_parked();
+    page.update_in(cx, |page, window, cx| page.restore_packages(window, cx));
+    cx.run_until_parked();
+
+    let launched = harness.launched();
+    assert!(launched.len() > 5);
+    for (invocation, _) in launched {
+        for (name, value) in [
+            ("MSBUILDDISABLENODEREUSE", "1"),
+            ("DOTNET_CLI_USE_MSBUILD_SERVER", "0"),
+        ] {
+            assert_eq!(
+                invocation.environment.get(name).map(String::as_str),
+                Some(value),
+                "{name} for {:?}",
+                invocation.arguments
+            );
+        }
+    }
+}
+
+fn change_failing_with(output: &str, verb: &'static str) -> Responder {
+    let inner = quiet_responder();
+    let lines = output.to_string();
+    Box::new(move |invocation| {
+        if invocation.arguments.first().map(String::as_str) == Some("package")
+            && invocation.arguments.get(1).map(String::as_str) == Some(verb)
+        {
+            Reply {
+                exit_code: Some(0),
+                ..Reply::lines(&lines)
+            }
+        } else {
+            inner(invocation)
+        }
+    })
+}
+
+#[gpui::test]
+async fn an_install_whose_restore_failed_is_not_reported_as_finished(cx: &mut TestAppContext) {
+    // Real: `dotnet package add` printed this with exit code 0 and had written the reference.
+    let (harness, cx) = setup(
+        cx,
+        plain_tree(),
+        change_failing_with(ADD_RESTORE_FAILED, "add"),
+    )
+    .await;
+    nuget_org_routes(&harness.http);
+    route_package(
+        &harness.http,
+        "Serilog",
+        &["4.0.0", "4.4.0"],
+        REGISTRATION_VULNERABLE,
+    );
+    let page = harness.open(None, cx);
+    select(&page, "Serilog", cx);
+    toggle(&page, "/root/Lib/Lib.csproj", cx);
+    page.update_in(cx, |page, window, cx| page.install(window, cx));
+    cx.run_until_parked();
+
+    let toasts = harness.toasts(cx);
+    let failure = toasts
+        .iter()
+        .find(|message| message.contains("restore failed"))
+        .unwrap_or_else(|| panic!("{toasts:?}"));
+    assert!(
+        failure.starts_with(
+            "Serilog 4.4.0 was added to Lib, but restore failed: NU1605: Warning As Error"
+        ),
+        "{failure}"
+    );
+    assert!(!toasts.iter().any(|message| message.contains("finished")));
+    let shown = cx.read(|cx| {
+        cx.try_global::<ShownToasts>()
+            .and_then(|toasts| {
+                toasts
+                    .0
+                    .iter()
+                    .find(|toast| toast.message.contains("restore failed"))
+                    .map(|toast| toast.button.as_ref().map(|(label, _)| *label))
+            })
+            .flatten()
+    });
+    assert_eq!(shown, Some("Show output"));
+    assert!(harness.output(cx).contains("error: NU1605"));
+}
+
+#[gpui::test]
+async fn update_and_remove_judge_their_output_the_same_way(cx: &mut TestAppContext) {
+    let errors = "error: NU1101: Unable to find package Nope in /root/Lib/Lib.csproj\nlog  : Failed to restore /root/Lib/Lib.csproj (in 5 ms).";
+    let (harness, cx) = setup(cx, plain_tree(), change_failing_with(errors, "update")).await;
+    let page = harness.open(None, cx);
+    select_newtonsoft(&harness, &page, cx);
+    page.update_in(cx, |page, window, cx| page.update_package(window, cx));
+    cx.run_until_parked();
+    let toasts = harness.toasts(cx);
+    let failure = toasts
+        .iter()
+        .find(|message| message.contains("restore failed"))
+        .unwrap_or_else(|| panic!("{toasts:?}"));
+    assert_eq!(
+        failure,
+        "Newtonsoft.Json was updated to 13.0.3 in Api, but restore failed: NU1101: Unable to find package Nope in Lib"
+    );
+    assert!(
+        !failure.contains("/root"),
+        "project names, not paths: {failure}"
+    );
+
+    let (harness, cx) = setup(cx, plain_tree(), change_failing_with(errors, "remove")).await;
+    let page = harness.open(None, cx);
+    set_tab(&page, Tab::Installed, cx);
+    select(&page, "Serilog", cx);
+    page.update_in(cx, |page, window, cx| page.remove(window, cx));
+    cx.run_until_parked();
+    assert!(
+        harness
+            .toasts(cx)
+            .iter()
+            .any(|message| message.starts_with("Serilog was removed from Api, but restore failed:"))
+    );
+}
+
+#[gpui::test]
+async fn a_finished_change_names_the_package_and_the_project(cx: &mut TestAppContext) {
+    let (harness, cx) = setup(cx, plain_tree(), quiet_responder()).await;
+    let page = harness.open(None, cx);
+    select(&page, "Serilog", cx);
+    page.update_in(cx, |page, window, cx| page.remove(window, cx));
+    cx.run_until_parked();
+    assert!(
+        harness
+            .toasts(cx)
+            .iter()
+            .any(|message| message == "Serilog was removed from Api.")
+    );
+}
+
+#[gpui::test]
+async fn a_package_change_does_not_restore_through_the_build_actions_or_wipe_build_output(
+    cx: &mut TestAppContext,
+) {
+    let (harness, cx) = setup(cx, plain_tree(), quiet_responder()).await;
+    let page = harness.open(None, cx);
+    select_newtonsoft(&harness, &page, cx);
+    page.update_in(cx, |page, window, cx| page.update_package(window, cx));
+    cx.run_until_parked();
+
+    assert!(
+        harness
+            .commands()
+            .iter()
+            .all(|arguments| arguments.first().map(String::as_str) != Some("restore")),
+        "`dotnet package update` already restores: {:?}",
+        harness.commands()
+    );
+    let output = harness.output(cx);
+    assert!(
+        output.contains("NuGet: Update Newtonsoft.Json to 13.0.3"),
+        "{output}"
+    );
+    assert!(output.contains("$ dotnet package update"), "{output}");
+    assert!(
+        harness
+            .toasts(cx)
+            .iter()
+            .all(|message| !message.contains("language server")),
+        "{:?}",
+        harness.toasts(cx)
+    );
+
+    // The page's own Restore button is the one that runs `dotnet restore`.
+    page.update_in(cx, |page, window, cx| page.restore_packages(window, cx));
+    cx.run_until_parked();
+    assert!(
+        harness
+            .commands()
+            .iter()
+            .any(|arguments| arguments == &["restore", "/root/Sample.slnx"])
+    );
+}
+
+#[gpui::test]
+async fn counts_read_in_the_singular_and_the_buttons_carry_their_numbers(cx: &mut TestAppContext) {
+    let (harness, cx) = setup(cx, central_tree(), plain_responder()).await;
+    let page = harness.open(None, cx);
+    set_tab(&page, Tab::Updates, cx);
+    assert_eq!(
+        page.read_with(cx, |page, _| page.upgrade_all_label()),
+        "Upgrade all (6)"
+    );
+    assert_eq!(
+        page.read_with(cx, |page, _| page.update_selected_label()),
+        "Update selected (0)"
+    );
+    page.update(cx, |page, cx| {
+        page.update_selection.insert("dapper".to_string());
+        cx.notify();
+    });
+    page.update_in(cx, |page, window, cx| page.update_selected(window, cx));
+    cx.run_until_parked();
+    let output = harness.output(cx);
+    assert!(output.contains("NuGet: Update 1 package"), "{output}");
+    assert!(!output.contains("1 packages"), "{output}");
+}
+
+/// SYNTHETIC: two projects share a central version, a third has none of it.
+fn central_three_projects() -> serde_json::Value {
+    json!({
+        "Sample.slnx": "<Solution><Project Path=\"A/A.csproj\" /><Project Path=\"B/B.csproj\" /><Project Path=\"C/C.csproj\" /></Solution>",
+        "Directory.Packages.props": props_with(&[("Shared.Pkg", "2.0.0"), ("Unused.Pkg", "1.0.0")]),
+        "A": { "A.csproj": csproj("<PackageReference Include=\"Shared.Pkg\" />") },
+        "B": { "B.csproj": csproj("<PackageReference Include=\"Shared.Pkg\" />") },
+        "C": { "C.csproj": csproj("") },
+    })
+}
+
+#[gpui::test]
+async fn under_central_versions_one_update_changes_all_projects_and_says_so(
+    cx: &mut TestAppContext,
+) {
+    let (harness, cx) = setup(cx, central_three_projects(), quiet_responder()).await;
+    nuget_org_routes(&harness.http);
+    route_package(
+        &harness.http,
+        "Shared.Pkg",
+        &["2.0.0", "2.5.0"],
+        REGISTRATION_VULNERABLE,
+    );
+    let page = harness.open(None, cx);
+    select(&page, "Shared.Pkg", cx);
+
+    // The central version is the default, so nothing changes until another is chosen.
+    let chosen = page.read_with(cx, |page, _| {
+        page.details.as_ref().and_then(|d| d.chosen.clone())
+    });
+    assert_eq!(chosen.as_deref(), Some("2.0.0"));
+    assert!(
+        page.read_with(cx, |page, _| page.central_change())
+            .is_none()
+    );
+    assert!(
+        page.read_with(cx, |page, _| page.plan_update().expect("plan"))
+            .is_empty()
+    );
+
+    page.update(cx, |page, cx| page.choose_version("2.5.0".to_string(), cx));
+    let (info, _) = page
+        .read_with(cx, |page, _| page.central_change())
+        .expect("the choice changes the central version");
+    assert_eq!(info.file, "Directory.Packages.props");
+    assert_eq!(info.projects, 2);
+    let steps = page.read_with(cx, |page, _| page.plan_update().expect("plan"));
+    assert_eq!(steps.len(), 1, "one update for the whole solution");
+    assert_eq!(
+        steps[0].arguments,
+        [
+            "package",
+            "update",
+            "Shared.Pkg@2.5.0",
+            "--project",
+            "/root/A/A.csproj"
+        ]
+    );
+
+    page.update_in(cx, |page, window, cx| page.update_package(window, cx));
+    cx.run_until_parked();
+    assert_eq!(harness.changes().len(), 1);
+    assert!(
+        harness.toasts(cx).iter().any(|message| message.contains(
+            "The central version of Shared.Pkg changed from 2.0.0 to 2.5.0 for 2 projects."
+        )),
+        "{:?}",
+        harness.toasts(cx)
+    );
+}
+
+#[gpui::test]
+async fn installing_into_another_project_only_adds_the_reference_unless_the_version_changes(
+    cx: &mut TestAppContext,
+) {
+    let (harness, cx) = setup(cx, central_three_projects(), quiet_responder()).await;
+    nuget_org_routes(&harness.http);
+    route_package(
+        &harness.http,
+        "Shared.Pkg",
+        &["2.0.0", "2.5.0"],
+        REGISTRATION_VULNERABLE,
+    );
+    let page = harness.open(None, cx);
+    select(&page, "Shared.Pkg", cx);
+    toggle(&page, "/root/C/C.csproj", cx);
+
+    page.update_in(cx, |page, window, cx| page.install(window, cx));
+    cx.run_until_parked();
+    assert_eq!(
+        harness.changes(),
+        [[
+            "package",
+            "add",
+            "Shared.Pkg",
+            "--project",
+            "/root/C/C.csproj",
+            "--version",
+            "2.0.0"
+        ]],
+        "the central version, so the other projects are left alone"
+    );
+    assert!(
+        harness
+            .toasts(cx)
+            .iter()
+            .all(|message| !message.contains("central version")),
+        "{:?}",
+        harness.toasts(cx)
+    );
+    assert_eq!(
+        page.read_with(cx, |page, _| page
+            .central_info("Shared.Pkg")
+            .map(|info| info.projects)),
+        Some(2)
+    );
+
+    page.update(cx, |page, cx| page.choose_version("2.5.0".to_string(), cx));
+    toggle(&page, "/root/C/C.csproj", cx);
+    page.update(cx, |page, cx| {
+        page.toggle_checked("/root/C/C.csproj".into(), cx)
+    });
+    page.update_in(cx, |page, window, cx| page.install(window, cx));
+    cx.run_until_parked();
+    assert!(
+        harness
+            .toasts(cx)
+            .iter()
+            .any(|message| message.contains("changed from 2.0.0 to 2.5.0 for 2 projects")),
+        "{:?}",
+        harness.toasts(cx)
+    );
+}
+
+#[gpui::test]
+async fn the_solution_list_says_how_many_central_versions_nothing_uses(cx: &mut TestAppContext) {
+    let (harness, cx) = setup(cx, central_three_projects(), quiet_responder()).await;
+    let page = harness.open(None, cx);
+    assert_eq!(
+        page.read_with(cx, |page, _| page.list_footer()).as_deref(),
+        Some("1 central version is not used by any project in this solution")
+    );
+    page.update(cx, |page, cx| {
+        page.set_scope(Scope::Project("/root/A/A.csproj".into()), cx)
+    });
+    assert_eq!(page.read_with(cx, |page, _| page.list_footer()), None);
+    set_tab(&page, Tab::Updates, cx);
+    page.update(cx, |page, cx| page.set_scope(Scope::Solution, cx));
+    assert_eq!(page.read_with(cx, |page, _| page.list_footer()), None);
+}
+
+#[gpui::test]
+async fn the_readme_is_shown_without_images_and_badges(cx: &mut TestAppContext) {
+    let (harness, cx) = setup(cx, plain_tree(), quiet_responder()).await;
+    nuget_org_routes(&harness.http);
+    route_package(
+        &harness.http,
+        "Serilog",
+        &["4.0.0", "4.4.0"],
+        REGISTRATION_VULNERABLE,
+    );
+    harness
+        .http
+        .route("v3-flatcontainer/serilog/4.4.0/readme", README_SERILOG);
+    let page = harness.open(None, cx);
+    select(&page, "Serilog", cx);
+
+    let source = page.read_with(cx, |page, cx| {
+        match &page.details.as_ref().expect("details").readme {
+            Readme::Ready(markdown) => markdown.read(cx).source().to_string(),
+            _ => panic!("the readme is not ready"),
+        }
+    });
+    assert_eq!(source.lines().next(), Some("# Serilog"));
+    assert!(!source.contains("!["));
+    assert!(source.contains("Serilog is a diagnostic logging library"));
+}
+
+#[gpui::test]
+async fn installed_rows_of_a_public_only_solution_get_the_nuget_org_icon(cx: &mut TestAppContext) {
+    let (harness, cx) = setup(cx, plain_tree(), quiet_responder()).await;
+    nuget_org_routes(&harness.http);
+    let page = harness.open(None, cx);
+
+    let icon = page
+        .read_with(cx, |page, _| page.icon_of("Serilog"))
+        .expect("an icon url");
+    assert!(icon.ends_with("/serilog/4.0.0/icon"), "{icon}");
+    assert!(icon.starts_with("https://api.nuget.org/"), "{icon}");
+}
+
+#[gpui::test]
+async fn no_package_id_of_a_solution_with_a_private_feed_goes_to_nuget_org_for_an_icon(
+    cx: &mut TestAppContext,
+) {
+    let (harness, cx) = setup(cx, private_feed_tree(), private_feed_responder()).await;
+    nuget_org_routes(&harness.http);
+    let page = harness.open(None, cx);
+    cx.run_until_parked();
+
+    assert_eq!(page.read_with(cx, |page, _| page.icon_of("Serilog")), None);
+    let urls = harness.http.urls().join("\n").to_ascii_lowercase();
+    for id in ["serilog", "newtonsoft", "xunit", "azure"] {
+        assert!(!urls.contains(id), "{id} was sent: {urls}");
+    }
+}
+
+#[test]
+fn the_action_reads_manage_nuget_packages_in_the_palette() {
+    use gpui::Action as _;
+    assert_eq!(
+        ManageNugetPackages::name_for_type(),
+        "dotnet::ManageNugetPackages"
+    );
 }
