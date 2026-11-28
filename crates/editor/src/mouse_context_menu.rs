@@ -8,10 +8,11 @@ use crate::{
 };
 // dotnet-fork:
 use crate::{
-    CodeActionProvider, CodeActionsForSelection,
+    CodeActionProvider,
     actions::{OrganizeImports, RevealInTestsPanel, SetNextStatement},
     code_context_menus::{
-        CodeActionsItem, CodeActionsMenuEntry, is_refactor_action, parse_available_code_action,
+        AvailableCodeAction, CodeActionsItem, CodeActionsMenuEntry, is_refactor_action,
+        parse_available_code_action,
     },
 };
 use gpui::prelude::FluentBuilder;
@@ -22,11 +23,15 @@ use gpui::{
 use project::DisableAiSettings;
 use std::ops::Range;
 use text::PointUtf16;
+use util::ResultExt as _;
 use workspace::OpenInTerminal;
 use zed_actions::agent::AddSelectionToThread;
 use zed_actions::preview::{
     markdown::OpenPreview as OpenMarkdownPreview, svg::OpenPreview as OpenSvgPreview,
 };
+
+// dotnet-fork:
+const TEST_LENS_COMMAND_PREFIX: &str = "dotnet.test.";
 
 // dotnet-fork: the name the C# language is registered under; the Tests panel compares against the same constant.
 pub const CSHARP_LANGUAGE_NAME: &str = "CSharp";
@@ -364,22 +369,65 @@ pub fn deploy_context_menu(
         } else {
             (Vec::new(), std::rc::Rc::new(Vec::new()))
         };
-        let refactor_lsp_entries: std::rc::Rc<[CodeActionsMenuEntry]> = if let Some(target_buffer) =
-            singleton_buffer.as_ref()
-            && let CodeActionsForSelection::Ready(ready) = &editor.code_actions_for_selection
-            && ready.location.buffer == *target_buffer
-        {
-            std::rc::Rc::from(
-                ready
-                    .actions
+        // dotnet-fork: tests are known for the file only when the language server published test code lenses.
+        let has_test_lens =
+            buffer
+                .anchor_to_buffer_anchor(anchor)
+                .is_some_and(|(_, buffer_snapshot)| {
+                    editor
+                        .code_lens_commands_for_buffer(buffer_snapshot.remote_id(), buffer_snapshot)
+                        .iter()
+                        .any(|(command, _)| command.starts_with(TEST_LENS_COMMAND_PREFIX))
+                });
+        let reveal_in_tests = reveal_in_tests && has_test_lens;
+        // dotnet-fork: fetched for the clicked selection, after the selection has moved to the click.
+        let refactor_lsp_entries: std::rc::Rc<
+            std::cell::RefCell<std::rc::Rc<[CodeActionsMenuEntry]>>,
+        > = std::rc::Rc::new(std::cell::RefCell::new(std::rc::Rc::from(Vec::new())));
+        if let Some(target_buffer) = singleton_buffer.as_ref() {
+            let display_snapshot = editor.display_snapshot(cx);
+            let selection = editor.selections.newest_adjusted(&display_snapshot);
+            let multibuffer = editor.buffer().read(cx);
+            let range = multibuffer
+                .text_anchor_for_position(selection.start, cx)
+                .zip(multibuffer.text_anchor_for_position(selection.end, cx))
+                .filter(|((start_buffer, _), (end_buffer, _))| {
+                    start_buffer == target_buffer && end_buffer == target_buffer
+                })
+                .map(|((_, start), (_, end))| start..end);
+            if let Some(range) = range {
+                let providers = editor.code_action_providers.clone();
+                let tasks = providers
                     .iter()
-                    .filter(|available| is_refactor_action(&available.action))
-                    .map(parse_available_code_action)
-                    .collect::<Vec<_>>(),
-            )
-        } else {
-            std::rc::Rc::from(Vec::new())
-        };
+                    .map(|provider| provider.code_actions(target_buffer, range.clone(), window, cx))
+                    .collect::<Vec<_>>();
+                let refactor_lsp_entries = refactor_lsp_entries.clone();
+                cx.spawn_in(window, async move |_, _| {
+                    let mut entries = Vec::new();
+                    for (provider, provider_actions) in providers
+                        .into_iter()
+                        .zip(futures::future::join_all(tasks).await)
+                    {
+                        let Some(provider_actions) = provider_actions.log_err() else {
+                            continue;
+                        };
+                        entries.extend(
+                            provider_actions
+                                .into_iter()
+                                .filter(is_refactor_action)
+                                .map(|action| {
+                                    parse_available_code_action(&AvailableCodeAction {
+                                        action,
+                                        provider: provider.clone(),
+                                    })
+                                }),
+                        );
+                    }
+                    *refactor_lsp_entries.borrow_mut() = std::rc::Rc::from(entries);
+                })
+                .detach();
+            }
+        }
         let has_custom_entries = !custom_entries.is_empty();
         let editor_weak = cx.entity().downgrade();
         let workspace_weak = workspace.as_ref().map(|workspace| workspace.downgrade());
@@ -476,6 +524,7 @@ pub fn deploy_context_menu(
                                 );
                             }
                         }
+                        let refactor_lsp_entries = refactor_lsp_entries.borrow().clone();
                         if !refactor_lsp_entries.is_empty()
                             && let Some(buffer) = refactor_buffer.as_ref()
                         {
@@ -938,6 +987,72 @@ mod tests {
         assert!(
             clicked.load(std::sync::atomic::Ordering::SeqCst),
             "clicking contributed refactor submenu item must invoke its handler"
+        );
+    }
+
+    // dotnet-fork:
+    #[gpui::test]
+    async fn test_mouse_context_menu_refactor_submenu_lists_language_server_refactors(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        init_test(cx, |_| {});
+
+        let mut cx = EditorLspTestContext::new_rust(
+            lsp::ServerCapabilities {
+                code_action_provider: Some(lsp::CodeActionProviderCapability::Options(
+                    lsp::CodeActionOptions {
+                        code_action_kinds: Some(vec![
+                            lsp::CodeActionKind::QUICKFIX,
+                            lsp::CodeActionKind::REFACTOR_EXTRACT,
+                        ]),
+                        ..Default::default()
+                    },
+                )),
+                ..Default::default()
+            },
+            cx,
+        )
+        .await;
+        cx.set_state("ˇfn example() { let x = 1; }");
+        let point = cx.display_point("fn example() { let ˇx = 1; }");
+
+        let mut code_action_requests = cx
+            .set_request_handler::<lsp::request::CodeActionRequest, _, _>(
+                move |_, _, _| async move {
+                    Ok(Some(vec![
+                        lsp::CodeActionOrCommand::CodeAction(lsp::CodeAction {
+                            title: "Add missing using".to_string(),
+                            kind: Some(lsp::CodeActionKind::QUICKFIX),
+                            ..Default::default()
+                        }),
+                        lsp::CodeActionOrCommand::CodeAction(lsp::CodeAction {
+                            title: "Extract method".to_string(),
+                            kind: Some(lsp::CodeActionKind::REFACTOR_EXTRACT),
+                            ..Default::default()
+                        }),
+                    ]))
+                },
+            );
+
+        cx.update_editor(|editor, window, cx| {
+            deploy_context_menu(editor, Some(Default::default()), point, window, cx);
+        });
+        futures::StreamExt::next(&mut code_action_requests).await;
+        cx.run_until_parked();
+
+        let refactor_bounds = cx
+            .debug_bounds("MENU_ITEM-Refactor")
+            .expect("right-click context menu must expose the Refactor submenu");
+        cx.simulate_click(refactor_bounds.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+
+        assert!(
+            cx.debug_bounds("MENU_ITEM-Extract method").is_some(),
+            "Refactor submenu must list language-server refactor code actions"
+        );
+        assert!(
+            cx.debug_bounds("MENU_ITEM-Add missing using").is_none(),
+            "Refactor submenu must not list quick fixes"
         );
     }
 }

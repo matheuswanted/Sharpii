@@ -1527,6 +1527,8 @@ impl CompletionsMenu {
         enum MatchTier<'a> {
             WordStartMatch {
                 sort_exact: Reverse<i32>,
+                // dotnet-fork: an exact snippet prefix match beats other exact matches.
+                sort_exact_snippet: Reverse<i32>,
                 sort_snippet: Reverse<i32>,
                 sort_score: Reverse<OrderedFloat<f64>>,
                 sort_positions: Vec<usize>,
@@ -1598,8 +1600,12 @@ impl CompletionsMenu {
                     0
                 });
 
+                // dotnet-fork:
+                let sort_exact_snippet = Reverse(i32::from(is_snippet && sort_exact.0 == 1));
+
                 MatchTier::WordStartMatch {
                     sort_exact,
+                    sort_exact_snippet,
                     sort_snippet,
                     sort_score,
                     sort_positions,
