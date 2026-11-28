@@ -3484,6 +3484,8 @@ impl Interactivity {
                     scroll_offset.y += delta_y;
                     scroll_offset.x += delta_x;
                     if *scroll_offset != old_scroll_offset {
+                        // dotnet-fork:
+                        cx.default_global::<TooltipScrollEpoch>().0 += 1;
                         cx.notify(current_view);
                     }
                 }
@@ -4036,6 +4038,8 @@ fn show_tooltip(
     let new_tooltip = build_tooltip(window, cx).map(|(view, tooltip_is_hoverable)| {
         let weak_active_tooltip = Rc::downgrade(active_tooltip);
         let check_is_hovered_during_prepaint = check_is_hovered_during_prepaint.clone();
+        // dotnet-fork:
+        let shown_at_scroll_epoch = cx.default_global::<TooltipScrollEpoch>().0;
         ActiveTooltip::Visible {
             tooltip: AnyTooltip {
                 view,
@@ -4050,6 +4054,13 @@ fn show_tooltip(
                     let Some(active_tooltip) = weak_active_tooltip.upgrade() else {
                         return false;
                     };
+                    // dotnet-fork:
+                    if !tooltip_is_hoverable
+                        && cx.default_global::<TooltipScrollEpoch>().0 != shown_at_scroll_epoch
+                    {
+                        clear_active_tooltip(&active_tooltip, window);
+                        return false;
+                    }
                     handle_tooltip_check_visible_and_update(
                         &active_tooltip,
                         tooltip_is_hoverable,
@@ -4149,6 +4160,12 @@ fn handle_tooltip_check_visible_and_update(
 
     active_tooltip.borrow().is_some()
 }
+
+// dotnet-fork:
+#[derive(Default)]
+struct TooltipScrollEpoch(u64);
+
+impl Global for TooltipScrollEpoch {}
 
 #[derive(Default)]
 pub(crate) struct GroupHitboxes(HashMap<SharedString, SmallVec<[HitboxId; 1]>>);
@@ -4546,7 +4563,7 @@ mod tests {
     use super::*;
     use crate::{
         AnyWindowHandle, AppContext as _, Context, GestureTuning, InputEvent, IntoElement,
-        Keystroke, MouseMoveEvent, TestAppContext, TouchEvent, TouchId, canvas,
+        Keystroke, MouseMoveEvent, ScrollDelta, TestAppContext, TouchEvent, TouchId, canvas,
         util::FluentBuilder as _,
     };
     use std::{cell::Cell, rc::Weak};
@@ -4889,6 +4906,8 @@ mod tests {
     struct TooltipCaptureElement {
         child: AnyElement,
         captured_active_tooltip: CapturedActiveTooltip,
+        // dotnet-fork:
+        ancestor: Option<&'static str>,
     }
 
     impl Element for TooltipCaptureElement {
@@ -4936,17 +4955,25 @@ mod tests {
             cx: &mut App,
         ) {
             self.child.paint(window, cx);
-            window.with_global_id("target".into(), |global_id, window| {
-                window.with_element_state::<InteractiveElementState, _>(
-                    global_id,
-                    |state, _window| {
-                        let state = state.unwrap();
-                        *self.captured_active_tooltip.borrow_mut() =
-                            state.active_tooltip.as_ref().map(Rc::downgrade);
-                        ((), state)
-                    },
-                )
-            });
+            let capture = |window: &mut Window| {
+                window.with_global_id("target".into(), |global_id, window| {
+                    window.with_element_state::<InteractiveElementState, _>(
+                        global_id,
+                        |state, _window| {
+                            let state = state.unwrap();
+                            *self.captured_active_tooltip.borrow_mut() =
+                                state.active_tooltip.as_ref().map(Rc::downgrade);
+                            ((), state)
+                        },
+                    )
+                })
+            };
+            match self.ancestor {
+                Some(ancestor) => {
+                    window.with_global_id(ancestor.into(), |_, window| capture(window))
+                }
+                None => capture(window),
+            }
         }
     }
 
@@ -4972,8 +4999,105 @@ mod tests {
                     )
                     .into_any_element(),
                 captured_active_tooltip: self.captured_active_tooltip.clone(),
+                ancestor: None,
             }
         }
+    }
+
+    // dotnet-fork:
+    struct TooltipInScroller {
+        captured_active_tooltip: CapturedActiveTooltip,
+    }
+
+    impl Render for TooltipInScroller {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            TooltipCaptureElement {
+                child: div()
+                    .size_full()
+                    .child(
+                        div()
+                            .id("scroller")
+                            .w(px(100.))
+                            .h(px(100.))
+                            .overflow_y_scroll()
+                            .child(
+                                div().h(px(400.)).child(
+                                    div()
+                                        .id("target")
+                                        .w(px(50.))
+                                        .h(px(50.))
+                                        .tooltip(|_, cx| cx.new(|_| TestTooltipView).into()),
+                                ),
+                            ),
+                    )
+                    .into_any_element(),
+                captured_active_tooltip: self.captured_active_tooltip.clone(),
+                ancestor: Some("scroller"),
+            }
+        }
+    }
+
+    // dotnet-fork: not run, gpui tests are outside the test set.
+    #[test]
+    fn tooltip_hides_when_an_ancestor_scrolls() {
+        let mut test_app = TestAppContext::single();
+        let captured_active_tooltip: CapturedActiveTooltip = Rc::new(RefCell::new(None));
+        let any_window: crate::AnyWindowHandle = test_app
+            .add_window({
+                let captured_active_tooltip = captured_active_tooltip.clone();
+                move |_, _| TooltipInScroller {
+                    captured_active_tooltip,
+                }
+            })
+            .into();
+        test_app
+            .update_window(any_window, |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+        test_app
+            .update_window(any_window, |_, window, cx| {
+                window.dispatch_event(
+                    MouseMoveEvent {
+                        position: point(px(10.), px(10.)),
+                        modifiers: Default::default(),
+                        pressed_button: None,
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+                window.draw(cx).clear(cx);
+            })
+            .unwrap();
+        let active_tooltip = captured_active_tooltip
+            .borrow()
+            .clone()
+            .unwrap()
+            .upgrade()
+            .unwrap();
+        test_app
+            .dispatcher
+            .advance_clock(DEFAULT_TOOLTIP_SHOW_DELAY);
+        test_app.run_until_parked();
+        assert!(matches!(
+            active_tooltip.borrow().as_ref(),
+            Some(ActiveTooltip::Visible { .. })
+        ));
+
+        test_app
+            .update_window(any_window, |_, window, cx| {
+                window.dispatch_event(
+                    ScrollEvent {
+                        position: point(px(10.), px(10.)),
+                        delta: ScrollDelta::Pixels(point(px(0.), px(-30.))),
+                        ..Default::default()
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+                window.draw(cx).clear(cx);
+            })
+            .unwrap();
+
+        assert!(active_tooltip.borrow().is_none());
     }
 
     #[test]

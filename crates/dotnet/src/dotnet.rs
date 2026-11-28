@@ -86,8 +86,8 @@ pub use packages::{
     add_arguments, central_props_candidates, change_outcome, classify_requested_version,
     display_version, first_error_line, installed_packages, is_newer, merge_solution_packages,
     parse_assets, parse_assets_packages, parse_package_search, remove_arguments,
-    remove_package_version, restored_version, search_arguments, unused_central_versions,
-    update_arguments, update_commands,
+    remove_package_version, restore_is_current, restored_version, search_arguments,
+    unused_central_versions, update_arguments, update_commands,
 };
 pub use project::{
     ItemAction, ItemKind, PackageReference, ProjectFile, ProjectItem, nested_project_directories,

@@ -8,13 +8,13 @@ use std::{
 use anyhow::{Context as _, Result};
 use collections::HashMap;
 use dotnet::{
-    AddPackage, ChangeOutcome, DependencyGroup, Deprecation, NuGetVersion, PackageEntry,
-    PackageSource, PackageUpdate, PackageUsage, ProjectPackages, RegistrationPage, ServiceIndex,
-    VersionSource, VulnerabilityData, add_arguments, best_dependency_group, change_outcome,
-    classify_requested_version, command_line, display_version, first_error_line, format_downloads,
-    icon_url, is_newer, latest_version, merge_solution_packages, remove_arguments,
-    restored_version, severity_label, strip_readme_images, unused_central_versions,
-    update_commands,
+    AddPackage, ChangeOutcome, DependencyGroup, Deprecation, InstalledPackage, NuGetVersion,
+    PackageEntry, PackageSource, PackageUpdate, PackageUsage, ProjectPackages, RegistrationPage,
+    ServiceIndex, VersionSource, VulnerabilityData, add_arguments, best_dependency_group,
+    change_outcome, classify_requested_version, command_line, display_version, first_error_line,
+    format_downloads, icon_url, is_newer, latest_version, merge_solution_packages,
+    remove_arguments, restore_is_current, restored_version, severity_label, strip_readme_images,
+    unused_central_versions, update_commands,
 };
 use editor::{Editor, EditorEvent};
 use fs::Fs;
@@ -43,10 +43,9 @@ use workspace::{
 use crate::{
     build_problems::{ToastAction, dismiss_toast, output_for_workspace, show_toast},
     nuget_client::{
-        self, AssetsRequest, Cli, Loaded, PAGE_SIZE, ProjectInfo, RemoteDetails, Restored,
-        load_deprecation, load_package_versions, load_registration_page, load_remote_details,
-        load_service_index, load_vulnerability_data, read_assets, read_package_sources,
-        search_nuget_org,
+        self, Cli, Loaded, PAGE_SIZE, ProjectInfo, RemoteDetails, Restored, load_deprecation,
+        load_package_versions, load_registration_page, load_remote_details, load_service_index,
+        load_vulnerability_data, read_assets, read_package_sources, search_nuget_org,
     },
     restore::roslyn_servers,
     solution_view::{active_solution_worktree, stored_solution_file},
@@ -415,7 +414,7 @@ fn hosts_for_addresses(text: &str) -> String {
 /// A quiet line under the banners.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Note {
-    /// Projects without a usable assets file (none, or older than the project file): their
+    /// Projects without a usable assets file (none, or restored for other packages than the project asks for): their
     /// transitive packages were not looked at.
     TransitiveUnchecked(usize),
     /// Package ids a lookup failed for, while the rest of the stage worked.
@@ -488,7 +487,7 @@ struct StatusPlan {
     index: Option<ServiceIndex>,
     private_sources: Vec<String>,
     prerelease: bool,
-    projects: Vec<AssetsRequest>,
+    projects: Vec<PathBuf>,
 }
 
 /// What a project's assets file can be trusted for.
@@ -685,7 +684,10 @@ impl Item for NuGetPage {
     type Event = ItemEvent;
 
     fn tab_content_text(&self, _detail: usize, _cx: &App) -> SharedString {
-        "NuGet".into()
+        match self.solution_file.file_stem() {
+            Some(name) => format!("NuGet: {}", name.to_string_lossy()).into(),
+            None => "NuGet".into(),
+        }
     }
 
     fn telemetry_event_text(&self) -> Option<&'static str> {
@@ -1036,18 +1038,7 @@ impl NuGetPage {
                 .loaded
                 .projects
                 .iter()
-                .map(|project| AssetsRequest {
-                    project: project.path.clone(),
-                    inputs: std::iter::once(project.path.clone())
-                        .chain(
-                            self.loaded
-                                .central_of
-                                .get(&project.path)
-                                .and_then(|index| self.loaded.central.get(*index))
-                                .map(|central| central.path.clone()),
-                        )
-                        .collect(),
-                })
+                .map(|project| project.path.clone())
                 .collect(),
         };
         self.status_task = Some(cx.spawn(async move |this, cx| {
@@ -1390,9 +1381,8 @@ impl NuGetPage {
         self.deprecation_of(id).is_some()
     }
 
-    /// What the assets file of a project can be trusted for: it is stale when the project file
-    /// or its props file was saved after the restore, or when the packages it asked for then
-    /// are not the ones the project file lists now.
+    /// What the assets file of a project can be trusted for: it is stale when the packages and
+    /// versions it was restored for are not the ones the project asks for now.
     fn restore_state(&self, project: &ProjectInfo) -> RestoreState<'_> {
         if self.loaded.unreadable.contains(&project.path) {
             return RestoreState::Unreadable;
@@ -1402,22 +1392,17 @@ impl NuGetPage {
             Some(None) => return RestoreState::Missing,
             Some(Some(restored)) => restored,
         };
-        let asked_for: BTreeSet<String> = self
+        let asked_for: Vec<InstalledPackage> = self
             .loaded
             .packages
             .iter()
             .filter(|packages| Path::new(&packages.project) == project.path)
-            .flat_map(|packages| &packages.packages)
-            .map(|package| package.id.to_ascii_lowercase())
+            .flat_map(|packages| packages.packages.iter().cloned())
             .collect();
-        let differs = restored
-            .direct
-            .as_ref()
-            .is_some_and(|restored_direct| *restored_direct != asked_for);
-        if restored.project_newer || differs {
-            RestoreState::Stale
-        } else {
+        if restore_is_current(Some(&restored.assets), &asked_for) {
             RestoreState::Fresh(restored)
+        } else {
+            RestoreState::Stale
         }
     }
 
@@ -1450,6 +1435,7 @@ impl NuGetPage {
             if let RestoreState::Fresh(restored) = self.restore_state(project) {
                 ids.extend(
                     restored
+                        .assets
                         .packages
                         .iter()
                         .map(|package| package.id.to_ascii_lowercase()),
@@ -1480,7 +1466,7 @@ impl NuGetPage {
                 .flat_map(|packages| &packages.packages)
                 .map(|package| package.id.to_ascii_lowercase())
                 .collect();
-            for package in &restored.packages {
+            for package in &restored.assets.packages {
                 let key = package.id.to_ascii_lowercase();
                 if direct.contains(&key) {
                     continue;

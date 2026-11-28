@@ -1115,6 +1115,9 @@ pub struct RestoredAssets {
     /// Lower-case ids of the packages the project asked for when it was restored, without the
     /// ones the SDK adds by itself. `None` when the file does not say.
     pub direct: Option<BTreeSet<String>>,
+    /// The version text each direct package was restored with, by lower-case id, one entry per
+    /// target framework. Empty when `direct` is `None`.
+    pub direct_versions: BTreeMap<String, Vec<String>>,
 }
 
 pub fn parse_assets(text: &str) -> Result<RestoredAssets> {
@@ -1130,6 +1133,8 @@ pub fn parse_assets(text: &str) -> Result<RestoredAssets> {
         target: String,
         #[serde(default)]
         auto_referenced: bool,
+        #[serde(default)]
+        version: Option<String>,
     }
     #[derive(Deserialize)]
     struct Framework {
@@ -1150,18 +1155,24 @@ pub fn parse_assets(text: &str) -> Result<RestoredAssets> {
     }
     let assets: Assets = serde_json_lenient::from_str(strip_bom(text))
         .context("project.assets.json is not the expected JSON")?;
+    let mut direct_versions: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let direct = assets
         .project
         .and_then(|project| project.frameworks)
         .map(|frameworks| {
-            frameworks
+            for (id, dependency) in frameworks
                 .into_values()
                 .flat_map(|framework| framework.dependencies)
                 .filter(|(_, dependency)| {
                     dependency.target.eq_ignore_ascii_case("Package") && !dependency.auto_referenced
                 })
-                .map(|(id, _)| id.to_ascii_lowercase())
-                .collect()
+            {
+                direct_versions
+                    .entry(id.to_ascii_lowercase())
+                    .or_default()
+                    .extend(dependency.version);
+            }
+            direct_versions.keys().cloned().collect()
         });
     let packages = assets
         .libraries
@@ -1175,7 +1186,49 @@ pub fn parse_assets(text: &str) -> Result<RestoredAssets> {
             })
         })
         .collect();
-    Ok(RestoredAssets { packages, direct })
+    Ok(RestoredAssets {
+        packages,
+        direct,
+        direct_versions,
+    })
+}
+
+/// Whether the restore recorded in `assets` is the one the project would get now: the same
+/// direct package ids and, for each package asked for with a plain version, a pin or a range,
+/// the same lowest version. Floating and property-based versions only compare by id. `None` (no
+/// assets file) is never current; a file that does not list its direct packages cannot be
+/// compared and counts as current.
+pub fn restore_is_current(assets: Option<&RestoredAssets>, asked: &[InstalledPackage]) -> bool {
+    let Some(assets) = assets else {
+        return false;
+    };
+    let Some(direct) = &assets.direct else {
+        return true;
+    };
+    let asked_ids: BTreeSet<String> = asked
+        .iter()
+        .map(|package| package.id.to_ascii_lowercase())
+        .collect();
+    if asked_ids != *direct {
+        return false;
+    }
+    asked.iter().all(|package| {
+        let Some(wanted) = package
+            .requested_version
+            .as_deref()
+            .and_then(restored_version)
+        else {
+            return true;
+        };
+        let restored: Vec<NuGetVersion> = assets
+            .direct_versions
+            .get(&package.id.to_ascii_lowercase())
+            .into_iter()
+            .flatten()
+            .filter_map(|version| restored_version(version))
+            .collect();
+        restored.is_empty() || restored.contains(&wanted)
+    })
 }
 
 /// The packages (not projects) a restore resolved for one project, direct and transitive.
@@ -2130,6 +2183,74 @@ mod tests {
             ]))
         );
         assert_eq!(parse_assets(r#"{"libraries":{}}"#).unwrap().direct, None);
+    }
+
+    fn assets_asking_for(dependencies: &str) -> RestoredAssets {
+        parse_assets(&format!(
+            r#"{{"libraries":{{}},"project":{{"frameworks":{{"net8.0":{{"dependencies":{{{dependencies}}}}}}}}}}}"#
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_restore_is_current_when_the_direct_packages_and_versions_match() {
+        // synthetic: shaped like the dependencies of a real assets file
+        let assets = assets_asking_for(
+            r#""Serilog":{"target":"Package","version":"[4.0.0, )"},
+               "Dapper":{"target":"Package","version":"[2.1.0, 2.1.0]"}"#,
+        );
+        let asked = [
+            installed("serilog", Some("4.0.0"), VersionSource::Project),
+            installed("Dapper", Some("[2.1.0]"), VersionSource::Project),
+        ];
+        assert!(restore_is_current(Some(&assets), &asked));
+    }
+
+    #[test]
+    fn a_restore_is_stale_when_a_package_was_added_or_removed() {
+        let assets = assets_asking_for(r#""Serilog":{"target":"Package","version":"[4.0.0, )"}"#);
+        let added = [
+            installed("Serilog", Some("4.0.0"), VersionSource::Project),
+            installed("Dapper", Some("2.1.0"), VersionSource::Project),
+        ];
+        assert!(!restore_is_current(Some(&assets), &added));
+        assert!(!restore_is_current(Some(&assets), &[]));
+    }
+
+    #[test]
+    fn a_restore_is_stale_when_a_version_changed() {
+        let assets = assets_asking_for(r#""Serilog":{"target":"Package","version":"[4.0.0, )"}"#);
+        let asked = [installed("Serilog", Some("4.1.0"), VersionSource::Project)];
+        assert!(!restore_is_current(Some(&assets), &asked));
+    }
+
+    #[test]
+    fn a_central_version_is_compared_like_a_project_version() {
+        let assets = assets_asking_for(
+            r#""Serilog":{"target":"Package","version":"[4.0.0, )","versionCentrallyManaged":true}"#,
+        );
+        let props = central(
+            "<Project><PropertyGroup><ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally></PropertyGroup><ItemGroup><PackageVersion Include=\"Serilog\" Version=\"4.0.0\"/></ItemGroup></Project>",
+        );
+        let reference =
+            "<Project><ItemGroup><PackageReference Include=\"Serilog\" /></ItemGroup></Project>";
+        let asked = installed_packages(reference, Some(&props)).unwrap();
+        assert!(restore_is_current(Some(&assets), &asked));
+
+        let bumped = central(
+            "<Project><PropertyGroup><ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally></PropertyGroup><ItemGroup><PackageVersion Include=\"Serilog\" Version=\"4.2.0\"/></ItemGroup></Project>",
+        );
+        let asked = installed_packages(reference, Some(&bumped)).unwrap();
+        assert!(!restore_is_current(Some(&assets), &asked));
+    }
+
+    #[test]
+    fn floating_versions_compare_by_id_only_and_a_missing_file_is_never_current() {
+        let assets = assets_asking_for(r#""Serilog":{"target":"Package","version":"[4.*, )"}"#);
+        let asked = [installed("Serilog", Some("4.*"), VersionSource::Project)];
+        assert!(restore_is_current(Some(&assets), &asked));
+        assert!(!restore_is_current(None, &asked));
+        assert!(!restore_is_current(None, &[]));
     }
 
     #[test]

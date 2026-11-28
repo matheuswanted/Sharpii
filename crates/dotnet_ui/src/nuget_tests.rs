@@ -1109,16 +1109,17 @@ fn transitive_tree() -> serde_json::Value {
 }
 
 /// SYNTHETIC: the real assets file of the throwaway project, for a project that asks for `direct`
-/// instead of Serilog.Sinks.File: the restore of a project is only trusted while it asks for what
-/// the project file lists.
-fn assets_asking_for(direct: &str) -> String {
+/// at `version` instead of Serilog.Sinks.File: the restore of a project is only trusted while it
+/// asks for what the project file lists. A restore writes a plain version as `[version, )`.
+fn assets_asking_for(direct: &str, version: &str) -> String {
     let mut assets: serde_json::Value = serde_json::from_str(PROJECT_ASSETS).expect("real assets");
     let dependencies = assets["project"]["frameworks"]["net8.0"]["dependencies"]
         .as_object_mut()
         .expect("the direct dependencies");
-    let entry = dependencies
+    let mut entry = dependencies
         .remove("Serilog.Sinks.File")
         .expect("the throwaway project's reference");
+    entry["version"] = json!(format!("[{version}, )"));
     dependencies.insert(direct.to_string(), entry);
     assets.to_string()
 }
@@ -1190,7 +1191,7 @@ async fn projects_without_an_assets_file_say_so_and_restore_fills_them_in(cx: &m
             Reply {
                 writes: vec![(
                     "/root/Api/obj/project.assets.json".to_string(),
-                    assets_asking_for("xunit"),
+                    assets_asking_for("xunit", "2.9.3"),
                 )],
                 ..Reply::lines("Restored")
             }
@@ -1398,7 +1399,7 @@ async fn an_assets_file_written_by_a_restore_outside_the_page_fills_in_the_trans
     write_file(
         &harness,
         "/root/Api/obj/project.assets.json",
-        &assets_asking_for("xunit"),
+        &assets_asking_for("xunit", "2.9.3"),
     )
     .await;
     advance(cx, 400);
@@ -3597,7 +3598,7 @@ async fn a_reference_removed_by_hand_takes_the_transitive_packages_of_its_restor
 }
 
 #[gpui::test]
-async fn a_project_file_saved_after_the_restore_makes_its_transitive_data_stale(
+async fn a_project_file_saved_again_with_the_same_references_keeps_its_transitive_data(
     cx: &mut TestAppContext,
 ) {
     let (harness, cx) = setup(cx, transitive_tree(), quiet_responder()).await;
@@ -3605,7 +3606,6 @@ async fn a_project_file_saved_after_the_restore_makes_its_transitive_data_stale(
     let page = harness.open(None, cx);
     assert_eq!(transitive_rows(&page, cx), ["Serilog"]);
 
-    // The same references, saved again after the restore.
     write_file(
         &harness,
         "/root/Lib/Lib.csproj",
@@ -3617,17 +3617,42 @@ async fn a_project_file_saved_after_the_restore_makes_its_transitive_data_stale(
     .await;
     advance(cx, 400);
 
+    assert_eq!(transitive_rows(&page, cx), ["Serilog"]);
+    assert!(
+        page.read_with(cx, |page, _| page.notes())
+            .iter()
+            .all(|note| *note != Note::TransitiveUnchecked(2))
+    );
+}
+
+#[gpui::test]
+async fn a_changed_version_makes_the_transitive_data_stale_until_a_restore_records_it(
+    cx: &mut TestAppContext,
+) {
+    let (harness, cx) = setup(cx, transitive_tree(), quiet_responder()).await;
+    route_serilog_advisory(&harness.http);
+    let page = harness.open(None, cx);
+    assert_eq!(transitive_rows(&page, cx), ["Serilog"]);
+
+    write_file(
+        &harness,
+        "/root/Lib/Lib.csproj",
+        &csproj("<PackageReference Include=\"Serilog.Sinks.File\" Version=\"5.0.1\" />"),
+    )
+    .await;
+    advance(cx, 400);
+
     assert_eq!(transitive_rows(&page, cx), Vec::<String>::new());
     assert!(
         page.read_with(cx, |page, _| page.notes())
             .contains(&Note::TransitiveUnchecked(2))
     );
 
-    // A restore writes the assets file after the project file: the data is good again.
+    // SYNTHETIC: the assets file a restore of 5.0.1 would write.
     write_file(
         &harness,
         "/root/Lib/obj/project.assets.json",
-        PROJECT_ASSETS,
+        &PROJECT_ASSETS.replace("[5.0.0, )", "[5.0.1, )"),
     )
     .await;
     advance(cx, 400);
@@ -3635,12 +3660,17 @@ async fn a_project_file_saved_after_the_restore_makes_its_transitive_data_stale(
 }
 
 #[gpui::test]
-async fn a_props_file_saved_after_the_restore_makes_the_transitive_data_stale(
+async fn a_central_version_changed_in_the_props_file_is_stale_until_a_restore_records_it(
     cx: &mut TestAppContext,
 ) {
+    let props = |version: &str| {
+        format!(
+            "<Project><PropertyGroup><ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally></PropertyGroup><ItemGroup><PackageVersion Include=\"Serilog.Sinks.File\" Version=\"{version}\" /></ItemGroup></Project>"
+        )
+    };
     let tree = json!({
         "Sample.slnx": "<Solution><Project Path=\"Lib/Lib.csproj\" /></Solution>",
-        "Directory.Packages.props": "<Project><ItemGroup><PackageVersion Include=\"Serilog.Sinks.File\" Version=\"5.0.0\" /></ItemGroup></Project>",
+        "Directory.Packages.props": props("5.0.0"),
         "Lib": {
             "Lib.csproj": csproj("<PackageReference Include=\"Serilog.Sinks.File\" />"),
             "obj": { "project.assets.json": PROJECT_ASSETS },
@@ -3652,19 +3682,30 @@ async fn a_props_file_saved_after_the_restore_makes_the_transitive_data_stale(
     assert_eq!(transitive_rows(&page, cx), ["Serilog"]);
     assert!(page.read_with(cx, |page, _| page.notes().is_empty()));
 
-    write_file(
-        &harness,
-        "/root/Directory.Packages.props",
-        "<Project><ItemGroup><PackageVersion Include=\"Serilog.Sinks.File\" Version=\"5.0.1\" /></ItemGroup></Project>",
-    )
-    .await;
+    // Saving the props file again with the same content changes nothing.
+    write_file(&harness, "/root/Directory.Packages.props", &props("5.0.0")).await;
     advance(cx, 400);
+    assert_eq!(transitive_rows(&page, cx), ["Serilog"]);
+    assert!(page.read_with(cx, |page, _| page.notes().is_empty()));
 
+    write_file(&harness, "/root/Directory.Packages.props", &props("5.0.1")).await;
+    advance(cx, 400);
     assert_eq!(transitive_rows(&page, cx), Vec::<String>::new());
     assert_eq!(
         page.read_with(cx, |page, _| page.notes()),
         [Note::TransitiveUnchecked(1)]
     );
+
+    // SYNTHETIC: the assets file a restore of 5.0.1 would write.
+    write_file(
+        &harness,
+        "/root/Lib/obj/project.assets.json",
+        &PROJECT_ASSETS.replace("[5.0.0, )", "[5.0.1, )"),
+    )
+    .await;
+    advance(cx, 400);
+    assert_eq!(transitive_rows(&page, cx), ["Serilog"]);
+    assert!(page.read_with(cx, |page, _| page.notes().is_empty()));
 }
 
 #[gpui::test]

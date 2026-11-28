@@ -965,6 +965,8 @@ pub fn render_launch_control(
         .rounded_sm()
         .bg(cx.theme().colors().element_background)
         .debug_selector(|| "launch-profile-control".into())
+        // dotnet-fork:
+        .occlude()
         .on_click(|_, _, cx| cx.stop_propagation());
     // The inset outline of `SplitButton` (ui/src/components/button/split_button.rs): in some
     // themes `element_background` equals the panel background, so the fill alone cannot show.
