@@ -765,6 +765,27 @@ pub fn classify_sln_add(exit_code: i32, output: &str) -> SolutionAddOutcome {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SolutionRemoveOutcome {
+    Removed,
+    /// Exit code 0 with "could not be found in the solution": the solution file is unchanged.
+    NotInSolution,
+    /// Anything else, with the trimmed output.
+    OtherFailure(String),
+}
+
+/// Classifies `dotnet sln remove`. `exit_code` and `output` (stdout and stderr together).
+pub fn classify_sln_remove(exit_code: i32, output: &str) -> SolutionRemoveOutcome {
+    let lowered = output.to_lowercase();
+    if exit_code == 0 && lowered.contains("could not be found in the solution") {
+        SolutionRemoveOutcome::NotInSolution
+    } else if exit_code == 0 && lowered.contains("removed from the solution") {
+        SolutionRemoveOutcome::Removed
+    } else {
+        SolutionRemoveOutcome::OtherFailure(output.trim().to_string())
+    }
+}
+
 /// Reads the fixed-width table of `dotnet new list --columns-all` into groups without
 /// parameters, descriptions or frameworks. Columns are found from the header and the dashed
 /// line under it. The CLI shortens long names with `...` and the table has no description.
@@ -989,6 +1010,10 @@ mod tests {
     const SLN_ALREADY: &str = include_str!("fixtures_templates/sln_add_already.txt");
     // source: `dotnet sln Demo.slnx add Nope/Nope.csproj` (exit 1)
     const SLN_NOT_FOUND: &str = include_str!("fixtures_templates/sln_add_notfound.txt");
+    // source: `dotnet sln Demo.slnx remove Lib/Lib.csproj` after the add above (exit 0), DOTNET_CLI_UI_LANGUAGE=en
+    const SLN_REMOVED: &str = include_str!("fixtures_templates/sln_remove_removed.txt");
+    // source: the same command run a second time, and `remove Nope/Nope.csproj` (exit 0 both)
+    const SLN_REMOVE_MISSING: &str = include_str!("fixtures_templates/sln_remove_missing.txt");
 
     fn catalog() -> TemplateCatalog {
         parse_template_cache(CACHE).expect("the fixture parses")
@@ -1873,6 +1898,35 @@ mod tests {
         assert_eq!(
             classify_sln_add(1, SLN_NOT_FOUND),
             SolutionAddOutcome::NotFound
+        );
+    }
+
+    #[test]
+    fn classifies_sln_remove_output() {
+        assert_eq!(
+            classify_sln_remove(0, SLN_REMOVED),
+            SolutionRemoveOutcome::Removed
+        );
+        assert_eq!(
+            classify_sln_remove(0, SLN_REMOVE_MISSING),
+            SolutionRemoveOutcome::NotInSolution
+        );
+    }
+
+    #[test]
+    fn classifies_other_sln_remove_results_as_failures() {
+        // synthetic
+        assert_eq!(
+            classify_sln_remove(1, "  Invalid solution `x.sln`.\n"),
+            SolutionRemoveOutcome::OtherFailure("Invalid solution `x.sln`.".to_string())
+        );
+        assert_eq!(
+            classify_sln_remove(1, SLN_REMOVE_MISSING),
+            SolutionRemoveOutcome::OtherFailure(SLN_REMOVE_MISSING.trim().to_string())
+        );
+        assert_eq!(
+            classify_sln_remove(0, ""),
+            SolutionRemoveOutcome::OtherFailure(String::new())
         );
     }
 

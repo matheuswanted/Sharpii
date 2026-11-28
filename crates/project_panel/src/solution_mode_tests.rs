@@ -1,7 +1,7 @@
 // Panel behaviour of the solution view on the production wiring: the real `ProjectPanel`, the
 // real `SolutionView`, a `FakeFs` worktree. Every fixture in this file is synthetic.
 use super::*;
-use dotnet_ui::ProjectFilesMode;
+use dotnet_ui::{DependencyRow, ProjectFilesMode};
 use file_icons::FileIcons;
 use gpui::{AnyWindowHandle, Modifiers, TestAppContext, VisualTestContext};
 use language::{
@@ -2050,8 +2050,8 @@ async fn a_solution_folder_row_has_a_menu_with_the_build_actions(cx: &mut TestAp
     );
     assert_eq!(
         selectable_entries(&setup, cx),
-        5,
-        "Build, Rebuild, Clean, Restore, New Project: no Run Tests without a test project, never Debug Tests"
+        6,
+        "Build, Rebuild, Clean, Restore, New Project, Add Existing Project: no Run Tests without a test project, never Debug Tests"
     );
     for (nth, action) in [
         BuildAction::Build,
@@ -2095,8 +2095,8 @@ async fn a_solution_folder_without_projects_offers_only_new_project(cx: &mut Tes
 
     assert_eq!(
         selectable_entries(&setup, cx),
-        1,
-        "a folder with no project has nothing to build, only New Project"
+        2,
+        "a folder with no project has nothing to build, only New Project and Add Existing Project"
     );
     let project = row_id(&setup.panel, "App", cx);
     deploy(&setup, project, cx);
@@ -2120,15 +2120,15 @@ async fn a_folder_with_a_test_project_offers_run_tests_and_never_debug_tests(
     deploy(&setup, tests_folder, cx);
     assert_eq!(
         selectable_entries(&setup, cx),
-        6,
-        "the group, Run Tests and New Project"
+        7,
+        "the group, Run Tests, New Project and Add Existing Project"
     );
     let plain_folder = row_id(&setup.panel, "Plain", cx);
     deploy(&setup, plain_folder, cx);
     assert_eq!(
         selectable_entries(&setup, cx),
-        5,
-        "the group and New Project"
+        6,
+        "the group, New Project and Add Existing Project"
     );
 
     let rows = all_details(&setup.panel, cx);
@@ -2958,4 +2958,489 @@ async fn multi_root_sticky_parents_for_solution_and_stock_roots(cx: &mut TestApp
             "solution root direct project sticky parents failed (solution_first={solution_first})"
         );
     }
+}
+
+// Dependencies node. Every fixture below is synthetic; the versions are the ones of
+// vs-core-api-dotnet11's Directory.Packages.props (Serilog, Dapper).
+const DEPS_SLN: &str = r#"<Solution>
+  <Project Path="src/Web/Web.csproj" />
+  <Project Path="src/Core/Core.csproj" />
+  <Project Path="src/Bare/Bare.csproj" />
+</Solution>"#;
+const DEPS_PROPS: &str = r#"<Project>
+  <PropertyGroup><ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally></PropertyGroup>
+  <ItemGroup>
+    <PackageVersion Include="Serilog" Version="4.4.0" />
+    <PackageVersion Include="Dapper" Version="2.1.89" />
+  </ItemGroup>
+</Project>"#;
+const WEB_CSPROJ: &str = r#"<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <PackageReference Include="Serilog" />
+    <PackageReference Include="Dapper" VersionOverride="2.0.0" />
+    <ProjectReference Include="..\Core\Core.csproj" />
+  </ItemGroup>
+</Project>"#;
+const CORE_CSPROJ: &str = r#"<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup><PackageReference Include="Serilog" /></ItemGroup>
+</Project>"#;
+
+fn deps_tree() -> serde_json::Value {
+    json!({
+        "Deps.slnx": DEPS_SLN,
+        "Directory.Packages.props": DEPS_PROPS,
+        "src": {
+            "Web": { "Web.csproj": WEB_CSPROJ, "Program.cs": "class Program {}" },
+            "Core": { "Core.csproj": CORE_CSPROJ },
+            "Bare": { "Bare.csproj": APP_CSPROJ },
+        },
+    })
+}
+
+fn is_dependency(details: &EntryDetails, want: impl Fn(&DependencyRow) -> bool) -> bool {
+    matches!(
+        details.solution.as_ref().map(|row| &row.role),
+        Some(RowRole::Dependency(row)) if want(row)
+    )
+}
+
+fn dependency_id(
+    setup: &Setup,
+    label: &str,
+    want: impl Fn(&DependencyRow) -> bool,
+    cx: &mut VisualTestContext,
+) -> ProjectEntryId {
+    all_details(&setup.panel, cx)
+        .into_iter()
+        .find(|(_, details)| details.filename == label && is_dependency(details, &want))
+        .map(|(id, _)| id)
+        .unwrap_or_else(|| panic!("no dependency row {label}"))
+}
+
+/// The panel in solution mode on the dependencies tree, everything collapsed.
+async fn open_deps_panel(cx: &mut TestAppContext) -> (Setup, AnyWindowHandle) {
+    let (setup, window) = open_panel(cx, &[(path!("/root"), deps_tree())]).await;
+    let cx = &mut VisualTestContext::from_window(window, cx);
+    choose(&setup, project_files("Deps.slnx"), cx);
+    (setup, window)
+}
+
+#[gpui::test]
+async fn dependencies_are_the_first_child_of_a_project_with_any_and_are_collapsed(
+    cx: &mut TestAppContext,
+) {
+    let (setup, window) = open_deps_panel(cx).await;
+    let cx = &mut VisualTestContext::from_window(window, cx);
+    for path in ["src/Web", "src/Bare", "src/Core"] {
+        let id = entry_id(&setup, path, cx);
+        toggle(&setup, id, cx);
+    }
+
+    assert_eq!(
+        rows(&setup.panel, cx),
+        [
+            "v Deps  root",
+            "    v Web",
+            "        > Dependencies",
+            "          Program.cs",
+            "    v Core <== selected",
+            "        > Dependencies",
+            "    v Bare",
+        ]
+        .map(String::from),
+        "Bare has neither packages nor references, so it has no node"
+    );
+}
+
+#[gpui::test]
+async fn expanding_dependencies_lists_packages_with_central_versions_and_projects_by_name(
+    cx: &mut TestAppContext,
+) {
+    let (setup, window) = open_deps_panel(cx).await;
+    let cx = &mut VisualTestContext::from_window(window, cx);
+    let web = entry_id(&setup, "src/Web", cx);
+    toggle(&setup, web, cx);
+    let dependencies = dependency_id(
+        &setup,
+        "Dependencies",
+        |row| matches!(row, DependencyRow::Dependencies { .. }),
+        cx,
+    );
+    toggle(&setup, dependencies, cx);
+    assert_eq!(
+        rows(&setup.panel, cx)[1..],
+        [
+            "    v Web",
+            "        v Dependencies <== selected",
+            "            > Packages",
+            "            > Projects",
+            "          Program.cs",
+            "    > Core",
+            "    > Bare",
+        ]
+        .map(String::from)
+    );
+
+    for label in ["Packages", "Projects"] {
+        let id = dependency_id(&setup, label, |_| true, cx);
+        toggle(&setup, id, cx);
+    }
+
+    assert_eq!(
+        rows(&setup.panel, cx)[2..],
+        [
+            "        v Dependencies",
+            "            v Packages",
+            "                  Dapper",
+            "                  Serilog",
+            "            v Projects <== selected",
+            "                  Core",
+            "          Program.cs",
+            "    > Core",
+            "    > Bare",
+        ]
+        .map(String::from)
+    );
+    let version_of = |label: &str, cx: &mut VisualTestContext| {
+        let id = dependency_id(
+            &setup,
+            label,
+            |row| matches!(row, DependencyRow::Package { .. }),
+            cx,
+        );
+        all_details(&setup.panel, cx)
+            .into_iter()
+            .find(|(candidate, _)| *candidate == id)
+            .and_then(|(_, details)| match details.solution?.role {
+                RowRole::Dependency(DependencyRow::Package { version, project }) => {
+                    Some((version.map(|version| version.to_string()), project))
+                }
+                _ => None,
+            })
+            .expect("a package row")
+    };
+    let project = PathBuf::from(path!("/root/src/Web/Web.csproj"));
+    assert_eq!(
+        version_of("Serilog", cx),
+        (Some("4.4.0".to_string()), project.clone()),
+        "the version comes from Directory.Packages.props"
+    );
+    assert_eq!(
+        version_of("Dapper", cx),
+        (Some("2.0.0".to_string()), project),
+        "VersionOverride wins over the central version"
+    );
+    let reference = dependency_id(
+        &setup,
+        "Core",
+        |row| matches!(row, DependencyRow::ProjectReference { .. }),
+        cx,
+    );
+    let details = all_details(&setup.panel, cx);
+    let (_, reference_details) = details
+        .iter()
+        .find(|(id, _)| *id == reference)
+        .expect("the reference row");
+    assert_eq!(
+        reference_details
+            .solution
+            .as_ref()
+            .map(|row| row.role.clone()),
+        Some(RowRole::Dependency(DependencyRow::ProjectReference {
+            project_file: PathBuf::from(path!("/root/src/Core/Core.csproj")),
+        }))
+    );
+}
+
+#[gpui::test]
+async fn the_dependency_rows_are_indented_one_step_per_level_and_pin_their_parents(
+    cx: &mut TestAppContext,
+) {
+    let (setup, window) = open_deps_panel(cx).await;
+    let cx = &mut VisualTestContext::from_window(window, cx);
+    let web = entry_id(&setup, "src/Web", cx);
+    toggle(&setup, web, cx);
+    for label in ["Dependencies", "Packages", "Projects"] {
+        let id = dependency_id(&setup, label, |_| true, cx);
+        toggle(&setup, id, cx);
+    }
+
+    assert_children_one_indent_step_right(
+        &setup,
+        &[
+            ("Web", &["Dependencies", "Program.cs"]),
+            ("Dependencies", &["Packages", "Projects"]),
+            ("Packages", &["Serilog", "Dapper"]),
+        ],
+        "dependencies",
+        cx,
+    );
+    let root = entry_id(&setup, "", cx);
+    let dependencies = dependency_id(&setup, "Dependencies", |_| true, cx);
+    let packages = dependency_id(&setup, "Packages", |_| true, cx);
+    let serilog = dependency_id(&setup, "Serilog", |_| true, cx);
+    assert_eq!(
+        sticky_parent_ids(&setup.panel, serilog, cx),
+        vec![root, web, dependencies, packages]
+    );
+}
+
+#[gpui::test]
+async fn the_dependencies_follow_the_files_mode_and_the_csproj_and_props_files(
+    cx: &mut TestAppContext,
+) {
+    let (setup, window) = open_deps_panel(cx).await;
+    let cx = &mut VisualTestContext::from_window(window, cx);
+    let core = entry_id(&setup, "src/Core", cx);
+    toggle(&setup, core, cx);
+    choose(&setup, all_files("Deps.slnx"), cx);
+    let dependencies = dependency_id(
+        &setup,
+        "Dependencies",
+        |row| matches!(row, DependencyRow::Dependencies { .. }),
+        cx,
+    );
+    toggle(&setup, dependencies, cx);
+    let packages = dependency_id(&setup, "Packages", |_| true, cx);
+    toggle(&setup, packages, cx);
+    assert_eq!(
+        rows(&setup.panel, cx)[1..],
+        [
+            "    > Web",
+            "    v Core",
+            "        v Dependencies",
+            "            v Packages <== selected",
+            "                  Serilog",
+            "          Core.csproj (muted)",
+            "    > Bare",
+        ]
+        .map(String::from),
+        "show all files keeps the node and lists the csproj after it"
+    );
+
+    setup
+        .fs
+        .insert_file(
+            path!("/root/src/Core/Core.csproj"),
+            r#"<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <PackageReference Include="Serilog" />
+    <PackageReference Include="Dapper" />
+  </ItemGroup>
+</Project>"#
+                .as_bytes()
+                .to_vec(),
+        )
+        .await;
+    cx.run_until_parked();
+    assert!(
+        rows(&setup.panel, cx).contains(&"                  Dapper".to_string()),
+        "a csproj edit refreshes the packages: {:#?}",
+        rows(&setup.panel, cx)
+    );
+
+    setup
+        .fs
+        .insert_file(
+            path!("/root/Directory.Packages.props"),
+            DEPS_PROPS.replace("4.4.0", "4.5.0").into_bytes(),
+        )
+        .await;
+    cx.run_until_parked();
+    let serilog = dependency_id(&setup, "Serilog", |_| true, cx);
+    let version = all_details(&setup.panel, cx)
+        .into_iter()
+        .find(|(id, _)| *id == serilog)
+        .and_then(|(_, details)| match details.solution?.role {
+            RowRole::Dependency(DependencyRow::Package { version, .. }) => version,
+            _ => None,
+        });
+    assert_eq!(
+        version.as_deref(),
+        Some("4.5.0"),
+        "a props edit refreshes the versions"
+    );
+}
+
+#[gpui::test]
+async fn the_dependencies_node_goes_when_the_last_package_is_removed(cx: &mut TestAppContext) {
+    let (setup, window) = open_deps_panel(cx).await;
+    let cx = &mut VisualTestContext::from_window(window, cx);
+    let core = entry_id(&setup, "src/Core", cx);
+    toggle(&setup, core, cx);
+    assert!(rows(&setup.panel, cx).contains(&"        > Dependencies".to_string()));
+
+    setup
+        .fs
+        .insert_file(
+            path!("/root/src/Core/Core.csproj"),
+            APP_CSPROJ.as_bytes().to_vec(),
+        )
+        .await;
+    cx.run_until_parked();
+
+    assert!(
+        !rows(&setup.panel, cx)
+            .iter()
+            .any(|row| row.contains("Dependencies") && row.starts_with("        ")),
+        "{:#?}",
+        rows(&setup.panel, cx)
+    );
+}
+
+#[gpui::test]
+async fn clicking_a_reference_opens_its_csproj_and_a_package_opens_the_nuget_page(
+    cx: &mut TestAppContext,
+) {
+    let (setup, window) = open_deps_panel(cx).await;
+    let cx = &mut VisualTestContext::from_window(window, cx);
+    let web = entry_id(&setup, "src/Web", cx);
+    toggle(&setup, web, cx);
+    for label in ["Dependencies", "Packages", "Projects"] {
+        let id = dependency_id(&setup, label, |_| true, cx);
+        toggle(&setup, id, cx);
+    }
+    let recorded = std::rc::Rc::new(std::cell::RefCell::new(
+        Vec::<dotnet_ui::ManageNuGetPackages>::new(),
+    ));
+    setup.workspace.update(cx, |workspace, cx| {
+        workspace.register_action({
+            let recorded = recorded.clone();
+            move |_, action: &dotnet_ui::ManageNuGetPackages, _, _| {
+                recorded.borrow_mut().push(action.clone())
+            }
+        });
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    let reference = dependency_id(
+        &setup,
+        "Core",
+        |row| matches!(row, DependencyRow::ProjectReference { .. }),
+        cx,
+    );
+    click_label(&setup, reference, 1, cx);
+    assert_eq!(
+        active_path(&setup, cx).as_deref(),
+        Some("src/Core/Core.csproj")
+    );
+    assert!(recorded.borrow().is_empty());
+
+    let serilog = dependency_id(&setup, "Serilog", |_| true, cx);
+    click_label(&setup, serilog, 1, cx);
+    assert_eq!(
+        *recorded.borrow(),
+        vec![dotnet_ui::ManageNuGetPackages {
+            project: Some(PathBuf::from(path!("/root/src/Web/Web.csproj"))),
+        }]
+    );
+    assert_eq!(selection(&setup, cx), Some(serilog));
+}
+
+#[gpui::test]
+async fn the_dependencies_and_packages_menus_manage_packages_and_the_rest_have_none(
+    cx: &mut TestAppContext,
+) {
+    let (setup, window) = open_deps_panel(cx).await;
+    let cx = &mut VisualTestContext::from_window(window, cx);
+    let web = entry_id(&setup, "src/Web", cx);
+    toggle(&setup, web, cx);
+    for label in ["Dependencies", "Packages", "Projects"] {
+        let id = dependency_id(&setup, label, |_| true, cx);
+        toggle(&setup, id, cx);
+    }
+    let recorded = std::rc::Rc::new(std::cell::RefCell::new(
+        Vec::<dotnet_ui::ManageNuGetPackages>::new(),
+    ));
+    setup.workspace.update(cx, |workspace, cx| {
+        workspace.register_action({
+            let recorded = recorded.clone();
+            move |_, action: &dotnet_ui::ManageNuGetPackages, _, _| {
+                recorded.borrow_mut().push(action.clone())
+            }
+        });
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    for label in ["Dependencies", "Packages"] {
+        let id = dependency_id(&setup, label, |_| true, cx);
+        deploy(&setup, id, cx);
+        assert_eq!(selectable_entries(&setup, cx), 1, "{label}");
+        press(&setup, 0, cx);
+    }
+    let project = Some(PathBuf::from(path!("/root/src/Web/Web.csproj")));
+    assert_eq!(
+        *recorded.borrow(),
+        vec![
+            dotnet_ui::ManageNuGetPackages {
+                project: project.clone()
+            },
+            dotnet_ui::ManageNuGetPackages { project },
+        ]
+    );
+
+    for (label, want) in [
+        (
+            "Projects",
+            (|row: &DependencyRow| matches!(row, DependencyRow::Projects))
+                as fn(&DependencyRow) -> bool,
+        ),
+        ("Serilog", |row| {
+            matches!(row, DependencyRow::Package { .. })
+        }),
+        ("Core", |row| {
+            matches!(row, DependencyRow::ProjectReference { .. })
+        }),
+    ] {
+        let id = dependency_id(&setup, label, want, cx);
+        deploy(&setup, id, cx);
+        assert!(
+            setup
+                .panel
+                .read_with(cx, |panel, _| panel.context_menu.is_none()),
+            "{label} has no menu"
+        );
+    }
+}
+
+#[gpui::test]
+async fn the_folder_menu_offers_add_existing_project_and_the_project_menu_asks_before_removing(
+    cx: &mut TestAppContext,
+) {
+    let (setup, window) = open_panel(cx, &[(path!("/root"), solution_tree())]).await;
+    let cx = &mut VisualTestContext::from_window(window, cx);
+    choose(&setup, project_files("Sln.slnx"), cx);
+
+    let folder = row_id(&setup.panel, "Apps", cx);
+    deploy(&setup, folder, cx);
+    assert!(!cx.did_prompt_for_paths());
+    press(&setup, 5, cx);
+    assert!(
+        cx.did_prompt_for_paths(),
+        "Add Existing Project opens the file dialog"
+    );
+    cx.simulate_path_prompt_response(|_| None);
+    cx.run_until_parked();
+
+    let root = entry_id(&setup, "", cx);
+    deploy(&setup, root, cx);
+    press(&setup, 7, cx);
+    assert!(cx.did_prompt_for_paths(), "the root row offers it too");
+    cx.simulate_path_prompt_response(|_| None);
+    cx.run_until_parked();
+
+    let library = row_id(&setup.panel, "Lib", cx);
+    deploy(&setup, library, cx);
+    press(&setup, 9, cx);
+    let prompt = cx
+        .pending_prompt()
+        .expect("Remove from Solution asks first");
+    assert_eq!(prompt.0, "Remove Lib from the solution?");
+    assert!(prompt.1.contains("files stay on disk"), "{}", prompt.1);
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
 }

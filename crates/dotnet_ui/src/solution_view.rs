@@ -9,8 +9,10 @@ use anyhow::Context as _;
 use collections::{HashMap, HashSet};
 use db::kvp::KeyValueStore;
 use dotnet::{
-    ProjectFile, ProjectFilesMode, RowKey, RowState, Solution, SolutionItem, TreeEntry,
-    TreeEntryKind, find_solution_files, planned_project_keys, solution_tree_rows,
+    CentralPackages, DependencyNode, ProjectDependencies, ProjectFile, ProjectFilesMode, RowKey,
+    RowState, Solution, SolutionItem, TreeEntry, TreeEntryKind, central_props_candidates,
+    find_solution_files, installed_packages, planned_project_keys, resolve_project_reference,
+    solution_tree_rows,
 };
 use editor::Editor;
 use file_icons::FileIcons;
@@ -102,6 +104,29 @@ pub enum RowRole {
     },
     SolutionFile,
     Entry,
+    /// A row of a project's Dependencies node. Fabricated, no worktree entry.
+    Dependency(DependencyRow),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DependencyRow {
+    /// The "Dependencies" row. `project`: the csproj of the project it belongs to.
+    Dependencies {
+        project: PathBuf,
+    },
+    Packages {
+        project: PathBuf,
+    },
+    Projects,
+    /// `version`: the muted text after the id; `None` when no version is declared anywhere.
+    Package {
+        project: PathBuf,
+        version: Option<SharedString>,
+    },
+    /// `project_file`: the csproj the reference names.
+    ProjectReference {
+        project_file: PathBuf,
+    },
 }
 
 /// `choice` is the stored choice, active or not; `error` is the message of a failed layout. The
@@ -347,14 +372,29 @@ impl SyntheticIds {
     }
 }
 
+/// What tells a key from every other: a kind and a name.
+fn key_identity(key: &RowKey) -> (&'static str, String) {
+    match key {
+        RowKey::Folder { path } => ("folder", path.clone()),
+        RowKey::Project { path, .. } => ("project", path.clone()),
+        RowKey::SolutionFile { path } => ("file", path.clone()),
+        RowKey::Entry { path } => ("entry", path.clone()),
+        RowKey::Dependency { project, node } => {
+            let node = match node {
+                DependencyNode::Root => "dependencies".to_string(),
+                DependencyNode::Packages => "packages".to_string(),
+                DependencyNode::Projects => "projects".to_string(),
+                DependencyNode::Package(id) => format!("package:{id}"),
+                DependencyNode::ProjectReference(path) => format!("reference:{path}"),
+            };
+            ("dependency", format!("{project}/{node}"))
+        }
+    }
+}
+
 /// FNV-1a over `"<worktree id>\0<kind>\0<key>"`.
 fn hashed_id(worktree_id: WorktreeId, key: &RowKey) -> usize {
-    let (kind, name) = match key {
-        RowKey::Folder { path } => ("folder", path),
-        RowKey::Project { path, .. } => ("project", path),
-        RowKey::SolutionFile { path } => ("file", path),
-        RowKey::Entry { path } => ("entry", path),
-    };
+    let (kind, name) = key_identity(key);
     let text = format!("{}\0{kind}\0{name}", worktree_id.to_usize());
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in text.bytes() {
@@ -509,12 +549,7 @@ fn fabricated_git_entry(
     kind: EntryKind,
     key: &RowKey,
 ) -> GitEntry {
-    let (kind_name, name) = match key {
-        RowKey::Folder { path } => ("folder", path),
-        RowKey::Project { path, .. } => ("project", path),
-        RowKey::SolutionFile { path } => ("file", path),
-        RowKey::Entry { path } => ("entry", path),
-    };
+    let (kind_name, name) = key_identity(key);
     let readable = format!("\0solution/{kind_name}/{name}");
     let fallback = format!("\0solution/{kind_name}/{:x}", id.to_usize());
     let path = [readable, fallback]
@@ -529,6 +564,13 @@ fn fabricated_git_entry(
         entry: fabricated_entry(Some(root), id, kind, path),
         git_summary: Default::default(),
     }
+}
+
+/// What reading one candidate `Directory.Packages.props` found.
+enum CentralProps {
+    Absent,
+    Unreadable,
+    Parsed(Arc<CentralPackages>),
 }
 
 impl LayoutRequest {
@@ -587,32 +629,90 @@ impl LayoutRequest {
                 )
             })
             .collect();
+        let mut central_props: HashMap<PathBuf, CentralProps> = HashMap::default();
         let mut project_files = Vec::new();
+        let mut dependencies = Vec::new();
         for project in solution.projects() {
             let wanted = lowercase(&normalized(&project.path));
             let entry = by_path.get(&wanted).cloned();
             let loaded = match entry {
                 Some(path) => {
                     let absolute = self.snapshot.abs_path().join(path.as_std_path());
-                    self.fs
-                        .load(&absolute)
+                    self.load_project(&absolute, &mut central_props)
                         .await
-                        .and_then(|text| ProjectFile::parse(&text))
                         .map_err(|error| log::warn!("{}: {error:#}", path.as_unix_str()))
                         .ok()
                 }
                 None => None,
             };
-            project_files.push(loaded);
+            let (project_file, project_dependencies) = loaded.unzip();
+            project_files.push(project_file);
+            dependencies.push(project_dependencies);
         }
 
-        Ok(self.layout(&solution, &project_files, candidates, root, expanded))
+        Ok(self.layout(
+            &solution,
+            &project_files,
+            &dependencies,
+            candidates,
+            root,
+            expanded,
+        ))
+    }
+
+    /// The csproj and what its Dependencies node lists, from one read of the file. The versions
+    /// of packages the csproj leaves to central package management come from the nearest
+    /// `Directory.Packages.props` up to the worktree root, read once per pass.
+    async fn load_project(
+        &self,
+        absolute: &Path,
+        central_props: &mut HashMap<PathBuf, CentralProps>,
+    ) -> anyhow::Result<(ProjectFile, ProjectDependencies)> {
+        let text = self.fs.load(absolute).await?;
+        let project_file = ProjectFile::parse(&text)?;
+        let central = self.central_packages(absolute, central_props).await;
+        let installed = installed_packages(&text, central.as_deref())
+            .map_err(|error| log::warn!("{}: {error:#}", absolute.display()))
+            .unwrap_or_default();
+        let dependencies = ProjectDependencies::new(&installed, &project_file.project_references);
+        Ok((project_file, dependencies))
+    }
+
+    /// The nearest `Directory.Packages.props` MSBuild would pick for `project`. A file that does
+    /// not parse ends the search with no central versions.
+    async fn central_packages(
+        &self,
+        project: &Path,
+        central_props: &mut HashMap<PathBuf, CentralProps>,
+    ) -> Option<Arc<CentralPackages>> {
+        for candidate in central_props_candidates(project, self.snapshot.abs_path()) {
+            if !central_props.contains_key(&candidate) {
+                let loaded = match self.fs.load(&candidate).await {
+                    Err(_) => CentralProps::Absent,
+                    Ok(text) => match CentralPackages::parse(&text) {
+                        Ok(parsed) => CentralProps::Parsed(Arc::new(parsed)),
+                        Err(error) => {
+                            log::warn!("{}: {error:#}", candidate.display());
+                            CentralProps::Unreadable
+                        }
+                    },
+                };
+                central_props.insert(candidate.clone(), loaded);
+            }
+            match central_props.get(&candidate) {
+                Some(CentralProps::Parsed(found)) => return Some(found.clone()),
+                Some(CentralProps::Unreadable) => return None,
+                Some(CentralProps::Absent) | None => {}
+            }
+        }
+        None
     }
 
     fn layout(
         &self,
         solution: &Solution,
         project_files: &[Option<ProjectFile>],
+        dependencies: &[Option<ProjectDependencies>],
         candidates: Vec<GitEntry>,
         root: GitEntry,
         expanded: &[ProjectEntryId],
@@ -640,6 +740,7 @@ impl LayoutRequest {
             let id = match key {
                 RowKey::Folder { .. } if self.first_time => return true,
                 RowKey::Folder { .. }
+                | RowKey::Dependency { .. }
                 | RowKey::Project {
                     directory: None, ..
                 } => Some(ids.id_for(key)),
@@ -654,11 +755,14 @@ impl LayoutRequest {
         };
         let project_file_refs: Vec<Option<&ProjectFile>> =
             project_files.iter().map(Option::as_ref).collect();
+        let dependency_refs: Vec<Option<&ProjectDependencies>> =
+            dependencies.iter().map(Option::as_ref).collect();
         // A collapsed worktree root shows only its own row, as in the stock tree.
         let rows = if expanded.binary_search(&root.id).is_ok() {
             solution_tree_rows(
                 solution,
                 &project_file_refs,
+                &dependency_refs,
                 &tree_entries,
                 self.choice.files_mode,
                 &is_expanded,
@@ -670,7 +774,7 @@ impl LayoutRequest {
         let mut project_names: HashMap<String, &str> = HashMap::default();
         for project in solution.projects() {
             project_names
-                .entry(normalized(&project.path))
+                .entry(lowercase(&normalized(&project.path)))
                 .or_insert(project.name.as_str());
         }
 
@@ -729,7 +833,7 @@ impl LayoutRequest {
                         .then(|| candidate_at(path).map(|candidate| candidate.id))
                         .flatten();
                     let label: SharedString = project_names
-                        .get(path.as_str())
+                        .get(&lowercase(path))
                         .map_or_else(|| file_stem(path), |name| (*name).to_string())
                         .into();
                     let directory_entry = directory.as_deref().and_then(candidate_at).cloned();
@@ -748,6 +852,64 @@ impl LayoutRequest {
                         },
                         Some(label),
                         is_virtual,
+                    )
+                }
+                RowKey::Dependency { project, node } => {
+                    let owner = self.snapshot.abs_path().join(project.as_str());
+                    let (kind, role, label) = match node {
+                        DependencyNode::Root => (
+                            EntryKind::Dir,
+                            DependencyRow::Dependencies { project: owner },
+                            "Dependencies".to_string(),
+                        ),
+                        DependencyNode::Packages => (
+                            EntryKind::Dir,
+                            DependencyRow::Packages { project: owner },
+                            "Packages".to_string(),
+                        ),
+                        DependencyNode::Projects => (
+                            EntryKind::Dir,
+                            DependencyRow::Projects,
+                            "Projects".to_string(),
+                        ),
+                        DependencyNode::Package(id) => {
+                            let version = project_positions
+                                .get(project)
+                                .and_then(|index| dependencies.get(*index))
+                                .and_then(Option::as_ref)
+                                .and_then(|listed| {
+                                    listed.packages.iter().find(|package| &package.id == id)
+                                })
+                                .and_then(|package| package.version.clone());
+                            (
+                                EntryKind::File,
+                                DependencyRow::Package {
+                                    project: owner,
+                                    version: version.map(SharedString::from),
+                                },
+                                id.clone(),
+                            )
+                        }
+                        DependencyNode::ProjectReference(reference) => {
+                            let resolved = resolve_project_reference(project, reference);
+                            let label = project_names
+                                .get(&lowercase(&resolved))
+                                .map_or_else(|| file_stem(reference), |name| (*name).to_string());
+                            let project_file = util::paths::normalize_path(
+                                &self.snapshot.abs_path().join(&resolved),
+                            );
+                            (
+                                EntryKind::File,
+                                DependencyRow::ProjectReference { project_file },
+                                label,
+                            )
+                        }
+                    };
+                    (
+                        fabricate(kind),
+                        RowRole::Dependency(role),
+                        Some(label.into()),
+                        true,
                     )
                 }
                 RowKey::SolutionFile { path } => {
@@ -847,7 +1009,7 @@ impl LayoutRequest {
                         path: normalized(path),
                     }),
                 ),
-                RowKey::Entry { .. } => (None, Vec::new(), None),
+                RowKey::Entry { .. } | RowKey::Dependency { .. } => (None, Vec::new(), None),
             };
             layouts.rows.insert(
                 id,
@@ -1338,6 +1500,60 @@ pub fn root_label(
         .into_any_element()
 }
 
+/// The label of a package row: the id, then the version dimmed.
+pub fn package_label(id: &str, version: Option<&str>, id_color: Color) -> AnyElement {
+    h_flex()
+        .gap_1()
+        .min_w_0()
+        .child(Label::new(id.to_string()).single_line().color(id_color))
+        .when_some(version, |this, version| {
+            this.child(
+                Label::new(version.to_string())
+                    .single_line()
+                    .color(Color::Muted),
+            )
+        })
+        .into_any_element()
+}
+
+/// What a click on a package or project reference row does: a package opens the NuGet page for
+/// its project, a reference opens the csproj it names. Other dependency rows do nothing.
+pub fn activate_dependency(
+    row: &DependencyRow,
+    focus: bool,
+    allow_preview: bool,
+    workspace: &WeakEntity<Workspace>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    match row {
+        DependencyRow::Package { project, .. } => window.dispatch_action(
+            Box::new(crate::nuget_page::ManageNuGetPackages {
+                project: Some(project.clone()),
+            }),
+            cx,
+        ),
+        DependencyRow::ProjectReference { project_file } => {
+            let path = workspace
+                .update(cx, |workspace, cx| {
+                    workspace
+                        .project()
+                        .read(cx)
+                        .project_path_for_absolute_path(project_file, cx)
+                })
+                .log_err()
+                .flatten();
+            match path {
+                Some(path) => open_project_file(workspace, path, focus, allow_preview, window, cx),
+                None => open_in_editor(workspace, project_file.clone(), window, cx),
+            }
+        }
+        DependencyRow::Dependencies { .. }
+        | DependencyRow::Packages { .. }
+        | DependencyRow::Projects => {}
+    }
+}
+
 fn open_in_editor(
     workspace: &WeakEntity<Workspace>,
     path: PathBuf,
@@ -1456,6 +1672,7 @@ pub fn extend_row_menu(
             if !is_solution_file {
                 return menu;
             }
+            let add_solution = solution_file.clone();
             menu.action(
                 "New Project…",
                 Box::new(crate::new_project::NewProject {
@@ -1463,6 +1680,15 @@ pub fn extend_row_menu(
                     solution_folder: None,
                 }),
             )
+            .entry("Add Existing Project…", None, move |window, cx| {
+                crate::solution_edit::add_existing_project(
+                    workspace.clone(),
+                    add_solution.clone(),
+                    None,
+                    window,
+                    cx,
+                )
+            })
             .action(
                 "Manage NuGet Packages…",
                 Box::new(crate::nuget_page::ManageNuGetPackages { project: None }),
@@ -1481,33 +1707,63 @@ pub fn extend_row_menu(
             let project_file_for_open = project_file.clone();
             let project_file_for_ns = project_file.clone();
             let workspace_for_open = workspace.clone();
-            let workspace_for_ns = workspace;
-            menu.entry("Open Project File", None, move |window, cx| {
-                open_in_editor(
-                    &workspace_for_open,
-                    project_file_for_open.clone(),
-                    window,
-                    cx,
-                )
-            })
-            .entry("Adjust Namespaces…", None, move |window, cx| {
-                crate::namespace_sync::adjust_namespaces_for_path(
-                    workspace_for_ns.clone(),
-                    project_file_for_ns.clone(),
-                    window,
-                    cx,
+            let workspace_for_ns = workspace.clone();
+            let menu = menu
+                .entry("Open Project File", None, move |window, cx| {
+                    open_in_editor(
+                        &workspace_for_open,
+                        project_file_for_open.clone(),
+                        window,
+                        cx,
+                    )
+                })
+                .entry("Adjust Namespaces…", None, move |window, cx| {
+                    crate::namespace_sync::adjust_namespaces_for_path(
+                        workspace_for_ns.clone(),
+                        project_file_for_ns.clone(),
+                        window,
+                        cx,
+                    );
+                })
+                .action(
+                    "Manage NuGet Packages…",
+                    Box::new(crate::nuget_page::ManageNuGetPackages {
+                        project: Some(project_file.clone()),
+                    }),
                 );
-            })
-            .action(
-                "Manage NuGet Packages…",
-                Box::new(crate::nuget_page::ManageNuGetPackages {
-                    project: Some(project_file.clone()),
-                }),
-            )
-            .separator()
+            remove_from_solution_entry(menu, row, project_file, workspace).separator()
         }
         _ => menu,
     }
+}
+
+/// "Remove from Solution" for a project row that knows its solution file; the menu is returned
+/// unchanged otherwise.
+fn remove_from_solution_entry(
+    menu: ContextMenu,
+    row: &RowInfo,
+    project_file: &Path,
+    workspace: WeakEntity<Workspace>,
+) -> ContextMenu {
+    let Some(entry) = row.entry.as_ref() else {
+        return menu;
+    };
+    let solution_file = entry.solution_file.clone();
+    let project_file = project_file.to_path_buf();
+    let name = row
+        .label
+        .as_ref()
+        .map_or_else(|| file_stem(&entry.path), |label| label.to_string());
+    menu.entry("Remove from Solution", None, move |window, cx| {
+        crate::solution_edit::remove_from_solution(
+            workspace.clone(),
+            solution_file.clone(),
+            project_file.clone(),
+            name.clone(),
+            window,
+            cx,
+        )
+    })
 }
 
 /// Whether `virtual_row_menu` adds any entry for the row: a solution folder with no project below
@@ -1519,6 +1775,12 @@ pub fn has_virtual_row_menu(row: &RowInfo) -> bool {
     match (&row.role, &row.target) {
         (RowRole::Folder, target) => target.is_some() || row.entry.is_some(),
         (RowRole::Project { .. }, Some(BuildTarget::Project(_))) => true,
+        (
+            RowRole::Dependency(
+                DependencyRow::Dependencies { .. } | DependencyRow::Packages { .. },
+            ),
+            _,
+        ) => true,
         _ => false,
     }
 }
@@ -1579,16 +1841,40 @@ pub fn virtual_row_menu(
                 None => menu,
             };
             match &row.entry {
-                Some(entry) => menu.action(
-                    "New Project…",
-                    Box::new(crate::new_project::NewProject {
-                        solution: Some(entry.solution_file.clone()),
-                        solution_folder: Some(entry.path.clone()),
-                    }),
-                ),
+                Some(entry) => {
+                    let solution_file = entry.solution_file.clone();
+                    let folder = entry.path.clone();
+                    menu.action(
+                        "New Project…",
+                        Box::new(crate::new_project::NewProject {
+                            solution: Some(entry.solution_file.clone()),
+                            solution_folder: Some(entry.path.clone()),
+                        }),
+                    )
+                    .entry(
+                        "Add Existing Project…",
+                        None,
+                        move |window, cx| {
+                            crate::solution_edit::add_existing_project(
+                                workspace.clone(),
+                                solution_file.clone(),
+                                Some(folder.clone()),
+                                window,
+                                cx,
+                            )
+                        },
+                    )
+                }
                 None => menu,
             }
         }
+        (RowRole::Dependency(DependencyRow::Dependencies { project }), _)
+        | (RowRole::Dependency(DependencyRow::Packages { project }), _) => menu.action(
+            "Manage NuGet Packages…",
+            Box::new(crate::nuget_page::ManageNuGetPackages {
+                project: Some(project.clone()),
+            }),
+        ),
         (RowRole::Project { .. }, Some(target @ BuildTarget::Project(project_file))) => {
             let menu = build_menu_group(menu, target).separator();
             let menu = test_entries(
@@ -1601,26 +1887,29 @@ pub fn virtual_row_menu(
             let open = project_file.clone();
             let reveal = project_file.clone();
             let copy = project_file.clone();
-            menu.action(
-                "Manage NuGet Packages…",
-                Box::new(crate::nuget_page::ManageNuGetPackages {
-                    project: Some(project_file.clone()),
-                }),
-            )
-            .entry("Open Project File", None, move |window, cx| {
-                open_in_editor(&workspace, open.clone(), window, cx)
-            })
-            .separator()
-            .entry(
-                ui::utils::reveal_in_file_manager_label(false),
-                None,
-                move |_, cx| cx.reveal_path(&reveal),
-            )
-            .entry("Copy Path", None, move |_, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(
-                    copy.to_string_lossy().into_owned(),
-                ));
-            })
+            let workspace_for_open = workspace.clone();
+            let menu = menu
+                .action(
+                    "Manage NuGet Packages…",
+                    Box::new(crate::nuget_page::ManageNuGetPackages {
+                        project: Some(project_file.clone()),
+                    }),
+                )
+                .entry("Open Project File", None, move |window, cx| {
+                    open_in_editor(&workspace_for_open, open.clone(), window, cx)
+                });
+            remove_from_solution_entry(menu, row, project_file, workspace)
+                .separator()
+                .entry(
+                    ui::utils::reveal_in_file_manager_label(false),
+                    None,
+                    move |_, cx| cx.reveal_path(&reveal),
+                )
+                .entry("Copy Path", None, move |_, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(
+                        copy.to_string_lossy().into_owned(),
+                    ));
+                })
         }
         _ => menu,
     }

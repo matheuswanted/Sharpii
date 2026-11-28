@@ -17,8 +17,9 @@ use editor::{
 };
 // dotnet-fork:
 use dotnet_ui::{
-    DebugProfile, LaunchProfiles, RowRole, RowState, RunProfile, SelectLaunchProfile,
-    SolutionChoice, SolutionLayouts, SolutionView, ToggleSolutionView, render_launch_control,
+    DebugProfile, DependencyRow, LaunchProfiles, RowRole, RowState, RunProfile,
+    SelectLaunchProfile, SolutionChoice, SolutionLayouts, SolutionView, ToggleSolutionView,
+    render_launch_control,
 };
 use file_icons::FileIcons;
 use fs::TrashId;
@@ -7269,6 +7270,13 @@ impl ProjectPanel {
             Some(RowRole::Project { project_file, .. }) if !is_sticky => Some(*project_file),
             _ => None,
         };
+        // dotnet-fork:
+        let dependency_leaf = match details.solution.as_ref().map(|row| &row.role) {
+            Some(RowRole::Dependency(
+                row @ (DependencyRow::Package { .. } | DependencyRow::ProjectReference { .. }),
+            )) => Some(row.clone()),
+            _ => None,
+        };
 
         div()
             .id(id.clone())
@@ -7661,6 +7669,24 @@ impl ProjectPanel {
                         } else {
                             project_panel.toggle_expanded(entry_id, window, cx);
                         }
+                    } else if let Some(dependency) = dependency_leaf.as_ref() {
+                        // dotnet-fork:
+                        project_panel.marked_entries.clear();
+                        project_panel.selection = Some(selection);
+                        let click_count = event.click_count();
+                        let allow_preview = PreviewTabsSettings::get_global(cx)
+                            .enable_preview_from_project_panel
+                            && click_count == 1;
+                        window.focus(&project_panel.focus_handle, cx);
+                        dotnet_ui::activate_dependency(
+                            dependency,
+                            click_count > 1,
+                            allow_preview,
+                            &project_panel.workspace,
+                            window,
+                            cx,
+                        );
+                        cx.notify();
                     } else {
                         let preview_tabs_enabled =
                             PreviewTabsSettings::get_global(cx).enable_preview_from_project_panel;
@@ -7918,6 +7944,15 @@ impl ProjectPanel {
                                             folder_name,
                                             filename_text_color,
                                             settings.bold_folder_labels,
+                                        ),
+                                        // dotnet-fork:
+                                        Some(RowRole::Dependency(DependencyRow::Package {
+                                            version,
+                                            ..
+                                        })) => dotnet_ui::package_label(
+                                            &file_name,
+                                            version.as_deref(),
+                                            filename_text_color,
                                         ),
                                         // dotnet-fork: the root name next to the launcher ends in
                                         // an ellipsis instead of a hard clip.
@@ -8432,7 +8467,9 @@ impl ProjectPanel {
         }
         let chevron = match row.role {
             RowRole::Project { .. } | RowRole::Folder if !row.expandable => None,
-            RowRole::Project { .. } | RowRole::Folder if chevron.is_none() => {
+            RowRole::Project { .. } | RowRole::Folder | RowRole::Dependency(_)
+                if row.expandable && chevron.is_none() =>
+            {
                 FileIcons::get_chevron_icon(is_expanded, cx)
             }
             // A directory inside a project gets the same slot, so its children sit one step right.
@@ -8450,6 +8487,14 @@ impl ProjectPanel {
             }),
             RowRole::Project { file_name, .. } if settings.file_icons => {
                 icon.map(|stock| dotnet_ui::project_icon(file_name, cx).unwrap_or(stock))
+            }
+            RowRole::Dependency(DependencyRow::Package { .. }) if settings.file_icons => {
+                Some(SharedString::from(IconName::Box.path()))
+            }
+            RowRole::Dependency(DependencyRow::ProjectReference { project_file })
+                if settings.file_icons =>
+            {
+                dotnet_ui::project_icon(&project_file.to_string_lossy(), cx).or(icon)
             }
             _ => icon,
         };

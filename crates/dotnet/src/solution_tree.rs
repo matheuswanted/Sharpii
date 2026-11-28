@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::xml::normalize_path;
-use crate::{ProjectFile, Solution, SolutionFile, SolutionItem, SolutionProject};
+use crate::{InstalledPackage, ProjectFile, Solution, SolutionFile, SolutionItem, SolutionProject};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProjectFilesMode {
@@ -40,6 +40,115 @@ pub enum RowKey {
     SolutionFile { path: String },
     /// A file or directory under a project directory, on-disk spelling.
     Entry { path: String },
+    /// A row of the Dependencies node of a project. `project` is the csproj path of the owning
+    /// project, as in `Project`. Fabricated, like folders.
+    Dependency {
+        project: String,
+        node: DependencyNode,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum DependencyNode {
+    /// The "Dependencies" row, the first child of a project.
+    Root,
+    /// The "Packages" group.
+    Packages,
+    /// The "Projects" group.
+    Projects,
+    /// A package of the "Packages" group, by id.
+    Package(String),
+    /// A project reference of the "Projects" group, as the csproj writes it (normalised).
+    ProjectReference(String),
+}
+
+/// What the Dependencies node of one project lists.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProjectDependencies {
+    /// One entry per package id, sorted by id.
+    pub packages: Vec<DependencyPackage>,
+    /// The `ProjectReference` paths, normalised, relative to the csproj, sorted by file name.
+    pub projects: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DependencyPackage {
+    pub id: String,
+    /// What `installed_packages` resolved, raw (for example `[7.2.2]`); `None` when no version
+    /// is declared anywhere.
+    pub version: Option<String>,
+}
+
+impl ProjectDependencies {
+    /// `packages` is `installed_packages` of the project text with the central versions applied;
+    /// a package listed twice (once per target framework) shows once, with the first version.
+    pub fn new(packages: &[InstalledPackage], project_references: &[String]) -> Self {
+        let mut listed: Vec<DependencyPackage> = Vec::new();
+        for package in packages {
+            match listed
+                .iter_mut()
+                .find(|existing| existing.id.eq_ignore_ascii_case(&package.id))
+            {
+                Some(existing) => {
+                    if existing.version.is_none() {
+                        existing.version = package.requested_version.clone();
+                    }
+                }
+                None => listed.push(DependencyPackage {
+                    id: package.id.clone(),
+                    version: package.requested_version.clone(),
+                }),
+            }
+        }
+        listed.sort_by_cached_key(|package| package.id.to_ascii_lowercase());
+        let mut projects: Vec<String> = Vec::new();
+        for reference in project_references {
+            if !projects
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(reference))
+            {
+                projects.push(reference.clone());
+            }
+        }
+        projects.sort_by_cached_key(|reference| {
+            reference
+                .rsplit_once('/')
+                .map_or(reference.as_str(), |(_, name)| name)
+                .to_ascii_lowercase()
+        });
+        Self {
+            packages: listed,
+            projects,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.packages.is_empty() && self.projects.is_empty()
+    }
+}
+
+/// The path of the project a `ProjectReference` of `project_path` names, in the spelling of the
+/// solution file: relative to the solution directory, `..` and `.` folded away. A reference that
+/// leaves the solution directory keeps leading `../`.
+pub fn resolve_project_reference(project_path: &str, reference: &str) -> String {
+    let mut parts: Vec<&str> = directory_of(project_path)
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .collect();
+    for part in reference.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                if parts.last().is_some_and(|last| *last != "..") {
+                    parts.pop();
+                } else {
+                    parts.push("..");
+                }
+            }
+            part => parts.push(part),
+        }
+    }
+    parts.join("/")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,6 +175,8 @@ struct PlannedProject<'a> {
     base: String,
     has_children: bool,
     project_file: Option<&'a ProjectFile>,
+    /// `None` when the project lists no package and no project.
+    dependencies: Option<&'a ProjectDependencies>,
 }
 
 struct RowBuilder<'a> {
@@ -83,10 +194,12 @@ struct RowBuilder<'a> {
 }
 
 /// Rows beneath the root row, depth first, in document order. Never panics on odd input.
-/// `project_files` is parallel to `solution.projects()`; `None` = csproj unreadable or missing.
+/// `project_files` and `dependencies` are parallel to `solution.projects()`; `None` = csproj
+/// unreadable or missing.
 pub fn solution_tree_rows<'a>(
     solution: &'a Solution,
     project_files: &[Option<&'a ProjectFile>],
+    dependencies: &[Option<&'a ProjectDependencies>],
     entries: &'a [TreeEntry<'a>],
     files_mode: ProjectFilesMode,
     is_expanded: &'a dyn Fn(&RowKey) -> bool,
@@ -102,7 +215,7 @@ pub fn solution_tree_rows<'a>(
         first_items: HashSet::new(),
         rows: Vec::new(),
     };
-    builder.plan_projects(solution, project_files, &lookup);
+    builder.plan_projects(solution, project_files, dependencies, &lookup);
     builder.plan_solution_items(&solution.items, &lookup);
     builder.emit_items(&solution.items, 1, "");
     builder.rows
@@ -123,7 +236,7 @@ pub fn planned_project_keys(solution: &Solution, entries: &[TreeEntry<'_>]) -> V
         first_items: HashSet::new(),
         rows: Vec::new(),
     };
-    builder.plan_projects(solution, &[], &lookup);
+    builder.plan_projects(solution, &[], &[], &lookup);
     solution
         .projects()
         .into_iter()
@@ -158,12 +271,18 @@ impl<'a> RowBuilder<'a> {
         &mut self,
         solution: &'a Solution,
         project_files: &[Option<&'a ProjectFile>],
+        dependencies: &[Option<&'a ProjectDependencies>],
         lookup: &HashMap<String, TreeEntry<'a>>,
     ) {
         for (index, project) in solution.projects().into_iter().enumerate() {
             let csproj = normalize_path(&project.path);
             let directory = directory_of(&csproj);
             let project_file = project_files.get(index).copied().flatten();
+            let dependencies = dependencies
+                .get(index)
+                .copied()
+                .flatten()
+                .filter(|dependencies| !dependencies.is_empty());
             let plan = if !is_file(lookup, &csproj) {
                 PlannedProject {
                     key: RowKey::Project {
@@ -174,6 +293,7 @@ impl<'a> RowBuilder<'a> {
                     base: String::new(),
                     has_children: false,
                     project_file: None,
+                    dependencies: None,
                 }
             } else {
                 let directory_key = directory.to_ascii_lowercase();
@@ -196,6 +316,7 @@ impl<'a> RowBuilder<'a> {
                     },
                     state: RowState::Normal,
                     project_file,
+                    dependencies,
                 }
             };
             self.plans.insert(std::ptr::from_ref(project), plan);
@@ -280,9 +401,79 @@ impl<'a> RowBuilder<'a> {
             expanded,
         });
         if expanded == Some(true) {
-            let rows = self.project_content(plan, depth);
+            let mut rows = self.dependency_rows(plan, depth);
+            rows.extend(self.project_content(plan, depth));
             self.rows.extend(rows);
         }
+    }
+
+    /// The Dependencies row, then its groups and their entries while expanded. Empty groups are
+    /// left out.
+    fn dependency_rows(&self, plan: &PlannedProject<'a>, project_depth: usize) -> Vec<SolutionRow> {
+        let (Some(dependencies), RowKey::Project { path, .. }) = (plan.dependencies, &plan.key)
+        else {
+            return Vec::new();
+        };
+        let mut rows = Vec::new();
+        if !self.push_dependency_row(&mut rows, path, DependencyNode::Root, project_depth + 1) {
+            return rows;
+        }
+        if !dependencies.packages.is_empty()
+            && self.push_dependency_row(
+                &mut rows,
+                path,
+                DependencyNode::Packages,
+                project_depth + 2,
+            )
+        {
+            for package in &dependencies.packages {
+                let node = DependencyNode::Package(package.id.clone());
+                self.push_dependency_row(&mut rows, path, node, project_depth + 3);
+            }
+        }
+        if !dependencies.projects.is_empty()
+            && self.push_dependency_row(
+                &mut rows,
+                path,
+                DependencyNode::Projects,
+                project_depth + 2,
+            )
+        {
+            for reference in &dependencies.projects {
+                let node = DependencyNode::ProjectReference(reference.clone());
+                self.push_dependency_row(&mut rows, path, node, project_depth + 3);
+            }
+        }
+        rows
+    }
+
+    /// Whether the row just pushed is expanded; entries are never expandable.
+    fn push_dependency_row(
+        &self,
+        rows: &mut Vec<SolutionRow>,
+        project: &str,
+        node: DependencyNode,
+        depth: usize,
+    ) -> bool {
+        let key = RowKey::Dependency {
+            project: project.to_string(),
+            node,
+        };
+        let expandable = matches!(
+            key,
+            RowKey::Dependency {
+                node: DependencyNode::Root | DependencyNode::Packages | DependencyNode::Projects,
+                ..
+            }
+        );
+        let expanded = expandable.then(|| (self.is_expanded)(&key));
+        rows.push(SolutionRow {
+            key,
+            depth,
+            state: RowState::Normal,
+            expanded,
+        });
+        expanded == Some(true)
     }
 
     fn project_content(&self, plan: &PlannedProject<'a>, project_depth: usize) -> Vec<SolutionRow> {
@@ -524,10 +715,30 @@ mod tests {
         mode: ProjectFilesMode,
         is_expanded: &dyn Fn(&RowKey) -> bool,
     ) -> Vec<SolutionRow> {
+        rows_with_dependencies(solution, project_files, &[], entries, mode, is_expanded)
+    }
+
+    fn rows_with_dependencies(
+        solution: &Solution,
+        project_files: &[Option<ProjectFile>],
+        dependencies: &[Option<ProjectDependencies>],
+        entries: &[(String, TreeEntryKind)],
+        mode: ProjectFilesMode,
+        is_expanded: &dyn Fn(&RowKey) -> bool,
+    ) -> Vec<SolutionRow> {
         let references: Vec<Option<&ProjectFile>> =
             project_files.iter().map(Option::as_ref).collect();
+        let dependencies: Vec<Option<&ProjectDependencies>> =
+            dependencies.iter().map(Option::as_ref).collect();
         let entries = tree(entries);
-        solution_tree_rows(solution, &references, &entries, mode, is_expanded)
+        solution_tree_rows(
+            solution,
+            &references,
+            &dependencies,
+            &entries,
+            mode,
+            is_expanded,
+        )
     }
 
     fn folders_only(key: &RowKey) -> bool {
@@ -568,6 +779,13 @@ mod tests {
                     ),
                     RowKey::SolutionFile { path } => ("item", path.as_str()),
                     RowKey::Entry { path } => ("entry", path.as_str()),
+                    RowKey::Dependency { node, .. } => match node {
+                        DependencyNode::Root => ("dependencies", ""),
+                        DependencyNode::Packages => ("packages", ""),
+                        DependencyNode::Projects => ("projects", ""),
+                        DependencyNode::Package(id) => ("package", id.as_str()),
+                        DependencyNode::ProjectReference(path) => ("reference", path.as_str()),
+                    },
                 };
                 let arrow = match row.expanded {
                     Some(true) => " v",
@@ -1683,5 +1901,457 @@ mod tests {
         for key in project_keys(&plain_rows) {
             assert!(extended_keys.contains(&key), "{key:?}");
         }
+    }
+
+    // zed-dotnet/crates/dotnet/src/fixtures_packages: VendorCoreApi.csproj and
+    // vs_core_api.Directory.Packages.props, copied from vs-core-api-dotnet11 (the csproj keeps no
+    // versions, the props file holds all of them)
+    const VENDOR_CORE_API_CSPROJ: &str = include_str!("fixtures_packages/VendorCoreApi.csproj");
+    const VENDOR_CORE_API_PROPS: &str =
+        include_str!("fixtures_packages/vs_core_api.Directory.Packages.props");
+    const VENDOR_CORE_API: &str = "VendorCoreApi/VendorCoreApi.csproj";
+
+    fn dependencies_of(csproj: &str, props: Option<&str>) -> ProjectDependencies {
+        let central = props.map(|text| crate::CentralPackages::parse(text).unwrap());
+        let installed = crate::installed_packages(csproj, central.as_ref()).unwrap();
+        let project = ProjectFile::parse(csproj).unwrap();
+        ProjectDependencies::new(&installed, &project.project_references)
+    }
+
+    fn real_dependencies() -> ProjectDependencies {
+        dependencies_of(VENDOR_CORE_API_CSPROJ, Some(VENDOR_CORE_API_PROPS))
+    }
+
+    fn vendor_core_api_key() -> RowKey {
+        project_key(VENDOR_CORE_API, Some("VendorCoreApi"))
+    }
+
+    fn dependency_key(node: DependencyNode) -> RowKey {
+        RowKey::Dependency {
+            project: VENDOR_CORE_API.to_string(),
+            node,
+        }
+    }
+
+    /// The rows of the real solution with VendorCoreApi's csproj and dependencies, `expanded`
+    /// deciding what is open besides the solution folders.
+    fn vendor_core_api_rows(
+        mode: ProjectFilesMode,
+        expanded: &dyn Fn(&RowKey) -> bool,
+    ) -> Vec<SolutionRow> {
+        let solution = real_solution();
+        let entries = target_entries();
+        let files = parse_projects(&solution, &[(VENDOR_CORE_API, VENDOR_CORE_API_CSPROJ)]);
+        let dependencies: Vec<Option<ProjectDependencies>> = solution
+            .projects()
+            .iter()
+            .map(|project| (project.path == VENDOR_CORE_API).then(real_dependencies))
+            .collect();
+        rows_with_dependencies(&solution, &files, &dependencies, &entries, mode, expanded)
+    }
+
+    #[test]
+    fn real_dependencies_list_sorted_packages_with_central_versions_and_references_by_name() {
+        let dependencies = real_dependencies();
+
+        assert_eq!(dependencies.packages.len(), 30);
+        let first_and_last = (
+            dependencies.packages.first().cloned(),
+            dependencies.packages.last().cloned(),
+        );
+        assert_eq!(
+            first_and_last,
+            (
+                Some(DependencyPackage {
+                    id: "Amazon.Extensions.Configuration.SystemsManager".into(),
+                    version: Some("7.1.1".into()),
+                }),
+                Some(DependencyPackage {
+                    id: "vendorsmart.servicedefaults".into(),
+                    version: dependencies.packages.last().and_then(|p| p.version.clone()),
+                }),
+            )
+        );
+        let dapper = dependencies
+            .packages
+            .iter()
+            .find(|package| package.id == "Dapper")
+            .cloned();
+        assert_eq!(
+            dapper,
+            Some(DependencyPackage {
+                id: "Dapper".into(),
+                version: Some("2.1.89".into()),
+            })
+        );
+        assert!(
+            dependencies
+                .packages
+                .iter()
+                .all(|package| package.version.is_some()),
+            "every reference resolves through the props file"
+        );
+        assert_eq!(dependencies.projects.len(), 12);
+        assert_eq!(
+            dependencies.projects.first().map(String::as_str),
+            Some("../VendorSmart.Core.AccessControl/VendorSmart.Core.AccessControl.csproj")
+        );
+        assert_eq!(
+            dependencies.projects.last().map(String::as_str),
+            Some("../VendorSmart.Core.Vetting/VendorSmart.Core.Vetting.csproj")
+        );
+    }
+
+    #[test]
+    fn without_the_props_file_the_central_versions_are_missing() {
+        // real csproj, no props file given
+        let dependencies = dependencies_of(VENDOR_CORE_API_CSPROJ, None);
+
+        assert_eq!(dependencies.packages.len(), 30);
+        assert!(
+            dependencies
+                .packages
+                .iter()
+                .all(|package| package.version.is_none())
+        );
+    }
+
+    #[test]
+    fn a_package_listed_twice_shows_once_and_the_first_version_wins() {
+        // synthetic: one package per target framework, differing in case, one without a version
+        let csproj = r#"<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup Condition="'$(TargetFramework)' == 'net8.0'">
+    <PackageReference Include="Zeta" />
+    <PackageReference Include="Alpha" Version="1.0.0" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
+    <PackageReference Include="alpha" Version="2.0.0" />
+    <PackageReference Include="Zeta" Version="3.0.0" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\B\B.csproj" />
+    <ProjectReference Include="..\a\A.csproj" />
+    <ProjectReference Include="../B/B.csproj" />
+  </ItemGroup>
+</Project>"#;
+
+        let dependencies = dependencies_of(csproj, None);
+
+        assert_eq!(
+            dependencies,
+            ProjectDependencies {
+                packages: vec![
+                    DependencyPackage {
+                        id: "Alpha".into(),
+                        version: Some("1.0.0".into()),
+                    },
+                    DependencyPackage {
+                        id: "Zeta".into(),
+                        version: Some("3.0.0".into()),
+                    },
+                ],
+                projects: vec!["../a/A.csproj".into(), "../B/B.csproj".into()],
+            }
+        );
+    }
+
+    #[test]
+    fn a_project_with_neither_packages_nor_references_has_empty_dependencies() {
+        // synthetic
+        let dependencies = dependencies_of(SYNTHETIC_SDK_CSPROJ, None);
+
+        assert!(dependencies.is_empty());
+    }
+
+    #[test]
+    fn dependencies_are_the_first_child_of_a_project_and_collapsed_by_default() {
+        let rows = vendor_core_api_rows(ProjectFilesMode::ProjectFiles, &|key| {
+            folders_only(key) || *key == vendor_core_api_key()
+        });
+
+        let project = row_index(&rows, &vendor_core_api_key());
+        assert_eq!(
+            rows[project + 1],
+            SolutionRow {
+                key: dependency_key(DependencyNode::Root),
+                depth: 2,
+                state: RowState::Normal,
+                expanded: Some(false),
+            }
+        );
+        assert_eq!(
+            rows[project + 2].key,
+            entry_key("VendorCoreApi/Configuration"),
+            "the project's own content follows the node"
+        );
+        assert!(!rows.iter().any(|row| matches!(
+            row.key,
+            RowKey::Dependency {
+                node: DependencyNode::Packages,
+                ..
+            }
+        )));
+    }
+
+    #[test]
+    fn expanding_dependencies_shows_both_groups_collapsed() {
+        let rows = vendor_core_api_rows(ProjectFilesMode::ProjectFiles, &|key| {
+            folders_only(key)
+                || *key == vendor_core_api_key()
+                || *key == dependency_key(DependencyNode::Root)
+        });
+
+        let project = row_index(&rows, &vendor_core_api_key());
+        assert_eq!(
+            describe(&rows[project..project + 4]),
+            [
+                "project VendorCoreApi/VendorCoreApi.csproj v",
+                "  dependencies  v",
+                "    packages  >",
+                "    projects  >",
+            ]
+        );
+    }
+
+    #[test]
+    fn expanded_groups_list_every_package_and_reference_one_step_deeper() {
+        let rows = vendor_core_api_rows(ProjectFilesMode::ProjectFiles, &|key| {
+            folders_only(key)
+                || *key == vendor_core_api_key()
+                || matches!(
+                    key,
+                    RowKey::Dependency {
+                        node: DependencyNode::Root
+                            | DependencyNode::Packages
+                            | DependencyNode::Projects,
+                        ..
+                    }
+                )
+        });
+
+        let packages = row_index(&rows, &dependency_key(DependencyNode::Packages));
+        let projects = row_index(&rows, &dependency_key(DependencyNode::Projects));
+        assert_eq!(projects - packages, 31);
+        assert_eq!(
+            rows[packages + 1],
+            SolutionRow {
+                key: dependency_key(DependencyNode::Package(
+                    "Amazon.Extensions.Configuration.SystemsManager".into()
+                )),
+                depth: 4,
+                state: RowState::Normal,
+                expanded: None,
+            }
+        );
+        assert!(rows[packages + 1..projects].iter().all(|row| row.depth == 4
+            && matches!(
+                row.key,
+                RowKey::Dependency {
+                    node: DependencyNode::Package(_),
+                    ..
+                }
+            )));
+        let references = &rows[projects + 1..projects + 13];
+        assert!(references.iter().all(|row| row.depth == 4
+            && row.expanded.is_none()
+            && matches!(
+                row.key,
+                RowKey::Dependency {
+                    node: DependencyNode::ProjectReference(_),
+                    ..
+                }
+            )));
+        assert_eq!(
+            rows[projects + 13].key,
+            entry_key("VendorCoreApi/Configuration"),
+            "the content of the project follows the last reference"
+        );
+        assert_eq!(rows[projects + 13].depth, 2);
+    }
+
+    #[test]
+    fn dependencies_appear_in_both_files_modes() {
+        for mode in [ProjectFilesMode::ProjectFiles, ProjectFilesMode::AllFiles] {
+            let rows = vendor_core_api_rows(mode, &|key| {
+                folders_only(key) || *key == vendor_core_api_key()
+            });
+
+            let project = row_index(&rows, &vendor_core_api_key());
+            assert_eq!(
+                rows[project + 1].key,
+                dependency_key(DependencyNode::Root),
+                "{mode:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_collapsed_project_shows_no_dependencies() {
+        let rows = vendor_core_api_rows(ProjectFilesMode::ProjectFiles, &folders_only);
+
+        assert!(
+            !rows
+                .iter()
+                .any(|row| matches!(row.key, RowKey::Dependency { .. }))
+        );
+    }
+
+    #[test]
+    fn a_project_without_dependencies_has_no_node() {
+        // synthetic: the same project with empty dependencies
+        let solution = real_solution();
+        let entries = target_entries();
+        let files = parse_projects(&solution, &[(APP_HOST, APP_HOST_CSPROJ)]);
+        let dependencies: Vec<Option<ProjectDependencies>> = solution
+            .projects()
+            .iter()
+            .map(|_| Some(ProjectDependencies::default()))
+            .collect();
+
+        let rows = rows_with_dependencies(
+            &solution,
+            &files,
+            &dependencies,
+            &entries,
+            ProjectFilesMode::ProjectFiles,
+            &expand_app_host,
+        );
+
+        assert!(
+            !rows
+                .iter()
+                .any(|row| matches!(row.key, RowKey::Dependency { .. }))
+        );
+        let project = row_index(&rows, &app_host_key());
+        assert!(matches!(rows[project + 1].key, RowKey::Entry { .. }));
+    }
+
+    #[test]
+    fn a_group_with_nothing_in_it_is_not_shown() {
+        // synthetic: references and no packages, then packages and no references
+        let solution = real_solution();
+        let entries = target_entries();
+        let files = parse_projects(&solution, &[(VENDOR_CORE_API, VENDOR_CORE_API_CSPROJ)]);
+        let everything_open = |key: &RowKey| {
+            folders_only(key)
+                || *key == vendor_core_api_key()
+                || matches!(key, RowKey::Dependency { .. })
+        };
+        let with = |dependencies: ProjectDependencies| {
+            let all: Vec<Option<ProjectDependencies>> = solution
+                .projects()
+                .iter()
+                .map(|project| (project.path == VENDOR_CORE_API).then(|| dependencies.clone()))
+                .collect();
+            describe(&rows_with_dependencies(
+                &solution,
+                &files,
+                &all,
+                &entries,
+                ProjectFilesMode::ProjectFiles,
+                &everything_open,
+            ))
+        };
+        let dependency_lines = |lines: Vec<String>| -> Vec<String> {
+            lines
+                .into_iter()
+                .filter(|line| {
+                    line.trim_start().starts_with("dependencies")
+                        || line.trim_start().starts_with("packages")
+                        || line.trim_start().starts_with("projects")
+                        || line.trim_start().starts_with("package ")
+                        || line.trim_start().starts_with("reference ")
+                })
+                .collect()
+        };
+
+        let references_only = dependency_lines(with(ProjectDependencies {
+            packages: Vec::new(),
+            projects: vec!["../Lib/Lib.csproj".into()],
+        }));
+        let packages_only = dependency_lines(with(ProjectDependencies {
+            packages: vec![DependencyPackage {
+                id: "Dapper".into(),
+                version: None,
+            }],
+            projects: Vec::new(),
+        }));
+
+        assert_eq!(
+            references_only,
+            [
+                "  dependencies  v",
+                "    projects  v",
+                "      reference ../Lib/Lib.csproj",
+            ]
+        );
+        assert_eq!(
+            packages_only,
+            [
+                "  dependencies  v",
+                "    packages  v",
+                "      package Dapper",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_missing_project_has_no_dependencies() {
+        // synthetic: dependencies handed to a project whose csproj is not in the tree
+        let solution = real_solution();
+        let entries = target_entries();
+        let dependencies: Vec<Option<ProjectDependencies>> = solution
+            .projects()
+            .iter()
+            .map(|_| Some(real_dependencies()))
+            .collect();
+        let without_vendor_core_api: Vec<(String, TreeEntryKind)> = entries
+            .into_iter()
+            .filter(|(path, _)| path != VENDOR_CORE_API)
+            .collect();
+
+        let rows = rows_with_dependencies(
+            &solution,
+            &[],
+            &dependencies,
+            &without_vendor_core_api,
+            ProjectFilesMode::ProjectFiles,
+            &everything,
+        );
+
+        let project = rows
+            .iter()
+            .find(|row| matches!(&row.key, RowKey::Project { path, .. } if path == VENDOR_CORE_API))
+            .expect("the project row");
+        assert_eq!(project.state, RowState::Missing);
+        assert_eq!(project.expanded, None);
+    }
+
+    #[test]
+    fn project_references_resolve_against_the_project_directory() {
+        // synthetic
+        assert_eq!(
+            resolve_project_reference(
+                "VendorCoreApi/VendorCoreApi.csproj",
+                "../VendorSmart.Core.Common/VendorSmart.Core.Common.csproj"
+            ),
+            "VendorSmart.Core.Common/VendorSmart.Core.Common.csproj"
+        );
+        assert_eq!(
+            resolve_project_reference("src/App/App.csproj", "../../lib/Lib/Lib.csproj"),
+            "lib/Lib/Lib.csproj"
+        );
+        assert_eq!(
+            resolve_project_reference("App.csproj", "Lib/./Lib.csproj"),
+            "Lib/Lib.csproj"
+        );
+        assert_eq!(
+            resolve_project_reference("App/App.csproj", "../../Outside/Out.csproj"),
+            "../Outside/Out.csproj"
+        );
+        assert_eq!(
+            resolve_project_reference("../Outside/Out.csproj", "../X/X.csproj"),
+            "../X/X.csproj"
+        );
     }
 }

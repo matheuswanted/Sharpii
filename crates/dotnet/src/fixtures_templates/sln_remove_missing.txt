@@ -1,0 +1,1 @@
+Project `Lib/Lib.csproj` could not be found in the solution.

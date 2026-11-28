@@ -1814,7 +1814,7 @@ async fn find_project_file(fs: &Arc<dyn Fs>, directory: &Path, name: &str) -> Op
 
 /// Tells Roslyn about the new project and the changed solution file, the way a file watcher
 /// would.
-fn notify_language_server(
+pub(crate) fn notify_language_server(
     project: &Entity<Project>,
     project_file: &Path,
     solution: &Path,
