@@ -164,6 +164,21 @@ async fn test_sort_snippet(cx: &mut TestAppContext) {
     assert_eq!(matches[0].string, "println!(…)");
 }
 
+// dotnet-fork:
+#[gpui::test]
+async fn test_sort_exact_snippet_prefix_beats_keyword(cx: &mut TestAppContext) {
+    let completions = vec![
+        CompletionBuilder::new("class", None, "0000", Some(CompletionItemKind::KEYWORD)),
+        CompletionBuilder::snippet("class", None, &char::MAX.to_string()),
+    ];
+    let matches =
+        filter_and_sort_matches("class", &completions, SnippetSortOrder::Inline, cx).await;
+    assert_eq!(matches[0].candidate_id, 1);
+
+    let matches = filter_and_sort_matches("clas", &completions, SnippetSortOrder::Inline, cx).await;
+    assert_eq!(matches[0].candidate_id, 0);
+}
+
 #[gpui::test]
 async fn test_sort_exact(cx: &mut TestAppContext) {
     // sort_text takes over if no exact match

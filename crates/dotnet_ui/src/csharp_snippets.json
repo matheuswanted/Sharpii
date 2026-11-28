@@ -25,8 +25,8 @@
       "private ${1:int} _${2:field};",
       "public ${1:int} ${3:MyProperty}",
       "{",
-      "\tget => _${2:field};",
-      "\tset => _${2:field} = value;",
+      "    get => _${2:field};",
+      "    set => _${2:field} = value;",
       "}$0"
     ],
     "description": "Property with backing field"
@@ -41,7 +41,7 @@
     "body": [
       "public ${1:ClassName}($2)",
       "{",
-      "\t$0",
+      "    $0",
       "}"
     ],
     "description": "Constructor"
@@ -51,7 +51,7 @@
     "body": [
       "public class ${1:MyClass}",
       "{",
-      "\t$0",
+      "    $0",
       "}"
     ],
     "description": "Class declaration"
@@ -61,7 +61,7 @@
     "body": [
       "public interface ${1:IMyInterface}",
       "{",
-      "\t$0",
+      "    $0",
       "}"
     ],
     "description": "Interface declaration"
@@ -76,7 +76,7 @@
     "body": [
       "public struct ${1:MyStruct}",
       "{",
-      "\t$0",
+      "    $0",
       "}"
     ],
     "description": "Struct declaration"
@@ -86,7 +86,7 @@
     "body": [
       "public enum ${1:MyEnum}",
       "{",
-      "\t$0",
+      "    $0",
       "}"
     ],
     "description": "Enum declaration"
@@ -101,7 +101,7 @@
     "body": [
       "foreach (var ${1:item} in ${2:collection})",
       "{",
-      "\t$0",
+      "    $0",
       "}"
     ],
     "description": "foreach statement"
@@ -111,7 +111,7 @@
     "body": [
       "for (var ${1:i} = 0; ${1:i} < ${2:length}; ${1:i}++)",
       "{",
-      "\t$0",
+      "    $0",
       "}"
     ],
     "description": "for statement"
@@ -121,7 +121,7 @@
     "body": [
       "for (var ${1:i} = ${2:length} - 1; ${1:i} >= 0; ${1:i}--)",
       "{",
-      "\t$0",
+      "    $0",
       "}"
     ],
     "description": "Reverse for statement"
@@ -131,7 +131,7 @@
     "body": [
       "if (${1:true})",
       "{",
-      "\t$0",
+      "    $0",
       "}"
     ],
     "description": "if statement"
@@ -141,7 +141,7 @@
     "body": [
       "else",
       "{",
-      "\t$0",
+      "    $0",
       "}"
     ],
     "description": "else statement"
@@ -151,11 +151,11 @@
     "body": [
       "try",
       "{",
-      "\t$0",
+      "    $0",
       "}",
       "catch (${1:Exception} ${2:exception})",
       "{",
-      "\tthrow;",
+      "    throw;",
       "}"
     ],
     "description": "try-catch statement"
@@ -165,11 +165,11 @@
     "body": [
       "try",
       "{",
-      "\t$0",
+      "    $0",
       "}",
       "finally",
       "{",
-      "\t",
+      "    ",
       "}"
     ],
     "description": "try-finally statement"
@@ -179,9 +179,9 @@
     "body": [
       "switch (${1:switchOn})",
       "{",
-      "\tdefault:",
-      "\t\t$0",
-      "\t\tbreak;",
+      "    default:",
+      "        $0",
+      "        break;",
       "}"
     ],
     "description": "switch statement"
@@ -191,7 +191,7 @@
     "body": [
       "using (${1:var resource = })",
       "{",
-      "\t$0",
+      "    $0",
       "}"
     ],
     "description": "using statement"
@@ -201,7 +201,7 @@
     "body": [
       "lock (${1:syncRoot})",
       "{",
-      "\t$0",
+      "    $0",
       "}"
     ],
     "description": "lock statement"
@@ -221,7 +221,7 @@
       "[Fact]",
       "public void ${1:MethodName}_Should${2:Expected}_When${3:Condition}()",
       "{",
-      "\t$0",
+      "    $0",
       "}"
     ],
     "description": "xUnit [Fact] test method"
@@ -232,7 +232,7 @@
       "[Fact]",
       "public async Task ${1:MethodName}_Should${2:Expected}_When${3:Condition}()",
       "{",
-      "\t$0",
+      "    $0",
       "}"
     ],
     "description": "Async xUnit [Fact] test method"
@@ -244,7 +244,7 @@
       "[InlineData(${1:value})]",
       "public void ${2:MethodName}_Should${3:Expected}(${4:string} ${5:input})",
       "{",
-      "\t$0",
+      "    $0",
       "}"
     ],
     "description": "xUnit [Theory] parameterized test method"
