@@ -3679,3 +3679,112 @@ async fn enter_on_a_reference_or_package_row_does_what_a_click_does(cx: &mut Tes
         "Open (Space) on the selected package does the same"
     );
 }
+
+const WIDTH_SLN: &str = r#"<Solution><Project Path="src/Web/Web.csproj" /></Solution>"#;
+const WIDTH_CSPROJ: &str = r#"<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <PackageReference Include="Newtonsoft.Json" Version="12.0.1" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="11.0.0" />
+  </ItemGroup>
+</Project>"#;
+
+/// (id width, id to version gap, version width, row right edge minus version right edge) of a
+/// package row with the panel `panel_width` wide.
+async fn package_row_geometry(
+    cx: &mut TestAppContext,
+    panel_width: Pixels,
+    package: &'static str,
+) -> (Pixels, Pixels, Pixels, Pixels) {
+    let tree = json!({
+        "Width.slnx": WIDTH_SLN,
+        "src": { "Web": { "Web.csproj": WIDTH_CSPROJ,  } },
+    });
+    let (setup, window) = open_panel(cx, &[(path!("/root"), tree)]).await;
+    let cx = &mut VisualTestContext::from_window(window, cx);
+    cx.update(|window, cx| {
+        setup.workspace.update(cx, |workspace, cx| {
+            for dock in workspace.all_docks() {
+                dock.update(cx, |dock, cx| {
+                    dock.resize_panel_sizes(Some(panel_width), None, window, cx)
+                });
+            }
+        })
+    });
+    choose(&setup, project_files("Width.slnx"), cx);
+    let web = entry_id(&setup, "src/Web", cx);
+    toggle(&setup, web, cx);
+    for (label, want) in [
+        (
+            "Dependencies",
+            (|row: &DependencyRow| matches!(row, DependencyRow::Dependencies { .. }))
+                as fn(&DependencyRow) -> bool,
+        ),
+        ("Packages", |row| {
+            matches!(row, DependencyRow::Packages { .. })
+        }),
+    ] {
+        let id = dependency_id(&setup, label, want, cx);
+        toggle(&setup, id, cx);
+    }
+    let row_id = dependency_id(
+        &setup,
+        package,
+        |row| matches!(row, DependencyRow::Package { .. }),
+        cx,
+    );
+    let (row, _) = row_geometry(&setup, row_id, cx);
+    let id_selector: &'static str =
+        Box::leak(format!("package-label-id-{package}").into_boxed_str());
+    let version_selector: &'static str =
+        Box::leak(format!("package-label-version-{package}").into_boxed_str());
+    let id_bounds = cx.debug_bounds(id_selector).expect("the id is drawn");
+    let version_bounds = cx
+        .debug_bounds(version_selector)
+        .expect("the version is drawn");
+    (
+        id_bounds.size.width,
+        version_bounds.left() - id_bounds.right(),
+        version_bounds.size.width,
+        row.right() - version_bounds.right(),
+    )
+}
+
+#[gpui::test]
+async fn a_package_id_takes_the_room_there_is_and_the_version_follows_it(cx: &mut TestAppContext) {
+    for package in [
+        "Newtonsoft.Json",
+        "Microsoft.Extensions.DependencyInjection.Abstractions",
+    ] {
+        let (natural_id, _, version, _) = package_row_geometry(cx, px(1600.), package).await;
+        assert!(natural_id > px(40.) && version > px(20.), "{package}");
+
+        for panel_width in [px(400.), px(300.), px(240.), px(200.)] {
+            let (id, gap, narrow_version, slack) =
+                package_row_geometry(cx, panel_width, package).await;
+            let cut = natural_id - id > px(0.5);
+            assert!(
+                (narrow_version - version).abs() < px(0.5),
+                "{package} at {panel_width:?}: the version never shrinks: {narrow_version:?}"
+            );
+            assert!(
+                gap >= px(0.) && gap < px(12.),
+                "{package} at {panel_width:?}: the version follows the id: gap {gap:?}"
+            );
+            assert!(
+                slack >= px(-0.5),
+                "{package} at {panel_width:?}: the version stays inside the row: {slack:?}"
+            );
+            if cut {
+                assert!(
+                    slack < px(8.),
+                    "{package} at {panel_width:?}: the id is cut while {slack:?} of the row is free"
+                );
+            } else {
+                assert!(
+                    (id - natural_id).abs() < px(0.5),
+                    "{package} at {panel_width:?}: {id:?} of {natural_id:?}"
+                );
+            }
+        }
+    }
+}

@@ -1572,21 +1572,27 @@ pub fn package_label(id: &str, version: Option<&str>, id_color: Color) -> AnyEle
         .overflow_hidden()
         .tooltip(Tooltip::text(tooltip))
         .child(
-            div().min_w_0().child(
-                Label::new(id.to_string())
-                    .single_line()
-                    .truncate()
-                    .color(id_color),
-            ),
+            div()
+                .min_w_0()
+                .debug_selector(|| format!("package-label-id-{id}"))
+                .child(
+                    Label::new(id.to_string())
+                        .single_line()
+                        .truncate()
+                        .color(id_color),
+                ),
         )
         .when_some(parts, |this, (shown, _)| {
             this.child(
-                div().flex_none().child(
-                    Label::new(shown)
-                        .single_line()
-                        .size(LabelSize::Small)
-                        .color(Color::Muted),
-                ),
+                div()
+                    .flex_none()
+                    .debug_selector(|| format!("package-label-version-{id}"))
+                    .child(
+                        Label::new(shown)
+                            .single_line()
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    ),
             )
         })
         .when(pinned, |this| {
@@ -1830,6 +1836,7 @@ fn remove_from_solution_entry(
     };
     let solution_file = entry.solution_file.clone();
     let project_file = project_file.to_path_buf();
+    let missing = row.state == RowState::Missing;
     let name = row
         .label
         .as_ref()
@@ -1840,6 +1847,7 @@ fn remove_from_solution_entry(
             solution_file.clone(),
             project_file.clone(),
             name.clone(),
+            missing,
             window,
             cx,
         )

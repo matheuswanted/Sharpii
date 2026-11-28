@@ -8,21 +8,21 @@ use std::{
 use anyhow::{Context as _, Result};
 use collections::HashMap;
 use dotnet::{
-    AddPackage, AssetsPackage, ChangeOutcome, DependencyGroup, Deprecation, NuGetVersion,
-    PackageEntry, PackageSource, PackageUpdate, PackageUsage, ProjectPackages, RegistrationPage,
-    ServiceIndex, VersionSource, VulnerabilityData, add_arguments, best_dependency_group,
-    change_outcome, classify_requested_version, command_line, display_version, first_error_line,
-    format_downloads, icon_url, is_newer, latest_version, merge_solution_packages,
-    remove_arguments, restored_version, severity_label, strip_readme_images,
-    unused_central_versions, update_commands,
+    AddPackage, ChangeOutcome, DependencyGroup, Deprecation, NuGetVersion, PackageEntry,
+    PackageSource, PackageUpdate, PackageUsage, ProjectPackages, RegistrationPage, ServiceIndex,
+    VersionSource, VulnerabilityData, add_arguments, best_dependency_group, change_outcome,
+    classify_requested_version, command_line, display_version, first_error_line, format_downloads,
+    icon_url, is_newer, latest_version, merge_solution_packages, remove_arguments,
+    restored_version, severity_label, strip_readme_images, unused_central_versions,
+    update_commands,
 };
 use editor::{Editor, EditorEvent};
 use fs::Fs;
 use futures::StreamExt as _;
 use gpui::{
     Action, App, AsyncApp, AsyncWindowContext, Entity, EventEmitter, FocusHandle, Focusable,
-    FontWeight, PromptLevel, StyledImage as _, Subscription, Task, UniformListScrollHandle,
-    WeakEntity, uniform_list,
+    FontWeight, ImageCache, ImageCacheError, ImageCacheItem, PromptLevel, RenderImage, Resource,
+    StyledImage as _, Subscription, Task, UniformListScrollHandle, WeakEntity, uniform_list,
 };
 use http_client::HttpClient;
 use markdown::{Markdown, MarkdownElement, MarkdownFont, MarkdownStyle};
@@ -43,9 +43,10 @@ use workspace::{
 use crate::{
     build_problems::{ToastAction, dismiss_toast, output_for_workspace, show_toast},
     nuget_client::{
-        self, Cli, Loaded, PAGE_SIZE, ProjectInfo, RemoteDetails, load_deprecation,
-        load_package_versions, load_registration_page, load_remote_details, load_service_index,
-        load_vulnerability_data, read_assets, read_package_sources, search_nuget_org,
+        self, AssetsRequest, Cli, Loaded, PAGE_SIZE, ProjectInfo, RemoteDetails, Restored,
+        load_deprecation, load_package_versions, load_registration_page, load_remote_details,
+        load_service_index, load_vulnerability_data, read_assets, read_package_sources,
+        search_nuget_org,
     },
     restore::roslyn_servers,
     solution_view::{active_solution_worktree, stored_solution_file},
@@ -303,8 +304,10 @@ pub(crate) struct Details {
     pub state: DetailState,
     /// Newest first.
     pub versions: Vec<String>,
+    /// The registration entry of the chosen version, once it is known: nothing else is kept.
     pub entries: Vec<PackageEntry>,
-    /// Registration pages not fetched yet, each covering a range of versions.
+    /// Every registration page, each covering a range of versions: the one that holds a
+    /// version is read again when that version is chosen.
     pub pages: Vec<RegistrationPage>,
     pub chosen: Option<String>,
     pub checked: BTreeSet<PathBuf>,
@@ -319,6 +322,14 @@ impl Details {
     pub(crate) fn chosen_entry(&self) -> Option<&PackageEntry> {
         let chosen = self.chosen.as_deref()?;
         self.entries.iter().find(|entry| entry.version == chosen)
+    }
+
+    /// Drops the entries of the versions that are not chosen: a page holds dozens, each with
+    /// its description, tags and dependencies, and only one is shown.
+    fn keep_chosen_entry(&mut self) {
+        let chosen = self.chosen.as_deref();
+        self.entries
+            .retain(|entry| Some(entry.version.as_str()) == chosen);
     }
 }
 
@@ -335,17 +346,77 @@ impl Notice {
         match self {
             Notice::Warning(text) => text.clone(),
             Notice::StageFailed(stage, message) => {
-                format!("{}: {message}", stage.failed_label())
+                format!("{}: {}.", stage.failed_label(), short_failure(message))
             }
             Notice::BrowseFailed(message) => format!("Could not search for packages: {message}"),
         }
     }
+
+    /// What the tooltip of a banner shows when the banner says it shorter.
+    pub(crate) fn full_text(&self) -> Option<String> {
+        match self {
+            Notice::StageFailed(stage, message) => {
+                Some(format!("{}: {message}", stage.failed_label()))
+            }
+            Notice::Warning(_) | Notice::BrowseFailed(_) => None,
+        }
+    }
+}
+
+/// A failure as one short line: the first part of the chain with every address cut to its
+/// host (`nuget.org` for any nuget.org host), then the innermost cause in parentheses.
+/// "could not reach https://api.nuget.org/v3/index.json: error sending request ...: Connection
+/// refused (os error 61)" becomes "could not reach nuget.org (connection refused)".
+pub(crate) fn short_failure(message: &str) -> String {
+    let mut parts = message.split(": ");
+    let head = parts.next().map(hosts_for_addresses).unwrap_or_default();
+    match parts.last() {
+        Some(cause) => {
+            let cause = cause
+                .rfind(" (os error ")
+                .map_or(cause, |end| &cause[..end])
+                .trim();
+            let mut characters = cause.chars();
+            let cause: String = match characters.next() {
+                Some(first) => first.to_lowercase().chain(characters).collect(),
+                None => String::new(),
+            };
+            if cause.is_empty() {
+                head
+            } else {
+                format!("{head} ({cause})")
+            }
+        }
+        None => head,
+    }
+}
+
+fn hosts_for_addresses(text: &str) -> String {
+    text.split(' ')
+        .map(|word| {
+            let address = word.trim_matches(|character| matches!(character, '(' | ')' | ','));
+            let host = address
+                .starts_with("http")
+                .then(|| url::Url::parse(address).ok())
+                .flatten()
+                .and_then(|address| address.host_str().map(str::to_string));
+            match host {
+                Some(host) if host == "nuget.org" || host.ends_with(".nuget.org") => {
+                    word.replace(address, "nuget.org")
+                }
+                Some(host) => word.replace(address, &host),
+                None => word.to_string(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// A quiet line under the banners.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Note {
-    /// Projects without an assets file: their transitive packages were not looked at.
+    /// Projects without a usable assets file (none, or older than the project file): their
+    /// transitive packages were not looked at.
     TransitiveUnchecked(usize),
     /// Package ids a lookup failed for, while the rest of the stage worked.
     LookupsFailed(Vec<String>),
@@ -389,8 +460,8 @@ struct Knowledge {
     /// By lower-case package id.
     latest: HashMap<String, Latest>,
     vulnerabilities: Option<VulnerabilityData>,
-    /// By project file: the restored packages, or `None` when there is no assets file.
-    assets: BTreeMap<PathBuf, Option<Vec<AssetsPackage>>>,
+    /// By project file: what the last restore left, or `None` when there is no assets file.
+    assets: BTreeMap<PathBuf, Option<Restored>>,
     /// By lower-case package id and version: the deprecation of that leaf, if it has one.
     deprecations: HashMap<(String, String), Option<Deprecation>>,
     /// Lower-case ids a lookup failed for.
@@ -417,7 +488,20 @@ struct StatusPlan {
     index: Option<ServiceIndex>,
     private_sources: Vec<String>,
     prerelease: bool,
-    projects: Vec<PathBuf>,
+    projects: Vec<AssetsRequest>,
+}
+
+/// What a project's assets file can be trusted for.
+enum RestoreState<'a> {
+    /// The assets were not read yet.
+    Unknown,
+    /// There is no assets file.
+    Missing,
+    /// The project asks for something else than the restore resolved.
+    Stale,
+    /// The project file cannot be read: it lists nothing, so nothing can be compared.
+    Unreadable,
+    Fresh(&'a Restored),
 }
 
 fn deprecation_key(id: &str, version: &NuGetVersion) -> (String, String) {
@@ -460,6 +544,84 @@ pub(crate) struct CentralInfo {
     pub projects: usize,
 }
 
+/// How many decoded package icons the page keeps. A 512 by 512 icon is a megabyte once decoded,
+/// and the list shows a screenful at a time.
+pub(crate) const ICON_CACHE_LIMIT: usize = 40;
+
+/// The decoded icons of the page, least recently used first. gpui's default image cache keeps
+/// every image it ever decoded until the app exits; this one drops the oldest past
+/// `ICON_CACHE_LIMIT` and all of them when the page is released.
+pub(crate) struct IconCache {
+    items: Vec<(u64, ImageCacheItem)>,
+}
+
+impl IconCache {
+    fn new(cx: &mut Context<Self>) -> Self {
+        cx.on_release(|cache, cx| cache.drop_all(cx)).detach();
+        Self { items: Vec::new() }
+    }
+
+    fn drop_all(&mut self, cx: &mut App) {
+        for (_, item) in std::mem::take(&mut self.items) {
+            if let Some(Ok(image)) = item.get() {
+                cx.drop_image(image, None);
+            }
+        }
+    }
+
+    fn clear(&mut self, cx: &mut Context<Self>) {
+        self.drop_all(cx);
+        cx.notify();
+    }
+}
+
+#[cfg(test)]
+impl IconCache {
+    pub(crate) fn len(&self) -> usize {
+        self.items.len()
+    }
+}
+
+impl IconCache {
+    /// The entry of `resource`, now the most recently used; the oldest ones past the limit are
+    /// dropped from every window.
+    pub(crate) fn entry(
+        &mut self,
+        resource: &Resource,
+        window: &mut gpui::Window,
+        cx: &mut App,
+    ) -> &ImageCacheItem {
+        let key = gpui::hash(resource);
+        match self.items.iter().position(|(known, _)| *known == key) {
+            Some(position) => {
+                let used = self.items.remove(position);
+                self.items.push(used);
+            }
+            None => {
+                self.items.push((key, ImageCacheItem::new(resource, cx)));
+                while self.items.len() > ICON_CACHE_LIMIT {
+                    let (_, oldest) = self.items.remove(0);
+                    if let Some(Ok(image)) = oldest.get() {
+                        cx.drop_image(image, Some(window));
+                    }
+                }
+            }
+        }
+        &self.items[self.items.len() - 1].1
+    }
+}
+
+impl ImageCache for IconCache {
+    fn load(
+        &mut self,
+        resource: &Resource,
+        window: &mut gpui::Window,
+        cx: &mut App,
+    ) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
+        self.entry(resource, window, cx).use_image(window)
+    }
+}
+
 /// "1 package", "3 packages".
 pub(crate) fn plural(count: usize, one: &str, many: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
@@ -497,6 +659,7 @@ pub(crate) struct NuGetPage {
     browse_task: Option<Task<()>>,
     service_index: Option<ServiceIndex>,
     icons: HashMap<String, SharedString>,
+    icon_cache: Entity<IconCache>,
     pub(crate) rows: Vec<Row>,
     pub(crate) selected: Option<usize>,
     pub(crate) details: Option<Details>,
@@ -652,6 +815,7 @@ impl NuGetPage {
                 browse_task: None,
                 service_index: None,
                 icons: HashMap::default(),
+                icon_cache: cx.new(IconCache::new),
                 rows: Vec::new(),
                 selected: None,
                 details: None,
@@ -839,6 +1003,11 @@ impl NuGetPage {
         if run.contains(&Stage::Updates) {
             run.insert(Stage::Deprecations);
         }
+        if run.contains(&Stage::Deprecations)
+            && matches!(self.stages[Stage::Updates.index()], CheckState::Failed(_))
+        {
+            run.insert(Stage::Updates);
+        }
         for stage in &run {
             // A stage that was done stays visibly running, so the counts do not blink out
             // while an edit is looked up.
@@ -867,7 +1036,18 @@ impl NuGetPage {
                 .loaded
                 .projects
                 .iter()
-                .map(|project| project.path.clone())
+                .map(|project| AssetsRequest {
+                    project: project.path.clone(),
+                    inputs: std::iter::once(project.path.clone())
+                        .chain(
+                            self.loaded
+                                .central_of
+                                .get(&project.path)
+                                .and_then(|index| self.loaded.central.get(*index))
+                                .map(|central| central.path.clone()),
+                        )
+                        .collect(),
+                })
                 .collect(),
         };
         self.status_task = Some(cx.spawn(async move |this, cx| {
@@ -906,14 +1086,10 @@ impl NuGetPage {
         cx.notify();
     }
 
-    /// The answer to the service index failing: neither the versions nor the vulnerabilities can
-    /// be asked for.
+    /// The answer to the service index failing: none of the stages can ask nuget.org anything.
     fn fail_stages(&mut self, run: &BTreeSet<Stage>, message: String, cx: &mut Context<Self>) {
         for stage in run {
-            self.stages[stage.index()] = match stage {
-                Stage::Deprecations => CheckState::Done,
-                _ => CheckState::Failed(message.clone()),
-            };
+            self.stages[stage.index()] = CheckState::Failed(message.clone());
         }
         cx.notify();
     }
@@ -1214,15 +1390,73 @@ impl NuGetPage {
         self.deprecation_of(id).is_some()
     }
 
-    /// The projects of the scope that have no assets file: what they restored is not known.
+    /// What the assets file of a project can be trusted for: it is stale when the project file
+    /// or its props file was saved after the restore, or when the packages it asked for then
+    /// are not the ones the project file lists now.
+    fn restore_state(&self, project: &ProjectInfo) -> RestoreState<'_> {
+        if self.loaded.unreadable.contains(&project.path) {
+            return RestoreState::Unreadable;
+        }
+        let restored = match self.knowledge.assets.get(&project.path) {
+            None => return RestoreState::Unknown,
+            Some(None) => return RestoreState::Missing,
+            Some(Some(restored)) => restored,
+        };
+        let asked_for: BTreeSet<String> = self
+            .loaded
+            .packages
+            .iter()
+            .filter(|packages| Path::new(&packages.project) == project.path)
+            .flat_map(|packages| &packages.packages)
+            .map(|package| package.id.to_ascii_lowercase())
+            .collect();
+        let differs = restored
+            .direct
+            .as_ref()
+            .is_some_and(|restored_direct| *restored_direct != asked_for);
+        if restored.project_newer || differs {
+            RestoreState::Stale
+        } else {
+            RestoreState::Fresh(restored)
+        }
+    }
+
+    /// The projects of the scope whose restored packages cannot be used: there is no assets
+    /// file, or it no longer matches the project.
     fn unchecked_projects(&self) -> Vec<String> {
         self.loaded
             .projects
             .iter()
             .filter(|project| self.in_scope(&project.path.to_string_lossy()))
-            .filter(|project| matches!(self.knowledge.assets.get(&project.path), Some(None)))
+            .filter(|project| {
+                matches!(
+                    self.restore_state(project),
+                    RestoreState::Missing | RestoreState::Stale
+                )
+            })
             .map(|project| project.name.clone())
             .collect()
+    }
+
+    /// Lower-case ids whose advisories matter: what the projects ask for and what a usable
+    /// restore resolved.
+    fn vulnerability_ids(&self) -> BTreeSet<String> {
+        let mut ids: BTreeSet<String> = self
+            .unique_ids()
+            .iter()
+            .map(|id| id.to_ascii_lowercase())
+            .collect();
+        for project in &self.loaded.projects {
+            if let RestoreState::Fresh(restored) = self.restore_state(project) {
+                ids.extend(
+                    restored
+                        .packages
+                        .iter()
+                        .map(|package| package.id.to_ascii_lowercase()),
+                );
+            }
+        }
+        ids
     }
 
     /// Vulnerable packages of the restored sets that no project of the scope asks for itself.
@@ -1235,7 +1469,7 @@ impl NuGetPage {
             if !self.in_scope(&project.path.to_string_lossy()) {
                 continue;
             }
-            let Some(Some(restored)) = self.knowledge.assets.get(&project.path) else {
+            let RestoreState::Fresh(restored) = self.restore_state(project) else {
                 continue;
             };
             let direct: BTreeSet<String> = self
@@ -1246,7 +1480,7 @@ impl NuGetPage {
                 .flat_map(|packages| &packages.packages)
                 .map(|package| package.id.to_ascii_lowercase())
                 .collect();
-            for package in restored {
+            for package in &restored.packages {
                 let key = package.id.to_ascii_lowercase();
                 if direct.contains(&key) {
                     continue;
@@ -1576,6 +1810,7 @@ impl NuGetPage {
         self.knowledge = Knowledge::default();
         self.service_index = None;
         self.icons.clear();
+        self.icon_cache.update(cx, |cache, cx| cache.clear(cx));
         self.reload_files(true, cx);
         if self.tab == Tab::Browse {
             self.fetch_browse(false, false, cx);
@@ -2032,6 +2267,7 @@ impl NuGetPage {
                 .or(central_version)
                 .or_else(|| versions.first().cloned());
             details.framework = None;
+            details.keep_chosen_entry();
         }
         self.load_readme(cx);
         self.load_chosen_registration(cx);
@@ -2042,6 +2278,7 @@ impl NuGetPage {
         if let Some(details) = &mut self.details {
             details.chosen = Some(version);
             details.framework = None;
+            details.keep_chosen_entry();
         }
         self.load_readme(cx);
         self.load_chosen_registration(cx);
@@ -2083,8 +2320,8 @@ impl NuGetPage {
                 };
                 match entries {
                     Ok(entries) => {
-                        details.pages.retain(|page| page.url != url);
                         details.entries.extend(entries);
+                        details.keep_chosen_entry();
                     }
                     Err(error) => log::warn!("registration page of {id}: {error:#}"),
                 }
@@ -3054,14 +3291,24 @@ async fn run_vulnerability_stage(
     let known = this.update(cx, |this, cx| {
         this.knowledge.assets = assets.into_iter().collect();
         this.rebuild(cx);
-        this.knowledge.vulnerabilities.is_some()
+        let wanted = this.vulnerability_ids();
+        let known = this
+            .knowledge
+            .vulnerabilities
+            .as_ref()
+            .is_some_and(|data| data.covers(&wanted));
+        (wanted, known)
     });
-    let Ok(known) = known else {
+    let Ok((wanted, known)) = known else {
         return;
     };
     if !known && let Some(index) = &plan.index {
         let loaded = cx
-            .background_spawn(load_vulnerability_data(plan.http.clone(), index.clone()))
+            .background_spawn(load_vulnerability_data(
+                plan.http.clone(),
+                index.clone(),
+                wanted,
+            ))
             .await;
         match loaded {
             Ok(data) => {
@@ -3092,13 +3339,21 @@ async fn run_deprecation_stage(this: &WeakEntity<NuGetPage>, cx: &mut AsyncApp, 
         return;
     }
     let work = this.update(cx, |this, cx| {
-        let updates_failed = matches!(this.stages[Stage::Updates.index()], CheckState::Failed(_));
-        if updates_failed || plan.index.is_none() {
+        if plan.index.is_none() {
             this.set_stage(Stage::Deprecations, CheckState::Done, cx);
             return Vec::new();
         }
+        if let CheckState::Failed(message) = &this.stages[Stage::Updates.index()] {
+            let message = message.clone();
+            this.set_stage(Stage::Deprecations, CheckState::Failed(message), cx);
+            return Vec::new();
+        }
         this.set_stage(Stage::Deprecations, CheckState::Running, cx);
-        this.deprecation_work()
+        let work = this.deprecation_work();
+        for (id, _) in &work {
+            this.knowledge.failed.remove(&id.to_ascii_lowercase());
+        }
+        work
     });
     let Ok(pairs) = work else {
         return;
@@ -3435,6 +3690,7 @@ impl NuGetPage {
                     .bg(gpui::hsla(0., 0., 0.96, 1.))
                     .child(
                         gpui::img(url.clone())
+                            .image_cache(&self.icon_cache)
                             .size(size - padding * 2.)
                             .flex_none()
                             .with_fallback(move || {
@@ -3733,9 +3989,15 @@ impl NuGetPage {
                             ),
                             Notice::Warning(_) => None,
                         };
+                    let line = div()
+                        .id(("nuget-notice", index))
+                        .child(Label::new(notice.text()).mt_0p5())
+                        .when_some(notice.full_text(), |line, full| {
+                            line.tooltip(Tooltip::text(full))
+                        });
                     Banner::new()
                         .severity(Severity::Warning)
-                        .child(Label::new(notice.text()).mt_0p5())
+                        .child(line)
                         .when_some(action, |banner, action| banner.action_slot(action))
                 }))
         })
@@ -4407,6 +4669,17 @@ impl Render for NuGetPage {
 
 #[cfg(test)]
 impl NuGetPage {
+    pub(crate) fn icon_cache(&self) -> &Entity<IconCache> {
+        &self.icon_cache
+    }
+
+    pub(crate) fn advisory_package_count(&self) -> usize {
+        self.knowledge
+            .vulnerabilities
+            .as_ref()
+            .map_or(0, VulnerabilityData::package_count)
+    }
+
     pub(crate) fn icon_of(&self, id: &str) -> Option<String> {
         self.icons
             .get(&id.to_ascii_lowercase())

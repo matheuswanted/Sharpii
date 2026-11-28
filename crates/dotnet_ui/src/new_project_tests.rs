@@ -2187,3 +2187,95 @@ async fn the_palette_names_read_naturally() {
     assert_eq!(NewProject::default().name(), "dotnet::NewProject");
     assert_eq!(NewSolution.name(), "dotnet::NewSolution");
 }
+
+/// A scrolling column of rows with tooltips, like the form of the modal; counts the tooltips
+/// that were built, which is one per tooltip that was shown.
+struct TooltipRows {
+    built: Arc<AtomicUsize>,
+}
+
+struct EmptyTooltip;
+
+impl gpui::Render for EmptyTooltip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+        gpui::div()
+    }
+}
+
+impl gpui::Render for TooltipRows {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+        use gpui::{InteractiveElement as _, ParentElement as _, StatefulInteractiveElement as _};
+        use ui::Styled as _;
+        gpui::div()
+            .id("rows")
+            .size(gpui::px(200.))
+            .overflow_y_scroll()
+            .children((0..6usize).map(|index| {
+                let built = self.built.clone();
+                gpui::div()
+                    .id(("row", index))
+                    .h(gpui::px(50.))
+                    .w_full()
+                    .debug_selector(|| format!("row-{index}"))
+                    .tooltip(move |_, cx| {
+                        built.fetch_add(1, Ordering::SeqCst);
+                        cx.new(|_| EmptyTooltip).into()
+                    })
+            }))
+    }
+}
+
+#[gpui::test]
+async fn a_scroll_cancels_the_tooltip_that_was_about_to_show(cx: &mut TestAppContext) {
+    let built = Arc::new(AtomicUsize::new(0));
+    let (_, cx) = cx.add_window_view(|_, _| TooltipRows {
+        built: built.clone(),
+    });
+    cx.run_until_parked();
+    let advance = |cx: &mut VisualTestContext, milliseconds: u64| {
+        cx.executor()
+            .advance_clock(Duration::from_millis(milliseconds));
+        cx.run_until_parked();
+    };
+    let first_row = cx.debug_bounds("row-0").expect("the first row");
+
+    cx.simulate_mouse_move(first_row.center(), None, gpui::Modifiers::default());
+    advance(cx, 150);
+    cx.simulate_event(gpui::ScrollEvent {
+        position: first_row.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-40.))),
+        ..Default::default()
+    });
+    advance(cx, 1000);
+    assert_eq!(
+        built.load(Ordering::SeqCst),
+        0,
+        "the tooltip of a row that moved away from the pointer was shown"
+    );
+
+    cx.simulate_mouse_move(
+        first_row.center() + gpui::point(gpui::px(1.), gpui::px(0.)),
+        None,
+        gpui::Modifiers::default(),
+    );
+    advance(cx, 1000);
+    assert_eq!(
+        built.load(Ordering::SeqCst),
+        1,
+        "moving the pointer shows the tooltip again"
+    );
+
+    cx.simulate_event(gpui::ScrollEvent {
+        position: first_row.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-40.))),
+        ..Default::default()
+    });
+    advance(cx, 1000);
+    cx.simulate_mouse_move(
+        first_row.center() + gpui::point(gpui::px(2.), gpui::px(0.)),
+        None,
+        gpui::Modifiers::default(),
+    );
+    advance(cx, 1000);
+    assert_eq!(built.load(Ordering::SeqCst), 2);
+}

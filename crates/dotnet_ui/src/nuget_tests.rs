@@ -21,8 +21,8 @@ use workspace::{AppState, MultiWorkspace, Workspace};
 use crate::{
     build_problems::{ShownToasts, output_for_workspace},
     nuget_page::{
-        CheckState, DetailState, ManageNugetPackages, Note, Notice, NuGetPage, NuGetToast, Readme,
-        Row, RowSource, Scope, SourceChoice, Stage, Tab,
+        CheckState, DetailState, ICON_CACHE_LIMIT, ManageNugetPackages, Note, Notice, NuGetPage,
+        NuGetToast, Readme, Row, RowSource, Scope, SourceChoice, Stage, Tab, short_failure,
     },
     test_runner::{DotnetInvocation, ProcessEvent, ProcessLauncher, RunningProcess, TestLauncher},
 };
@@ -958,7 +958,7 @@ async fn offline_shows_one_banner_per_stage_with_retry_and_no_path(cx: &mut Test
     let page = harness.open(None, cx);
 
     let notices = page.read_with(cx, |page, _| page.notices());
-    assert_eq!(notices.len(), 2, "{notices:?}");
+    assert_eq!(notices.len(), 3, "{notices:?}");
     assert!(matches!(
         &notices[0],
         Notice::StageFailed(Stage::Updates, _)
@@ -966,6 +966,10 @@ async fn offline_shows_one_banner_per_stage_with_retry_and_no_path(cx: &mut Test
     assert!(matches!(
         &notices[1],
         Notice::StageFailed(Stage::Vulnerabilities, _)
+    ));
+    assert!(matches!(
+        &notices[2],
+        Notice::StageFailed(Stage::Deprecations, _)
     ));
     assert!(page.read_with(cx, |page, _| page.updates_unknown()));
     assert_eq!(page.read_with(cx, |page, _| page.updates_count()), None);
@@ -1104,6 +1108,21 @@ fn transitive_tree() -> serde_json::Value {
     })
 }
 
+/// SYNTHETIC: the real assets file of the throwaway project, for a project that asks for `direct`
+/// instead of Serilog.Sinks.File: the restore of a project is only trusted while it asks for what
+/// the project file lists.
+fn assets_asking_for(direct: &str) -> String {
+    let mut assets: serde_json::Value = serde_json::from_str(PROJECT_ASSETS).expect("real assets");
+    let dependencies = assets["project"]["frameworks"]["net8.0"]["dependencies"]
+        .as_object_mut()
+        .expect("the direct dependencies");
+    let entry = dependencies
+        .remove("Serilog.Sinks.File")
+        .expect("the throwaway project's reference");
+    dependencies.insert(direct.to_string(), entry);
+    assets.to_string()
+}
+
 fn route_serilog_advisory(http: &FakeNuGet) {
     // SYNTHETIC: the real pages have no advisory for Serilog.
     http.reroute(
@@ -1171,7 +1190,7 @@ async fn projects_without_an_assets_file_say_so_and_restore_fills_them_in(cx: &m
             Reply {
                 writes: vec![(
                     "/root/Api/obj/project.assets.json".to_string(),
-                    PROJECT_ASSETS.to_string(),
+                    assets_asking_for("xunit"),
                 )],
                 ..Reply::lines("Restored")
             }
@@ -1332,8 +1351,8 @@ async fn an_edit_looks_up_only_the_packages_that_are_new_and_refresh_looks_up_al
     assert!(flat[5].contains("new.pkg"));
     assert_eq!(
         urls_containing(&harness.http, "vulnerabilit").len(),
-        3,
-        "the vulnerability pages are kept"
+        6,
+        "only the advisories of the installed ids are kept, so a new id reads the pages again"
     );
     set_tab(&page, Tab::Updates, cx);
     assert_eq!(row(&page, "New.Pkg", cx).subtitle, "1.0.0 \u{2192} 1.1.0");
@@ -1342,6 +1361,11 @@ async fn an_edit_looks_up_only_the_packages_that_are_new_and_refresh_looks_up_al
     write_file(&harness, "/root/Api/Api.csproj", &csproj("<PackageReference Include=\"Serilog\" Version=\"4.4.0\" /><PackageReference Include=\"New.Pkg\" Version=\"1.0.0\" />")).await;
     advance(cx, 400);
     assert_eq!(flat_requests(&harness.http).len(), 6);
+    assert_eq!(
+        urls_containing(&harness.http, "vulnerabilit").len(),
+        6,
+        "a version that changes needs no new advisories"
+    );
     assert!(!row_ids(&page, cx).contains(&"Serilog".to_string()));
 
     page.update(cx, |page, cx| page.refresh(cx));
@@ -1351,7 +1375,7 @@ async fn an_edit_looks_up_only_the_packages_that_are_new_and_refresh_looks_up_al
         12,
         "Refresh asks everything again"
     );
-    assert_eq!(urls_containing(&harness.http, "vulnerabilit").len(), 6);
+    assert_eq!(urls_containing(&harness.http, "vulnerabilit").len(), 9);
 }
 
 #[gpui::test]
@@ -1374,7 +1398,7 @@ async fn an_assets_file_written_by_a_restore_outside_the_page_fills_in_the_trans
     write_file(
         &harness,
         "/root/Api/obj/project.assets.json",
-        PROJECT_ASSETS,
+        &assets_asking_for("xunit"),
     )
     .await;
     advance(cx, 400);
@@ -3354,5 +3378,445 @@ fn the_action_reads_manage_nuget_packages_in_the_palette() {
     assert_eq!(
         ManageNugetPackages::name_for_type(),
         "dotnet::ManageNugetPackages"
+    );
+}
+
+// ----- failures, stale restores and what the page keeps ----------------------------------
+
+#[test]
+fn a_failure_is_one_short_line_with_the_host_and_the_innermost_cause() {
+    // The text the live page showed with nuget.org unreachable.
+    let live = "could not reach https://api.nuget.org/v3/index.json: error sending request for url (https://api.nuget.org/v3/index.json): client error (Connect): tcp connect error: Connection refused (os error 61)";
+    assert_eq!(
+        short_failure(live),
+        "could not reach nuget.org (connection refused)"
+    );
+    assert_eq!(
+        Notice::StageFailed(Stage::Updates, live.to_string()).text(),
+        "Checking for updates failed: could not reach nuget.org (connection refused)."
+    );
+    assert_eq!(
+        Notice::StageFailed(Stage::Updates, live.to_string())
+            .full_text()
+            .as_deref(),
+        Some(format!("Checking for updates failed: {live}").as_str())
+    );
+
+    // SYNTHETIC: other hosts keep their host, a failure without a chain keeps its words.
+    assert_eq!(
+        short_failure("could not reach https://feed.example.com:8443/v3/index.json: timed out"),
+        "could not reach feed.example.com (timed out)"
+    );
+    assert_eq!(
+        short_failure(
+            "https://api.nuget.org/v3/vulnerabilities/index.json answered 503 Service Unavailable"
+        ),
+        "nuget.org answered 503 Service Unavailable"
+    );
+}
+
+#[gpui::test]
+async fn offline_the_banner_is_short_and_its_tooltip_has_the_whole_text(cx: &mut TestAppContext) {
+    let (harness, cx) = setup(cx, plain_tree(), quiet_responder()).await;
+    harness.http.go_offline("api.nuget.org");
+    let page = harness.open(None, cx);
+
+    assert_eq!(
+        notice_texts(&page, cx),
+        [
+            "Checking for updates failed: could not reach nuget.org (connection refused).",
+            "Checking for vulnerabilities failed: could not reach nuget.org (connection refused).",
+            "Checking for deprecated packages failed: could not reach nuget.org (connection refused).",
+        ]
+    );
+    let full = page.read_with(cx, |page, _| page.notices()[2].full_text());
+    assert_eq!(
+        full.as_deref(),
+        Some(
+            "Checking for deprecated packages failed: could not reach https://api.nuget.org/v3/index.json: connection refused"
+        )
+    );
+}
+
+#[gpui::test]
+async fn retrying_the_deprecation_check_asks_for_the_updates_it_needs_first(
+    cx: &mut TestAppContext,
+) {
+    let (harness, cx) = setup(cx, plain_tree(), quiet_responder()).await;
+    route_package(
+        &harness.http,
+        "Microsoft.Azure.ServiceBus",
+        &["0.0.2-preview"],
+        REGISTRATION_DEPRECATED,
+    );
+    harness.http.go_offline("api.nuget.org");
+    let page = harness.open(None, cx);
+    assert_eq!(
+        stage_state(&page, Stage::Deprecations, cx),
+        CheckState::Failed(
+            "could not reach https://api.nuget.org/v3/index.json: connection refused".to_string()
+        )
+    );
+
+    harness.http.come_online();
+    page.update(cx, |page, cx| page.start_status(&[Stage::Deprecations], cx));
+    cx.run_until_parked();
+
+    assert_eq!(
+        stage_state(&page, Stage::Deprecations, cx),
+        CheckState::Done
+    );
+    assert_eq!(stage_state(&page, Stage::Updates, cx), CheckState::Done);
+    assert!(row(&page, "Microsoft.Azure.ServiceBus", cx).deprecated);
+    assert_eq!(
+        stage_state(&page, Stage::Vulnerabilities, cx),
+        CheckState::Failed(
+            "could not reach https://api.nuget.org/v3/index.json: connection refused".to_string()
+        ),
+        "only the stages asked for run again"
+    );
+}
+
+#[gpui::test]
+async fn deprecation_lookups_that_all_fail_are_a_banner_with_retry(cx: &mut TestAppContext) {
+    let (harness, cx) = setup(cx, plain_tree(), quiet_responder()).await;
+    route_package(
+        &harness.http,
+        "Microsoft.Azure.ServiceBus",
+        &["0.0.2-preview"],
+        REGISTRATION_DEPRECATED,
+    );
+    harness.http.go_offline("registration5-gz-semver2/");
+    let page = harness.open(None, cx);
+
+    assert_eq!(
+        notice_texts(&page, cx),
+        [
+            "Checking for deprecated packages failed: could not reach nuget.org (connection refused)."
+        ]
+    );
+    assert!(
+        page.read_with(cx, |page, _| page
+            .notes()
+            .iter()
+            .all(|note| !matches!(note, Note::LookupsFailed(_)))),
+        "a stage that failed whole is a banner, not a count"
+    );
+
+    harness.http.come_online();
+    page.update(cx, |page, cx| page.start_status(&[Stage::Deprecations], cx));
+    cx.run_until_parked();
+    assert!(notice_texts(&page, cx).is_empty());
+    assert!(row(&page, "Microsoft.Azure.ServiceBus", cx).deprecated);
+}
+
+#[gpui::test]
+async fn deprecation_lookups_that_fail_one_by_one_are_a_muted_note_with_the_ids(
+    cx: &mut TestAppContext,
+) {
+    let (harness, cx) = setup(cx, plain_tree(), quiet_responder()).await;
+    route_package(
+        &harness.http,
+        "Microsoft.Azure.ServiceBus",
+        &["0.0.2-preview"],
+        REGISTRATION_DEPRECATED,
+    );
+    route_versions(&harness.http, "xunit", &["2.9.3"]);
+    harness.http.go_offline("registration5-gz-semver2/xunit/");
+    let page = harness.open(None, cx);
+
+    assert!(notice_texts(&page, cx).is_empty());
+    assert!(row(&page, "Microsoft.Azure.ServiceBus", cx).deprecated);
+    let notes = page.read_with(cx, |page, _| page.notes());
+    assert!(
+        notes.contains(&Note::LookupsFailed(vec!["xunit".to_string()])),
+        "{notes:?}"
+    );
+    assert_eq!(
+        Note::LookupsFailed(vec!["xunit".to_string()]).text(),
+        "1 package could not be checked"
+    );
+
+    harness.http.come_online();
+    route_package(
+        &harness.http,
+        "xunit",
+        &["2.9.3"],
+        &page_of(&[("2.9.3", "xunit")]),
+    );
+    page.update(cx, |page, cx| page.start_status(&[Stage::Deprecations], cx));
+    cx.run_until_parked();
+    assert!(
+        page.read_with(cx, |page, _| page
+            .notes()
+            .iter()
+            .all(|note| !matches!(note, Note::LookupsFailed(_)))),
+        "the lookup that works now is not counted any more"
+    );
+}
+
+fn transitive_rows(page: &Entity<NuGetPage>, cx: &VisualTestContext) -> Vec<String> {
+    rows(page, cx)
+        .into_iter()
+        .filter(|row| row.transitive)
+        .map(|row| row.id)
+        .collect()
+}
+
+/// SYNTHETIC: advisories for Serilog and for Serilog.Sinks.File, so both are vulnerable
+/// wherever the page puts them.
+fn route_serilog_family_advisories(http: &FakeNuGet) {
+    http.reroute(
+        "vulnerability.base.json",
+        r#"{"serilog":[{"url":"https://github.com/advisories/GHSA-synthetic","severity":3,"versions":"(, 2.10.1)"}],"serilog.sinks.file":[{"url":"https://github.com/advisories/GHSA-synthetic-2","severity":2,"versions":"(, 9.0.0)"}]}"#,
+    );
+}
+
+#[gpui::test]
+async fn a_reference_removed_by_hand_takes_the_transitive_packages_of_its_restore_with_it(
+    cx: &mut TestAppContext,
+) {
+    let (harness, cx) = setup(cx, transitive_tree(), quiet_responder()).await;
+    route_serilog_advisory(&harness.http);
+    let page = harness.open(None, cx);
+    assert_eq!(transitive_rows(&page, cx), ["Serilog"]);
+
+    write_file(&harness, "/root/Lib/Lib.csproj", &csproj("")).await;
+    advance(cx, 400);
+
+    assert_eq!(
+        transitive_rows(&page, cx),
+        Vec::<String>::new(),
+        "obj/project.assets.json still has the package the project no longer asks for"
+    );
+    assert_eq!(
+        page.read_with(cx, |page, _| page.notes()),
+        [Note::TransitiveUnchecked(2)],
+        "Api has no assets file and Lib's is out of date"
+    );
+}
+
+#[gpui::test]
+async fn a_project_file_saved_after_the_restore_makes_its_transitive_data_stale(
+    cx: &mut TestAppContext,
+) {
+    let (harness, cx) = setup(cx, transitive_tree(), quiet_responder()).await;
+    route_serilog_advisory(&harness.http);
+    let page = harness.open(None, cx);
+    assert_eq!(transitive_rows(&page, cx), ["Serilog"]);
+
+    // The same references, saved again after the restore.
+    write_file(
+        &harness,
+        "/root/Lib/Lib.csproj",
+        &format!(
+            "{}<!-- edited -->",
+            csproj("<PackageReference Include=\"Serilog.Sinks.File\" Version=\"5.0.0\" />")
+        ),
+    )
+    .await;
+    advance(cx, 400);
+
+    assert_eq!(transitive_rows(&page, cx), Vec::<String>::new());
+    assert!(
+        page.read_with(cx, |page, _| page.notes())
+            .contains(&Note::TransitiveUnchecked(2))
+    );
+
+    // A restore writes the assets file after the project file: the data is good again.
+    write_file(
+        &harness,
+        "/root/Lib/obj/project.assets.json",
+        PROJECT_ASSETS,
+    )
+    .await;
+    advance(cx, 400);
+    assert_eq!(transitive_rows(&page, cx), ["Serilog"]);
+}
+
+#[gpui::test]
+async fn a_props_file_saved_after_the_restore_makes_the_transitive_data_stale(
+    cx: &mut TestAppContext,
+) {
+    let tree = json!({
+        "Sample.slnx": "<Solution><Project Path=\"Lib/Lib.csproj\" /></Solution>",
+        "Directory.Packages.props": "<Project><ItemGroup><PackageVersion Include=\"Serilog.Sinks.File\" Version=\"5.0.0\" /></ItemGroup></Project>",
+        "Lib": {
+            "Lib.csproj": csproj("<PackageReference Include=\"Serilog.Sinks.File\" />"),
+            "obj": { "project.assets.json": PROJECT_ASSETS },
+        },
+    });
+    let (harness, cx) = setup(cx, tree, quiet_responder()).await;
+    route_serilog_advisory(&harness.http);
+    let page = harness.open(None, cx);
+    assert_eq!(transitive_rows(&page, cx), ["Serilog"]);
+    assert!(page.read_with(cx, |page, _| page.notes().is_empty()));
+
+    write_file(
+        &harness,
+        "/root/Directory.Packages.props",
+        "<Project><ItemGroup><PackageVersion Include=\"Serilog.Sinks.File\" Version=\"5.0.1\" /></ItemGroup></Project>",
+    )
+    .await;
+    advance(cx, 400);
+
+    assert_eq!(transitive_rows(&page, cx), Vec::<String>::new());
+    assert_eq!(
+        page.read_with(cx, |page, _| page.notes()),
+        [Note::TransitiveUnchecked(1)]
+    );
+}
+
+#[gpui::test]
+async fn an_unreadable_project_file_contributes_nothing_to_the_transitive_group(
+    cx: &mut TestAppContext,
+) {
+    let (harness, cx) = setup(cx, transitive_tree(), quiet_responder()).await;
+    route_serilog_family_advisories(&harness.http);
+    let page = harness.open(None, cx);
+    assert_eq!(transitive_rows(&page, cx), ["Serilog"]);
+
+    write_file(
+        &harness,
+        "/root/Lib/Lib.csproj",
+        "<Project><ItemGroup></Project>",
+    )
+    .await;
+    advance(cx, 400);
+
+    assert_eq!(
+        transitive_rows(&page, cx),
+        Vec::<String>::new(),
+        "Serilog.Sinks.File is not transitive because its project cannot be read"
+    );
+    assert_eq!(
+        page.read_with(cx, |page, _| page.notes()),
+        [Note::TransitiveUnchecked(1)],
+        "only Api, which has no assets file, is counted"
+    );
+}
+
+#[gpui::test]
+async fn the_details_keep_only_the_chosen_versions_entry(cx: &mut TestAppContext) {
+    let (harness, cx) = setup(cx, plain_tree(), quiet_responder()).await;
+    nuget_org_routes(&harness.http);
+    let lower = "serilog";
+    harness.http.route(
+        &format!("v3-flatcontainer/{lower}/index.json"),
+        &json!({ "versions": ["1.0.0", "1.5.0", "2.0.0", "3.0.0"] }).to_string(),
+    );
+    harness.http.route(
+        &format!("registration5-gz-semver2/{lower}/index.json"),
+        &registration_index(
+            lower,
+            &[("old", "1.0.0", "1.5.0"), ("new", "2.0.0", "3.0.0")],
+        ),
+    );
+    harness.http.route(
+        &format!("registration5-gz-semver2/{lower}/page/old.json"),
+        &page_of(&[("1.0.0", "first"), ("1.5.0", "second")]),
+    );
+    harness.http.route(
+        &format!("registration5-gz-semver2/{lower}/page/new.json"),
+        &page_of(&[("2.0.0", "third"), ("3.0.0", "fourth")]),
+    );
+    let page = harness.open(None, cx);
+    select(&page, "Serilog", cx);
+    let entries = |page: &Entity<NuGetPage>, cx: &VisualTestContext| {
+        page.read_with(cx, |page, _| {
+            page.details.as_ref().map(|details| details.entries.len())
+        })
+    };
+
+    assert_eq!(chosen_description(&page, cx).as_deref(), Some("fourth"));
+    assert_eq!(entries(&page, cx), Some(1), "the newest page held two");
+
+    page.update(cx, |page, cx| page.choose_version("1.5.0".to_string(), cx));
+    cx.run_until_parked();
+    assert_eq!(chosen_description(&page, cx).as_deref(), Some("second"));
+    assert_eq!(entries(&page, cx), Some(1));
+
+    page.update(cx, |page, cx| page.choose_version("3.0.0".to_string(), cx));
+    cx.run_until_parked();
+    assert_eq!(
+        chosen_description(&page, cx).as_deref(),
+        Some("fourth"),
+        "a version whose entry was dropped is read again"
+    );
+    assert_eq!(entries(&page, cx), Some(1));
+}
+
+#[gpui::test]
+async fn the_advisories_kept_are_those_of_the_installed_and_restored_ids(cx: &mut TestAppContext) {
+    let (harness, cx) = setup(cx, plain_tree(), quiet_responder()).await;
+    let page = harness.open(None, cx);
+
+    // The real pages list many more packages than the five of this solution.
+    let kept = page.read_with(cx, |page, _| page.advisory_package_count());
+    assert!(
+        (1..=5).contains(&kept),
+        "{kept} packages have advisories kept"
+    );
+    assert_eq!(
+        row(&page, "Newtonsoft.Json", cx).severity.as_deref(),
+        Some("High")
+    );
+}
+
+#[gpui::test]
+async fn closing_the_tab_drops_the_page_and_everything_it_holds(cx: &mut TestAppContext) {
+    let (harness, cx) = setup(cx, plain_tree(), quiet_responder()).await;
+    route_versions(&harness.http, "Serilog", &["4.0.0", "4.4.0"]);
+    let release = harness.http.gate("v3-flatcontainer/xunit/");
+    let page = harness.open(None, cx);
+    select(&page, "Serilog", cx);
+    let weak = page.downgrade();
+    drop(page);
+
+    harness.workspace.update_in(cx, |workspace, window, cx| {
+        let item_ids: Vec<_> = workspace
+            .active_pane()
+            .read(cx)
+            .items()
+            .map(|item| item.item_id())
+            .collect();
+        for item_id in item_ids {
+            workspace.active_pane().update(cx, |pane, cx| {
+                pane.close_item_by_id(item_id, workspace::SaveIntent::Skip, window, cx)
+                    .detach();
+            });
+        }
+    });
+    cx.run_until_parked();
+    release.send(()).ok();
+    cx.run_until_parked();
+
+    assert!(
+        weak.upgrade().is_none(),
+        "something still holds the NuGet page after its tab was closed"
+    );
+}
+
+#[gpui::test]
+async fn the_icon_cache_keeps_a_bounded_number_of_decoded_icons(cx: &mut TestAppContext) {
+    let (harness, cx) = setup(cx, plain_tree(), quiet_responder()).await;
+    let page = harness.open(None, cx);
+    let cache = page.read_with(cx, |page, _| page.icon_cache().clone());
+
+    for number in 0..ICON_CACHE_LIMIT + 30 {
+        let resource = gpui::Resource::Uri(gpui::SharedUri::from(format!(
+            "https://api.nuget.org/v3-flatcontainer/package-{number}/1.0.0/icon"
+        )));
+        cx.update(|window, cx| {
+            cache.update(cx, |cache, cx| {
+                cache.entry(&resource, window, cx);
+            });
+        });
+        cx.run_until_parked();
+    }
+
+    assert_eq!(
+        cache.read_with(cx, |cache, _| cache.len()),
+        ICON_CACHE_LIMIT
     );
 }

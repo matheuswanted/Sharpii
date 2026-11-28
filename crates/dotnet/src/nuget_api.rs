@@ -1,9 +1,12 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context as _, Result};
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
-use serde::{Deserialize, Deserializer, de::Error as _};
+use serde::{
+    Deserialize, Deserializer,
+    de::{DeserializeSeed, Error as _, IgnoredAny, MapAccess, Visitor},
+};
 
 use crate::packages::{NuGetVersion, VersionRange};
 use crate::xml::{attribute, attribute_map, local_name, strip_bom};
@@ -307,10 +310,14 @@ struct RawAdvisory {
 }
 
 /// What nuget.org knows about the vulnerabilities of packages, from its pages. Package ids are
-/// kept lower-case, as the pages have them.
+/// kept lower-case, as the pages have them. The pages list every package on nuget.org, so a
+/// value made with `only_ids` keeps the advisories of those ids and drops the rest while it
+/// reads a page.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct VulnerabilityData {
     advisories: BTreeMap<String, Vec<Advisory>>,
+    /// Lower-case ids to keep; `None` keeps every id.
+    only: Option<BTreeSet<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -327,15 +334,74 @@ pub struct AffectingAdvisory {
     pub severity: u8,
 }
 
+type PageAdvisories = Vec<(String, Vec<RawAdvisory>)>;
+
+/// Reads a page as a map from id to advisories, skipping the ids that are not wanted without
+/// building anything for them.
+struct PageSeed<'a> {
+    only: Option<&'a BTreeSet<String>>,
+}
+
+impl<'de> DeserializeSeed<'de> for PageSeed<'_> {
+    type Value = PageAdvisories;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_map(self)
+    }
+}
+
+impl<'de> Visitor<'de> for PageSeed<'_> {
+    type Value = PageAdvisories;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+        formatter.write_str("an object from package id to advisories")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let mut kept = Vec::new();
+        while let Some(id) = map.next_key::<String>()? {
+            let id = id.to_ascii_lowercase();
+            if self.only.is_none_or(|only| only.contains(&id)) {
+                kept.push((id, map.next_value::<Vec<RawAdvisory>>()?));
+            } else {
+                map.next_value::<IgnoredAny>()?;
+            }
+        }
+        Ok(kept)
+    }
+}
+
 impl VulnerabilityData {
+    /// Data that keeps only the advisories of `ids` (any spelling).
+    pub fn only_ids(ids: impl IntoIterator<Item = String>) -> Self {
+        Self {
+            advisories: BTreeMap::new(),
+            only: Some(ids.into_iter().map(|id| id.to_ascii_lowercase()).collect()),
+        }
+    }
+
+    /// Whether the advisories of every id in `ids` (lower-case) were kept: false when a page
+    /// has to be read again for an id that was not wanted the first time.
+    pub fn covers(&self, ids: &BTreeSet<String>) -> bool {
+        self.only.as_ref().is_none_or(|only| ids.is_subset(only))
+    }
+
+    /// How many package ids have advisories here.
+    pub fn package_count(&self) -> usize {
+        self.advisories.len()
+    }
+
     /// Adds a page: a JSON object from lower-case package id to its advisories. An advisory
     /// whose version range cannot be read is skipped.
     pub fn add_page(&mut self, text: &str) -> Result<()> {
-        let page: BTreeMap<String, Vec<RawAdvisory>> =
-            serde_json_lenient::from_str(strip_bom(text))
-                .context("NuGet vulnerability page is not the expected JSON")?;
+        let mut deserializer = serde_json_lenient::Deserializer::from_str(strip_bom(text));
+        let page = PageSeed {
+            only: self.only.as_ref(),
+        }
+        .deserialize(&mut deserializer)
+        .context("NuGet vulnerability page is not the expected JSON")?;
         for (id, raw) in page {
-            let entry = self.advisories.entry(id.to_ascii_lowercase()).or_default();
+            let entry = self.advisories.entry(id).or_default();
             for advisory in raw {
                 if let Ok(range) = VersionRange::parse(&advisory.versions) {
                     entry.push(Advisory {
@@ -529,6 +595,86 @@ pub fn parse_registration_page(text: &str) -> Result<RegistrationPage> {
 }
 
 /// Newest listed version. With `include_prerelease` false, prereleases are skipped.
+/// What the deprecation lookup keeps of a registration leaf: the version and its deprecation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeprecationLeaf {
+    pub version: String,
+    pub deprecation: Option<Deprecation>,
+}
+
+/// A page of a registration index as the deprecation lookup reads it. `leaves` is `None` when
+/// the index only links to the page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeprecationPage {
+    pub url: String,
+    pub lower: String,
+    pub upper: String,
+    pub leaves: Option<Vec<DeprecationLeaf>>,
+}
+
+#[derive(Deserialize)]
+struct RawDeprecationIndex {
+    #[serde(default)]
+    items: Vec<RawDeprecationPage>,
+}
+
+#[derive(Deserialize)]
+struct RawDeprecationPage {
+    #[serde(rename = "@id", default)]
+    url: String,
+    #[serde(default)]
+    lower: String,
+    #[serde(default)]
+    upper: String,
+    items: Option<Vec<RawDeprecationLeaf>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawDeprecationLeaf {
+    catalog_entry: RawDeprecationEntry,
+}
+
+#[derive(Deserialize)]
+struct RawDeprecationEntry {
+    version: String,
+    #[serde(default)]
+    deprecation: Option<Deprecation>,
+}
+
+impl From<RawDeprecationPage> for DeprecationPage {
+    fn from(raw: RawDeprecationPage) -> Self {
+        Self {
+            url: raw.url,
+            lower: raw.lower,
+            upper: raw.upper,
+            leaves: raw.items.map(|leaves| {
+                leaves
+                    .into_iter()
+                    .map(|leaf| DeprecationLeaf {
+                        version: leaf.catalog_entry.version,
+                        deprecation: leaf.catalog_entry.deprecation,
+                    })
+                    .collect()
+            }),
+        }
+    }
+}
+
+/// The registration index with only what the deprecation of a version needs: descriptions,
+/// tags and dependencies of every leaf are never built.
+pub fn parse_deprecation_index(text: &str) -> Result<Vec<DeprecationPage>> {
+    let raw: RawDeprecationIndex = serde_json_lenient::from_str(strip_bom(text))
+        .context("NuGet registration index is not the expected JSON")?;
+    Ok(raw.items.into_iter().map(DeprecationPage::from).collect())
+}
+
+pub fn parse_deprecation_page(text: &str) -> Result<Vec<DeprecationLeaf>> {
+    let raw: RawDeprecationPage = serde_json_lenient::from_str(strip_bom(text))
+        .context("NuGet registration page is not the expected JSON")?;
+    Ok(DeprecationPage::from(raw).leaves.unwrap_or_default())
+}
+
 pub fn latest_entry(entries: &[PackageEntry], include_prerelease: bool) -> Option<&PackageEntry> {
     let newest = newest_version(
         entries
@@ -1999,5 +2145,70 @@ mod tests {
         )
         .unwrap();
         assert_eq!(affecting(&data, "x", "1.0.0"), [(3, "u2".to_string())]);
+    }
+    #[test]
+    fn data_for_some_ids_keeps_only_their_advisories_and_says_what_it_covers() {
+        let mut data = VulnerabilityData::only_ids(["Newtonsoft.Json".to_string()]);
+        data.add_page(VULNERABILITY_BASE).unwrap();
+        data.add_page(VULNERABILITY_UPDATE).unwrap();
+
+        assert_eq!(data.package_count(), 1);
+        assert_eq!(
+            affecting(&data, "Newtonsoft.Json", "12.0.1"),
+            [(
+                2,
+                "https://github.com/advisories/GHSA-5crp-9r3c-p9vr".to_string()
+            )]
+        );
+        assert_eq!(
+            affecting(&data, "System.Text.Json", "8.0.0"),
+            [],
+            "an id that was not wanted is dropped while the page is read"
+        );
+        assert_eq!(affecting(&data, "Refitter", "2.1.0"), []);
+        let ids = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<BTreeSet<_>>();
+        assert!(data.covers(&ids(&["newtonsoft.json"])));
+        assert!(!data.covers(&ids(&["newtonsoft.json", "serilog"])));
+        assert!(VulnerabilityData::default().covers(&ids(&["anything"])));
+        assert!(
+            VulnerabilityData::only_ids(["x".to_string()])
+                .add_page("[]")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn the_deprecation_of_a_leaf_is_read_without_building_the_rest_of_it() {
+        let leaves = parse_deprecation_page(REGISTRATION_PAGE_DEPRECATED).unwrap();
+
+        assert_eq!(
+            leaves
+                .iter()
+                .map(|leaf| leaf.version.as_str())
+                .collect::<Vec<_>>(),
+            ["1.0.0-rc2-final", "0.0.2-preview"]
+        );
+        let deprecation = leaves[1].deprecation.as_ref().expect("deprecated");
+        assert_eq!(deprecation.reasons, ["Legacy"]);
+        assert_eq!(
+            deprecation
+                .alternate_package
+                .as_ref()
+                .map(|package| package.id.as_str()),
+            Some("Azure.Messaging.ServiceBus")
+        );
+        let full = parse_registration_page(REGISTRATION_PAGE_DEPRECATED).unwrap();
+        assert_eq!(
+            full.entries.unwrap()[1].deprecation.as_ref(),
+            Some(deprecation),
+            "the same deprecation as the full parse"
+        );
+
+        let index = parse_deprecation_index(REGISTRATION_INDEX_PAGED).unwrap();
+        assert_eq!(index.len(), 2);
+        assert!(index.iter().all(|page| page.leaves.is_none()));
+        assert!(index[1].url.ends_with("4.4.1-dev-02453.json"));
+        let inline = parse_deprecation_index(REGISTRATION_INDEX_INLINE).unwrap();
+        assert!(inline.iter().all(|page| page.leaves.is_some()));
     }
 }
