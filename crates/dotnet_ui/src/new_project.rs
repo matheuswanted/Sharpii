@@ -22,7 +22,6 @@ use gpui::{
     SharedString, Stateful, Subscription, Task, UniformListScrollHandle, WeakEntity, Window,
     actions, px, rems, transparent_black, uniform_list,
 };
-use gpui::{MouseMoveEvent, PlatformInput};
 use project::Project;
 use serde::Deserialize;
 use ui::{
@@ -2272,24 +2271,6 @@ pub(crate) fn collapsed_preview(lines: Vec<String>) -> Vec<String> {
         .collect()
 }
 
-/// A tooltip stays where it was drawn until the mouse moves, so after the content scrolls under a
-/// still mouse it would describe a row that is somewhere else. A synthetic move over the next
-/// frame lets every tooltip check again whether its element is still hovered.
-fn refresh_hover_after_scroll(window: &mut Window) {
-    window.on_next_frame(|window, cx| {
-        let position = window.mouse_position();
-        window.dispatch_event(
-            PlatformInput::MouseMove(MouseMoveEvent {
-                position,
-                pressed_button: None,
-                modifiers: window.modifiers(),
-            }),
-            cx,
-        );
-    });
-    window.refresh();
-}
-
 impl NewProjectModal {
     fn render_list(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         match &self.loading {
@@ -2331,7 +2312,6 @@ impl NewProjectModal {
             .flex_1()
             .min_h_0()
             .w_full()
-            .on_scroll(|_, window, _| refresh_hover_after_scroll(window))
             .child(
                 uniform_list(
                     "new-project-templates",
@@ -2935,7 +2915,6 @@ impl NewProjectModal {
             .min_w_0()
             .overflow_y_scroll()
             .track_scroll(&self.form_scroll)
-            .on_scroll(|_, window, _| refresh_hover_after_scroll(window))
             .children(rows.into_iter().map(|(_, element)| element))
             .into_any_element()
     }

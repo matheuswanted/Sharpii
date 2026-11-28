@@ -1,4 +1,5 @@
 use std::{
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -7,11 +8,12 @@ use anyhow::{Context as _, Result, ensure};
 use async_compression::futures::bufread::GzipDecoder;
 use collections::HashMap;
 use dotnet::{
-    AssetsPackage, CentralPackages, Deprecation, NUGET_ORG_SERVICE_INDEX_URL, NuGetConfig,
-    NuGetVersion, PackageEntry, PackageSource, ProjectFile, ProjectPackages, RegistrationPage,
-    SearchPackage, SearchQuery, SearchResponse, ServiceIndex, Solution, VulnerabilityData,
-    central_props_candidates, flat_container_versions_url, installed_packages, merge_nuget_configs,
-    parse_assets_packages, parse_flat_container_versions, parse_nuget_config, parse_package_search,
+    AssetsPackage, CentralPackages, Deprecation, DeprecationLeaf, NUGET_ORG_SERVICE_INDEX_URL,
+    NuGetConfig, NuGetVersion, PackageEntry, PackageSource, ProjectFile, ProjectPackages,
+    RegistrationPage, SearchPackage, SearchQuery, SearchResponse, ServiceIndex, Solution,
+    VulnerabilityData, central_props_candidates, flat_container_versions_url, installed_packages,
+    merge_nuget_configs, parse_assets, parse_deprecation_index, parse_deprecation_page,
+    parse_flat_container_versions, parse_nuget_config, parse_package_search,
     parse_registration_index, parse_registration_page, parse_search_response, parse_service_index,
     parse_vulnerability_index, readme_url, registration_index_url, remove_package_version,
     search_arguments, search_url, unused_central_versions,
@@ -50,6 +52,12 @@ pub(crate) struct Loaded {
     pub central: Vec<CentralFile>,
     /// Project path to the index in `central` of the props file that applies to it.
     pub central_of: HashMap<PathBuf, usize>,
+    /// Projects whose file was read but is not valid: they list no packages, and what they
+    /// restored says nothing about what they ask for now.
+    pub unreadable: BTreeSet<PathBuf>,
+    /// When each project file and central props file was saved: a save that changes nothing
+    /// the page reads still makes the restore of that project out of date.
+    pub modified: BTreeMap<PathBuf, std::time::SystemTime>,
     pub warnings: Vec<String>,
 }
 
@@ -75,6 +83,9 @@ pub(crate) async fn load_solution_files(fs: Arc<dyn Fs>, solution_file: PathBuf)
                 .push(format!("{} could not be read.", entry.name));
             continue;
         };
+        if let Some(saved_at) = modified_time(fs.as_ref(), &path).await {
+            loaded.modified.insert(path.clone(), saved_at);
+        }
         let target_frameworks = ProjectFile::parse(&project_text)
             .map(|file| file.target_frameworks)
             .unwrap_or_default();
@@ -96,6 +107,7 @@ pub(crate) async fn load_solution_files(fs: Arc<dyn Fs>, solution_file: PathBuf)
                     "{} has an unreadable project file: {error}",
                     entry.name
                 ));
+                loaded.unreadable.insert(path.clone());
                 Vec::new()
             }
         };
@@ -144,6 +156,9 @@ async fn central_for_project(
         let found = match fs.load(&candidate).await {
             Ok(text) => match CentralPackages::parse(&text) {
                 Ok(packages) => {
+                    if let Some(saved_at) = modified_time(fs.as_ref(), &candidate).await {
+                        loaded.modified.insert(candidate.clone(), saved_at);
+                    }
                     loaded.central.push(CentralFile {
                         path: candidate.clone(),
                         packages,
@@ -280,7 +295,8 @@ pub(crate) struct RemoteDetails {
     /// Every version nuget.org lists, oldest first.
     pub versions: Vec<String>,
     pub entries: Vec<PackageEntry>,
-    /// Registration pages not fetched yet; `load_registration_page` brings one in.
+    /// Every registration page, without its entries: `load_registration_page` brings the one
+    /// that holds a version in again when that version is chosen.
     pub pages: Vec<RegistrationPage>,
 }
 
@@ -329,14 +345,24 @@ async fn load_registration(
         return Ok(None);
     };
     let registration = parse_registration_index(&text)?;
+    drop(text);
     let mut entries: Vec<PackageEntry> = registration.inline_entries().cloned().collect();
-    let mut pages: Vec<RegistrationPage> = registration
+    let newest = registration
+        .pages
+        .iter()
+        .rfind(|page| page.entries.is_none() && !page.url.is_empty())
+        .map(|page| page.url.clone());
+    let pages: Vec<RegistrationPage> = registration
         .pages
         .into_iter()
-        .filter(|page| page.entries.is_none() && !page.url.is_empty())
+        .filter(|page| !page.url.is_empty())
+        .map(|page| RegistrationPage {
+            entries: None,
+            ..page
+        })
         .collect();
-    if let Some(newest) = pages.pop() {
-        entries.extend(load_registration_page(http.clone(), newest.url).await?);
+    if let Some(newest) = newest {
+        entries.extend(load_registration_page(http.clone(), newest).await?);
     }
     Ok(Some((entries, pages)))
 }
@@ -381,11 +407,13 @@ pub(crate) async fn load_package_versions(
     }
 }
 
-/// What nuget.org knows about vulnerable packages: the pages of its VulnerabilityInfo resource,
-/// `base` first. They are read once and held for the life of the page.
+/// What nuget.org knows about the vulnerabilities of `ids`: the pages of its VulnerabilityInfo
+/// resource, `base` first. The pages list every package on nuget.org; only the advisories of
+/// `ids` are kept, and each page is dropped as soon as it has been read.
 pub(crate) async fn load_vulnerability_data(
     http: Arc<dyn HttpClient>,
     index: ServiceIndex,
+    ids: BTreeSet<String>,
 ) -> Result<VulnerabilityData> {
     let url = index
         .vulnerability_info
@@ -393,7 +421,7 @@ pub(crate) async fn load_vulnerability_data(
     let text = fetch_text(&http, &url)
         .await?
         .context("the nuget.org vulnerability index is missing")?;
-    let mut data = VulnerabilityData::default();
+    let mut data = VulnerabilityData::only_ids(ids);
     for page in parse_vulnerability_index(&text)? {
         let text = fetch_text(&http, &page.url)
             .await?
@@ -404,7 +432,8 @@ pub(crate) async fn load_vulnerability_data(
 }
 
 /// The deprecation of one version of a package, from its registration leaf. The registration
-/// index is read first; the page that holds the version is fetched when it is not inline.
+/// index is read first; the page that holds the version is fetched when it is not inline. Only
+/// the version and the deprecation of each leaf are built.
 pub(crate) async fn load_deprecation(
     http: Arc<dyn HttpClient>,
     index: ServiceIndex,
@@ -419,14 +448,15 @@ pub(crate) async fn load_deprecation(
     else {
         return Ok(None);
     };
-    let registration = parse_registration_index(&text)?;
-    let leaf = |entries: &[PackageEntry]| {
-        entries
+    let pages = parse_deprecation_index(&text)?;
+    drop(text);
+    let leaf = |leaves: &[DeprecationLeaf]| {
+        leaves
             .iter()
-            .find(|entry| NuGetVersion::parse(&entry.version).is_ok_and(|known| known == version))
-            .map(|entry| entry.deprecation.clone())
+            .find(|leaf| NuGetVersion::parse(&leaf.version).is_ok_and(|known| known == version))
+            .map(|leaf| leaf.deprecation.clone())
     };
-    for page in &registration.pages {
+    for page in &pages {
         let covers = matches!(
             (NuGetVersion::parse(&page.lower), NuGetVersion::parse(&page.upper)),
             (Ok(lower), Ok(upper)) if lower <= version && version <= upper
@@ -435,42 +465,88 @@ pub(crate) async fn load_deprecation(
             continue;
         }
         let fetched;
-        let entries: &[PackageEntry] = match &page.entries {
-            Some(entries) => entries,
+        let leaves: &[DeprecationLeaf] = match &page.leaves {
+            Some(leaves) => leaves,
             None if !page.url.is_empty() => {
-                fetched = load_registration_page(http.clone(), page.url.clone()).await?;
+                let text = fetch_text(&http, &page.url)
+                    .await?
+                    .with_context(|| format!("{} is missing", page.url))?;
+                fetched = parse_deprecation_page(&text)?;
                 &fetched
             }
             None => continue,
         };
-        if let Some(found) = leaf(entries) {
+        if let Some(found) = leaf(leaves) {
             return Ok(found);
         }
     }
     Ok(None)
 }
 
+/// What a restore left for one project.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Restored {
+    pub packages: Vec<AssetsPackage>,
+    /// Lower-case ids the project asked for when it was restored; `None` when the file does
+    /// not say.
+    pub direct: Option<BTreeSet<String>>,
+    /// The project file, or the props file that gives it versions, was saved after the restore.
+    pub project_newer: bool,
+}
+
+/// The project files whose restored set is wanted: each project with the files that decide
+/// what it asks for (the project file itself, and the central props file when it has one).
+#[derive(Clone)]
+pub(crate) struct AssetsRequest {
+    pub project: PathBuf,
+    pub inputs: Vec<PathBuf>,
+}
+
 /// The packages the last restore resolved for each project, read from `obj/project.assets.json`;
 /// `None` for a project without a readable assets file.
 pub(crate) async fn read_assets(
     fs: Arc<dyn Fs>,
-    projects: Vec<PathBuf>,
-) -> Vec<(PathBuf, Option<Vec<AssetsPackage>>)> {
+    requests: Vec<AssetsRequest>,
+) -> Vec<(PathBuf, Option<Restored>)> {
     let mut assets = Vec::new();
-    for project in projects {
-        let file = project
+    for request in requests {
+        let file = request
+            .project
             .parent()
             .map(|directory| directory.join("obj").join("project.assets.json"));
-        let packages = match file {
+        let restored = match file {
             Some(file) => match fs.load(&file).await {
-                Ok(text) => parse_assets_packages(&text).ok(),
+                Ok(text) => match parse_assets(&text) {
+                    Ok(parsed) => {
+                        let restored_at = modified_time(fs.as_ref(), &file).await;
+                        let mut project_newer = false;
+                        if let Some(restored_at) = restored_at {
+                            for input in &request.inputs {
+                                project_newer |= modified_time(fs.as_ref(), input)
+                                    .await
+                                    .is_some_and(|saved_at| saved_at > restored_at);
+                            }
+                        }
+                        Some(Restored {
+                            packages: parsed.packages,
+                            direct: parsed.direct,
+                            project_newer,
+                        })
+                    }
+                    Err(_) => None,
+                },
                 Err(_) => None,
             },
             None => None,
         };
-        assets.push((project, packages));
+        assets.push((request.project, restored));
     }
     assets
+}
+
+async fn modified_time(fs: &dyn Fs, path: &Path) -> Option<std::time::SystemTime> {
+    let metadata = fs.metadata(path).await.ok().flatten()?;
+    Some(metadata.mtime.timestamp_for_user())
 }
 
 pub(crate) struct DotnetOutput {

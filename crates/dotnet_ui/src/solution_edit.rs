@@ -227,20 +227,27 @@ pub(crate) fn add_existing_project(
         .detach();
 }
 
-/// Asks to confirm, then removes `project_file` from `solution`. The project's files stay on disk.
+/// Asks to confirm, then removes `project_file` from `solution`. The project's files stay on disk;
+/// `missing` is whether the project file is gone already.
 pub(crate) fn remove_from_solution(
     workspace: WeakEntity<Workspace>,
     solution: PathBuf,
     project_file: PathBuf,
     name: String,
+    missing: bool,
     window: &mut Window,
     cx: &mut App,
 ) {
+    let files = if missing {
+        "The project file is already missing from disk."
+    } else {
+        "The project's files stay on disk."
+    };
     let answer = window.prompt(
         PromptLevel::Warning,
         &format!("Remove {name} from the solution?"),
         Some(&format!(
-            "{} will no longer list it. The project's files stay on disk.",
+            "{} will no longer list it. {files}",
             file_name(&solution)
         )),
         &["Remove", "Cancel"],

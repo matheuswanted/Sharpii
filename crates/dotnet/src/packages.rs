@@ -1107,21 +1107,63 @@ pub struct AssetsPackage {
     pub version: String,
 }
 
-/// The packages (not projects) a restore resolved for one project, direct and transitive.
-pub fn parse_assets_packages(text: &str) -> Result<Vec<AssetsPackage>> {
+/// What a restore wrote to `obj/project.assets.json`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestoredAssets {
+    /// Every package (not project) the restore resolved, direct and transitive.
+    pub packages: Vec<AssetsPackage>,
+    /// Lower-case ids of the packages the project asked for when it was restored, without the
+    /// ones the SDK adds by itself. `None` when the file does not say.
+    pub direct: Option<BTreeSet<String>>,
+}
+
+pub fn parse_assets(text: &str) -> Result<RestoredAssets> {
     #[derive(Deserialize)]
     struct Library {
         #[serde(rename = "type", default)]
         kind: String,
     }
     #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Dependency {
+        #[serde(default)]
+        target: String,
+        #[serde(default)]
+        auto_referenced: bool,
+    }
+    #[derive(Deserialize)]
+    struct Framework {
+        #[serde(default)]
+        dependencies: BTreeMap<String, Dependency>,
+    }
+    #[derive(Deserialize)]
+    struct Project {
+        #[serde(default)]
+        frameworks: Option<BTreeMap<String, Framework>>,
+    }
+    #[derive(Deserialize)]
     struct Assets {
         #[serde(default)]
         libraries: BTreeMap<String, Library>,
+        #[serde(default)]
+        project: Option<Project>,
     }
     let assets: Assets = serde_json_lenient::from_str(strip_bom(text))
         .context("project.assets.json is not the expected JSON")?;
-    Ok(assets
+    let direct = assets
+        .project
+        .and_then(|project| project.frameworks)
+        .map(|frameworks| {
+            frameworks
+                .into_values()
+                .flat_map(|framework| framework.dependencies)
+                .filter(|(_, dependency)| {
+                    dependency.target.eq_ignore_ascii_case("Package") && !dependency.auto_referenced
+                })
+                .map(|(id, _)| id.to_ascii_lowercase())
+                .collect()
+        });
+    let packages = assets
         .libraries
         .into_iter()
         .filter(|(_, library)| library.kind == "package")
@@ -1132,7 +1174,13 @@ pub fn parse_assets_packages(text: &str) -> Result<Vec<AssetsPackage>> {
                 version: version.to_string(),
             })
         })
-        .collect())
+        .collect();
+    Ok(RestoredAssets { packages, direct })
+}
+
+/// The packages (not projects) a restore resolved for one project, direct and transitive.
+pub fn parse_assets_packages(text: &str) -> Result<Vec<AssetsPackage>> {
+    parse_assets(text).map(|assets| assets.packages)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2054,6 +2102,34 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn the_assets_file_names_the_packages_the_project_asked_for() {
+        // real: the same file as above
+        let assets = parse_assets(PROJECT_ASSETS).unwrap();
+        assert_eq!(
+            assets.direct,
+            Some(BTreeSet::from(["serilog.sinks.file".to_string()]))
+        );
+        assert_eq!(assets.packages.len(), 2);
+
+        // synthetic: the SDK's own packages are not what the project asked for, and a file
+        // without the project section does not say
+        let with_implicit = r#"{"libraries":{},"project":{"frameworks":{
+            "net8.0":{"dependencies":{
+                "Serilog":{"target":"Package","version":"[4.0.0, )"},
+                "Microsoft.NET.ILLink.Tasks":{"suppressParent":"All","target":"Package","version":"[8.0.1, )","autoReferenced":true},
+                "Other.Project":{"target":"Project"}}},
+            "net9.0":{"dependencies":{"Newtonsoft.Json":{"target":"Package","version":"[13.0.1, )"}}}}}}"#;
+        assert_eq!(
+            parse_assets(with_implicit).unwrap().direct,
+            Some(BTreeSet::from([
+                "newtonsoft.json".to_string(),
+                "serilog".to_string()
+            ]))
+        );
+        assert_eq!(parse_assets(r#"{"libraries":{}}"#).unwrap().direct, None);
     }
 
     #[test]

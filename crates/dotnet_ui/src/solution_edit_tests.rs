@@ -266,14 +266,44 @@ impl Harness {
     }
 
     fn remove(&self, solution: &str, project: &str, answer: &str, cx: &mut VisualTestContext) {
+        self.remove_as(solution, project, answer, false, cx)
+    }
+
+    fn remove_as(
+        &self,
+        solution: &str,
+        project: &str,
+        answer: &str,
+        missing: bool,
+        cx: &mut VisualTestContext,
+    ) {
         let workspace = self.workspace.downgrade();
         let (solution, project) = (PathBuf::from(solution), PathBuf::from(project));
         cx.update(|window, cx| {
-            remove_from_solution(workspace, solution, project, "Lib".to_string(), window, cx)
+            remove_from_solution(
+                workspace,
+                solution,
+                project,
+                "Lib".to_string(),
+                missing,
+                window,
+                cx,
+            )
         });
         let prompt = cx.pending_prompt().expect("a confirmation is asked");
         assert_eq!(prompt.0, "Remove Lib from the solution?");
-        assert!(prompt.1.contains("files stay on disk"), "{}", prompt.1);
+        if missing {
+            assert!(
+                prompt
+                    .1
+                    .contains("The project file is already missing from disk."),
+                "{}",
+                prompt.1
+            );
+            assert!(!prompt.1.contains("stay on disk"), "{}", prompt.1);
+        } else {
+            assert!(prompt.1.contains("files stay on disk"), "{}", prompt.1);
+        }
         assert!(prompt.1.contains("Demo.slnx"), "{}", prompt.1);
         cx.simulate_prompt_answer(answer);
         cx.run_until_parked();
@@ -618,4 +648,19 @@ async fn the_language_server_learns_of_the_added_project_and_the_changed_solutio
             format!("changed {}", path!("/root/Demo.slnx")),
         ]
     );
+}
+
+#[gpui::test]
+async fn removing_a_missing_project_does_not_say_its_files_stay_on_disk(cx: &mut TestAppContext) {
+    let (harness, cx) = setup(cx, vec![(0, SLN_REMOVED)], false).await;
+
+    harness.remove_as(
+        path!("/root/Demo.slnx"),
+        path!("/root/Gone/Gone.csproj"),
+        "Remove",
+        true,
+        cx,
+    );
+
+    assert_eq!(harness.commands().len(), 1, "the removal still runs");
 }
