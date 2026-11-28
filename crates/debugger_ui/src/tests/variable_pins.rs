@@ -14,7 +14,9 @@ use dap::{
 };
 use db::kvp::KeyValueStore;
 use dotnet::Pins;
-use gpui::{Action, BackgroundExecutor, Entity, TestAppContext, VisualTestContext, WindowHandle};
+use gpui::{
+    Action, BackgroundExecutor, Entity, TestAppContext, VisualTestContext, WindowHandle, px,
+};
 use project::{
     FakeFs, Project,
     debugger::session::{Session, SessionEvent},
@@ -1138,6 +1140,35 @@ async fn pinned_rows_can_be_edited(executor: BackgroundExecutor, cx: &mut TestAp
     assert_eq!(buyer_reference.len(), 1);
     assert_eq!(buyer_reference[0].1, "Name");
     assert_eq!(buyer_reference[0].2, "\"Zed\"");
+}
+
+#[gpui::test]
+async fn editing_a_row_with_a_type_gives_the_editor_width(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    let mut harness = start(
+        executor,
+        cx,
+        sharpdbg_program(),
+        Options {
+            capabilities: capabilities_of(SHARPDBG_CAPABILITIES),
+            ..Default::default()
+        },
+        StoppedEventReason::Breakpoint,
+    )
+    .await;
+    harness.expand("order", 0);
+    harness.expand("Buyer", 0);
+    harness.select("Id", 0);
+    harness.dispatch(&EditVariable);
+    harness.cx.run_until_parked();
+
+    let bounds = harness.cx.debug_bounds("variable-value-editor");
+    assert!(
+        bounds.is_some_and(|bounds| bounds.size.width > px(20.)),
+        "the value editor has no width: {bounds:?}"
+    );
 }
 
 // Criterion 4: persistence.

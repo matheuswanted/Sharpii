@@ -1381,13 +1381,15 @@ impl VariableList {
     }
 
     // dotnet-fork:
-    fn render_type_suffix(entry: &ListEntry, suffix: String) -> AnyElement {
+    fn render_type_suffix(entry: &ListEntry, suffix: String, show_tooltip: bool) -> AnyElement {
         h_flex()
             .id(entry.item_type_id())
             .flex_none()
             .max_w(gpui::relative(0.3))
             .min_w_0()
-            .tooltip(Tooltip::text(suffix.clone()))
+            .when(show_tooltip, |this| {
+                this.tooltip(Tooltip::text(suffix.clone()))
+            })
             .child(
                 Label::new(suffix)
                     .single_line()
@@ -1756,12 +1758,16 @@ impl VariableList {
     ) -> AnyElement {
         // dotnet-fork:
         let shown = summary.unwrap_or_else(|| value.clone());
-        if !shown.is_empty() {
+        let is_editing = self
+            .edited_path
+            .as_ref()
+            .is_some_and(|(path, _)| path == &entry.path);
+        if !shown.is_empty() || is_editing {
             div()
                 // dotnet-fork:
                 // A type suffix next to the value needs the value to shrink; rows without one keep the stock layout.
                 .map(|this| {
-                    if has_type_suffix {
+                    if has_type_suffix && !is_editing {
                         this.min_w_0()
                     } else {
                         this.w_full()
@@ -1774,7 +1780,14 @@ impl VariableList {
                         .as_ref()
                         .filter(|(path, _)| path == &entry.path)
                     {
-                        this.child(div().size_full().px_2().child(editor.clone()))
+                        this.child(
+                            div()
+                                .size_full()
+                                .px_2()
+                                // dotnet-fork:
+                                .debug_selector(|| "variable-value-editor".into())
+                                .child(editor.clone()),
+                        )
                     } else {
                         this.text_color(cx.theme().colors().text_muted)
                             .when(
@@ -1829,7 +1842,9 @@ impl VariableList {
                                     ),
                             )
                             // dotnet-fork:
-                            .tooltip(Tooltip::text(shown))
+                            .when(self.open_context_menu.is_none(), |this| {
+                                this.tooltip(Tooltip::text(shown))
+                            })
                     }
                 })
                 .into_any_element()
@@ -2003,7 +2018,11 @@ impl VariableList {
                         ))
                         // dotnet-fork:
                         .when_some(display.suffix, |row, suffix| {
-                            row.child(Self::render_type_suffix(entry, suffix))
+                            row.child(Self::render_type_suffix(
+                                entry,
+                                suffix,
+                                self.open_context_menu.is_none(),
+                            ))
                         }),
                 )
                 .end_slot(
@@ -2264,7 +2283,11 @@ impl VariableList {
                         ))
                         // dotnet-fork:
                         .when_some(display.suffix, |row, suffix| {
-                            row.child(Self::render_type_suffix(variable, suffix))
+                            row.child(Self::render_type_suffix(
+                                variable,
+                                suffix,
+                                self.open_context_menu.is_none(),
+                            ))
                         }),
                 ),
             )
