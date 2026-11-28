@@ -1,5 +1,5 @@
 //! NuGet package logic that needs no IO: reading `PackageReference` and Central Package
-//! Management files, parsing `dotnet package list` / `dotnet package search` JSON, building the
+//! Management files, parsing `dotnet package search` JSON and `project.assets.json`, building the
 //! `dotnet package` command lines (with guards against the dangerous shapes) and comparing
 //! NuGet versions.
 
@@ -160,7 +160,7 @@ impl Ord for NuGetVersion {
 
 /// Whether `latest` is a newer version than `current`. Text that is not a version (a range such
 /// as `[7.2.0]`, a property reference) falls back to "different text".
-fn is_newer(latest: &str, current: &str) -> bool {
+pub fn is_newer(latest: &str, current: &str) -> bool {
     match (NuGetVersion::parse(latest), NuGetVersion::parse(current)) {
         (Ok(latest), Ok(current)) => latest > current,
         _ => latest != current,
@@ -692,205 +692,6 @@ pub fn remove_package_version(props_text: &str, id: &str) -> Result<String> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// `dotnet package list --format json`
-// ---------------------------------------------------------------------------------------------
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct Vulnerability {
-    pub severity: String,
-    #[serde(rename = "advisoryurl")]
-    pub advisory_url: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AlternativePackage {
-    pub id: String,
-    pub version_range: Option<String>,
-}
-
-/// A top-level or transitive package of one framework. Which optional fields are set depends on
-/// the flags the command ran with.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ListedPackage {
-    pub id: String,
-    /// Absent for transitive packages.
-    pub requested_version: Option<String>,
-    pub resolved_version: Option<String>,
-    /// Only with `--outdated`.
-    pub latest_version: Option<String>,
-    #[serde(default)]
-    pub vulnerabilities: Vec<Vulnerability>,
-    #[serde(default)]
-    pub deprecation_reasons: Vec<String>,
-    pub alternative_package: Option<AlternativePackage>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct ListedFramework {
-    pub framework: String,
-    #[serde(default, rename = "topLevelPackages")]
-    pub top_level_packages: Vec<ListedPackage>,
-    #[serde(default, rename = "transitivePackages")]
-    pub transitive_packages: Vec<ListedPackage>,
-}
-
-/// A project that was not restored has no frameworks, or frameworks without packages: that is
-/// "nothing known", and a matching entry in `problems` says why.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct ListedProject {
-    pub path: String,
-    #[serde(default)]
-    pub frameworks: Vec<ListedFramework>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct ListProblem {
-    pub project: Option<String>,
-    pub level: Option<String>,
-    pub text: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct PackageListReport {
-    pub version: u32,
-    #[serde(default)]
-    pub parameters: String,
-    #[serde(default)]
-    pub sources: Vec<String>,
-    #[serde(default)]
-    pub problems: Vec<ListProblem>,
-    #[serde(default)]
-    pub projects: Vec<ListedProject>,
-}
-
-pub fn parse_package_list(text: &str) -> Result<PackageListReport> {
-    serde_json_lenient::from_str(strip_bom(text))
-        .context("`dotnet package list` output is not the expected JSON")
-}
-
-/// Everything known about one package of one project, merged over the plain, outdated,
-/// vulnerable and deprecated listings and over the project's target frameworks.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PackageStatus {
-    pub project: String,
-    pub id: String,
-    pub requested_version: Option<String>,
-    pub resolved_version: Option<String>,
-    /// The highest of the `latestVersion`s seen.
-    pub latest_version: Option<String>,
-    /// Without duplicates (same advisory URL), first seen first.
-    pub vulnerabilities: Vec<Vulnerability>,
-    pub deprecation_reasons: Vec<String>,
-    pub alternative_package: Option<AlternativePackage>,
-    /// Only transitive in every listing that mentions it.
-    pub is_transitive: bool,
-    pub frameworks: Vec<String>,
-}
-
-impl PackageStatus {
-    /// `latest_version` is newer than what is resolved (else requested).
-    pub fn has_update(&self) -> bool {
-        match (
-            self.latest_version.as_deref(),
-            self.resolved_version
-                .as_deref()
-                .or(self.requested_version.as_deref()),
-        ) {
-            (Some(latest), Some(current)) => is_newer(latest, current),
-            (Some(_), None) => true,
-            _ => false,
-        }
-    }
-}
-
-/// One status per project and package id (case-insensitive), in order of first appearance.
-pub fn merge_package_status(reports: &[PackageListReport]) -> Vec<PackageStatus> {
-    let mut statuses: Vec<PackageStatus> = Vec::new();
-    let mut index: BTreeMap<(String, String), usize> = BTreeMap::new();
-    for report in reports {
-        for project in &report.projects {
-            for framework in &project.frameworks {
-                let top_level = framework
-                    .top_level_packages
-                    .iter()
-                    .map(|package| (package, false));
-                let transitive = framework
-                    .transitive_packages
-                    .iter()
-                    .map(|package| (package, true));
-                for (package, is_transitive) in top_level.chain(transitive) {
-                    let key = (project.path.clone(), package.id.to_ascii_lowercase());
-                    let position = *index.entry(key).or_insert_with(|| {
-                        statuses.push(PackageStatus {
-                            project: project.path.clone(),
-                            id: package.id.clone(),
-                            requested_version: None,
-                            resolved_version: None,
-                            latest_version: None,
-                            vulnerabilities: Vec::new(),
-                            deprecation_reasons: Vec::new(),
-                            alternative_package: None,
-                            is_transitive: true,
-                            frameworks: Vec::new(),
-                        });
-                        statuses.len() - 1
-                    });
-                    if let Some(status) = statuses.get_mut(position) {
-                        fold_listed_package(status, package, &framework.framework, is_transitive);
-                    }
-                }
-            }
-        }
-    }
-    statuses
-}
-
-fn fold_listed_package(
-    status: &mut PackageStatus,
-    package: &ListedPackage,
-    framework: &str,
-    is_transitive: bool,
-) {
-    status.is_transitive &= is_transitive;
-    if !status.frameworks.iter().any(|known| known == framework) {
-        status.frameworks.push(framework.to_string());
-    }
-    if status.requested_version.is_none() {
-        status.requested_version = package.requested_version.clone();
-    }
-    if status.resolved_version.is_none() {
-        status.resolved_version = package.resolved_version.clone();
-    }
-    if let Some(latest) = &package.latest_version
-        && status
-            .latest_version
-            .as_deref()
-            .is_none_or(|known| is_newer(latest, known))
-    {
-        status.latest_version = Some(latest.clone());
-    }
-    for vulnerability in &package.vulnerabilities {
-        if !status
-            .vulnerabilities
-            .iter()
-            .any(|known| known.advisory_url == vulnerability.advisory_url)
-        {
-            status.vulnerabilities.push(vulnerability.clone());
-        }
-    }
-    for reason in &package.deprecation_reasons {
-        if !status.deprecation_reasons.contains(reason) {
-            status.deprecation_reasons.push(reason.clone());
-        }
-    }
-    if status.alternative_package.is_none() {
-        status.alternative_package = package.alternative_package.clone();
-    }
-}
-
-// ---------------------------------------------------------------------------------------------
 // `dotnet package search --format json`
 // ---------------------------------------------------------------------------------------------
 
@@ -1077,63 +878,6 @@ pub fn remove_arguments(project: &str, id: &str) -> Result<Vec<String>> {
     ]))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ListKind {
-    Installed,
-    Outdated,
-    Vulnerable,
-    Deprecated,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ListQuery {
-    /// A project or solution file; `None` leaves it to the working directory.
-    pub project: Option<String>,
-    pub kind: ListKind,
-    pub include_transitive: bool,
-    /// Only with `ListKind::Outdated`.
-    pub include_prerelease: bool,
-    /// Only with an outdated, vulnerable or deprecated listing (the plain one reads no feed).
-    pub sources: Vec<String>,
-    pub no_restore: bool,
-}
-
-/// `package list [--project p] [--outdated|--vulnerable|--deprecated] ... --format json`.
-pub fn list_arguments(query: &ListQuery) -> Result<Vec<String>> {
-    ensure!(
-        !query.include_prerelease || query.kind == ListKind::Outdated,
-        "--include-prerelease needs an outdated listing"
-    );
-    ensure!(
-        query.sources.is_empty() || query.kind != ListKind::Installed,
-        "--source needs an outdated, vulnerable or deprecated listing"
-    );
-    let mut arguments = strings(&["package", "list"]);
-    if let Some(project) = &query.project {
-        arguments.extend(strings(&["--project", checked_value("project", project)?]));
-    }
-    match query.kind {
-        ListKind::Installed => {}
-        ListKind::Outdated => arguments.push("--outdated".to_string()),
-        ListKind::Vulnerable => arguments.push("--vulnerable".to_string()),
-        ListKind::Deprecated => arguments.push("--deprecated".to_string()),
-    }
-    if query.include_transitive {
-        arguments.push("--include-transitive".to_string());
-    }
-    if query.include_prerelease {
-        arguments.push("--include-prerelease".to_string());
-    }
-    for source in &query.sources {
-        arguments.extend(strings(&["--source", checked_value("source", source)?]));
-    }
-    if query.no_restore {
-        arguments.push("--no-restore".to_string());
-    }
-    arguments.extend(strings(&["--format", "json"]));
-    Ok(arguments)
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchQuery {
     pub term: String,
@@ -1171,29 +915,6 @@ pub fn search_arguments(query: &SearchQuery) -> Result<Vec<String>> {
     }
     arguments.extend(strings(&["--format", "json"]));
     Ok(arguments)
-}
-
-/// The explicit (project, id, version) list for "update all": the top-level packages of an
-/// outdated listing whose latest version is newer than the resolved one, to that latest version.
-/// With `project` only that project's path, else every project of the report. Transitive
-/// packages are left out: `dotnet package update` cannot move them.
-pub fn updates_from_outdated(
-    report: &PackageListReport,
-    project: Option<&str>,
-) -> Vec<PackageUpdate> {
-    merge_package_status(std::slice::from_ref(report))
-        .into_iter()
-        .filter(|status| !status.is_transitive)
-        .filter(|status| project.is_none_or(|project| status.project == project))
-        .filter(PackageStatus::has_update)
-        .filter_map(|status| {
-            Some(PackageUpdate {
-                project: status.project,
-                id: status.id,
-                version: status.latest_version?,
-            })
-        })
-        .collect()
 }
 
 /// One `package update` command per project, in order of first appearance. Fails like
@@ -1278,6 +999,143 @@ pub fn display_version(text: &str) -> String {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Version ranges and the restored package set
+// ---------------------------------------------------------------------------------------------
+
+/// A NuGet version range: `[1.0,2.0)`, `(,4.3.1)`, `[1.0]`, or a bare `1.0` meaning "1.0 or
+/// higher". Floating versions (`1.*`) are not ranges of this kind and do not parse.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VersionRange {
+    minimum: Option<(NuGetVersion, bool)>,
+    maximum: Option<(NuGetVersion, bool)>,
+}
+
+impl VersionRange {
+    pub fn parse(text: &str) -> Result<VersionRange> {
+        let text = text.trim();
+        ensure!(!text.is_empty(), "version range is empty");
+        ensure!(!text.contains('*'), "{text:?} is a floating version");
+        let (Some(open), Some(close)) = (text.chars().next(), text.chars().last()) else {
+            bail!("version range is empty");
+        };
+        if open != '[' && open != '(' {
+            return Ok(VersionRange {
+                minimum: Some((NuGetVersion::parse(text)?, true)),
+                maximum: None,
+            });
+        }
+        ensure!(
+            close == ']' || close == ')',
+            "version range {text:?} is not closed"
+        );
+        let inner = text
+            .get(1..text.len() - 1)
+            .context("version range is too short")?;
+        let Some((lower, upper)) = inner.split_once(',') else {
+            ensure!(
+                open == '[' && close == ']',
+                "version range {text:?} has one bound but is not exact"
+            );
+            let exact = NuGetVersion::parse(inner)?;
+            return Ok(VersionRange {
+                minimum: Some((exact.clone(), true)),
+                maximum: Some((exact, true)),
+            });
+        };
+        let bound = |part: &str, inclusive: bool| -> Result<Option<(NuGetVersion, bool)>> {
+            let part = part.trim();
+            if part.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some((NuGetVersion::parse(part)?, inclusive)))
+            }
+        };
+        Ok(VersionRange {
+            minimum: bound(lower, open == '[')?,
+            maximum: bound(upper, close == ']')?,
+        })
+    }
+
+    pub fn contains(&self, version: &NuGetVersion) -> bool {
+        let above =
+            self.minimum
+                .as_ref()
+                .is_none_or(|(minimum, inclusive)| match version.cmp(minimum) {
+                    Ordering::Greater => true,
+                    Ordering::Equal => *inclusive,
+                    Ordering::Less => false,
+                });
+        let below =
+            self.maximum
+                .as_ref()
+                .is_none_or(|(maximum, inclusive)| match version.cmp(maximum) {
+                    Ordering::Less => true,
+                    Ordering::Equal => *inclusive,
+                    Ordering::Greater => false,
+                });
+        above && below
+    }
+
+    /// The lowest version the range allows, when it has one that is allowed itself.
+    pub fn lowest(&self) -> Option<&NuGetVersion> {
+        self.minimum
+            .as_ref()
+            .filter(|(_, inclusive)| *inclusive)
+            .map(|(minimum, _)| minimum)
+    }
+}
+
+/// The version NuGet restores for the text a project (or props file) asks for: the version
+/// itself, the pin, or the lowest version of a range. `None` for a floating version, a property
+/// reference (`$(Version)`) and anything else that is not a version.
+pub fn restored_version(requested: &str) -> Option<NuGetVersion> {
+    match classify_requested_version(requested) {
+        RequestedVersion::Plain | RequestedVersion::ExactPin => {
+            NuGetVersion::parse(&display_version(requested)).ok()
+        }
+        RequestedVersion::Range => VersionRange::parse(requested)
+            .ok()
+            .and_then(|range| range.lowest().cloned()),
+        RequestedVersion::Floating => None,
+    }
+}
+
+/// One restored package, from the `libraries` of `obj/project.assets.json`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssetsPackage {
+    pub id: String,
+    pub version: String,
+}
+
+/// The packages (not projects) a restore resolved for one project, direct and transitive.
+pub fn parse_assets_packages(text: &str) -> Result<Vec<AssetsPackage>> {
+    #[derive(Deserialize)]
+    struct Library {
+        #[serde(rename = "type", default)]
+        kind: String,
+    }
+    #[derive(Deserialize)]
+    struct Assets {
+        #[serde(default)]
+        libraries: BTreeMap<String, Library>,
+    }
+    let assets: Assets = serde_json_lenient::from_str(strip_bom(text))
+        .context("project.assets.json is not the expected JSON")?;
+    Ok(assets
+        .libraries
+        .into_iter()
+        .filter(|(_, library)| library.kind == "package")
+        .filter_map(|(key, _)| {
+            let (id, version) = key.rsplit_once('/')?;
+            Some(AssetsPackage {
+                id: id.to_string(),
+                version: version.to_string(),
+            })
+        })
+        .collect())
+}
+
+// ---------------------------------------------------------------------------------------------
 // Did a `dotnet` run work? Exit code AND output.
 // ---------------------------------------------------------------------------------------------
 
@@ -1351,95 +1209,6 @@ pub fn change_outcome(lines: &[String], exit_code: Option<i32>) -> ChangeOutcome
     }
 }
 
-/// The JSON document of a `dotnet package list --format json` run in its output lines: from the
-/// first line that starts with `{` to the brace that closes it. Lines around it (a warning on
-/// stderr, a banner) are ignored.
-pub fn extract_json_document(lines: &[String]) -> Option<String> {
-    let start = lines
-        .iter()
-        .position(|line| line.trim_start().starts_with('{'))?;
-    let mut depth = 0usize;
-    let mut in_string = false;
-    let mut escaped = false;
-    let mut document = String::new();
-    for line in lines.iter().skip(start) {
-        for character in line.chars() {
-            if in_string {
-                if escaped {
-                    escaped = false;
-                } else if character == '\\' {
-                    escaped = true;
-                } else if character == '"' {
-                    in_string = false;
-                }
-            } else {
-                match character {
-                    '"' => in_string = true,
-                    '{' => depth += 1,
-                    '}' => depth = depth.saturating_sub(1),
-                    _ => {}
-                }
-            }
-        }
-        document.push_str(line);
-        document.push('\n');
-        if depth == 0 && !in_string {
-            return Some(document);
-        }
-    }
-    None
-}
-
-/// An error `problems` entry that only says a project was not restored: the page shows that as
-/// "Restore needed", not as a failed check.
-pub fn is_restore_needed_problem(problem: &ListProblem) -> bool {
-    problem.text.contains("No assets file was found") || problem.text.contains("Run restore")
-}
-
-/// The report of a check, or the message of its failure: no document in the output, an error
-/// entry in `problems` that is not "restore needed", or a non-zero exit with nothing explaining
-/// it. A missing feed or a failed restore must never read as "nothing to update".
-pub fn list_check_report(
-    lines: &[String],
-    exit_code: Option<i32>,
-) -> std::result::Result<PackageListReport, String> {
-    let failure_message = |fallback: String| first_error_line(lines).unwrap_or(fallback);
-    let exit_text = |code: Option<i32>| match code {
-        Some(code) => format!("dotnet exited with code {code}"),
-        None => "dotnet was ended by a signal".to_string(),
-    };
-    let Some(document) = extract_json_document(lines) else {
-        let first = lines
-            .iter()
-            .map(|line| line.trim())
-            .find(|line| !line.is_empty())
-            .map_or_else(|| exit_text(exit_code), str::to_string);
-        return Err(failure_message(first));
-    };
-    let report =
-        parse_package_list(&document).map_err(|error| failure_message(format!("{error:#}")))?;
-    let is_error = |problem: &&ListProblem| {
-        problem
-            .level
-            .as_deref()
-            .is_none_or(|level| level.eq_ignore_ascii_case("error"))
-    };
-    if let Some(problem) = report
-        .problems
-        .iter()
-        .filter(is_error)
-        .find(|problem| !is_restore_needed_problem(problem))
-    {
-        let first = problem.text.lines().next().unwrap_or_default().trim();
-        return Err(first.to_string());
-    }
-    let restore_needed = report.problems.iter().any(is_restore_needed_problem);
-    if exit_code != Some(0) && !restore_needed {
-        return Err(failure_message(exit_text(exit_code)));
-    }
-    Ok(report)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1447,20 +1216,9 @@ mod tests {
 
     const REAL_PROPS: &str = include_str!("fixtures_packages/vs_core_api.Directory.Packages.props");
     const REAL_PROJECT: &str = include_str!("fixtures_packages/VendorCoreApi.csproj");
-    const LIST_PLAIN: &str = include_str!("fixtures_packages/list_plain.json");
-    const LIST_PLAIN_TRANSITIVE: &str =
-        include_str!("fixtures_packages/list_plain_transitive.json");
-    const LIST_OUTDATED_SOLUTION: &str =
-        include_str!("fixtures_packages/list_outdated_solution.json");
-    const LIST_OUTDATED_TRANSITIVE: &str =
-        include_str!("fixtures_packages/list_outdated_transitive.json");
-    const LIST_VULNERABLE: &str = include_str!("fixtures_packages/list_vulnerable_transitive.json");
-    const LIST_DEPRECATED: &str = include_str!("fixtures_packages/list_deprecated.json");
-    const LIST_NO_RESTORE: &str = include_str!("fixtures_packages/list_no_restore.json");
+    const PROJECT_ASSETS: &str = include_str!("fixtures_packages/project_assets.json");
     const SEARCH_TERM: &str = include_str!("fixtures_packages/search_term.json");
     const SEARCH_EXACT: &str = include_str!("fixtures_packages/search_exact_match.json");
-
-    const THROWAWAY_PROJECT: &str = "/private/tmp/claude-501/-Users-matheussantos-Projects/0aece2e9-dddd-435c-a27e-78608786f9d9/scratchpad/n0b/p1/p1.csproj";
 
     fn version(text: &str) -> NuGetVersion {
         NuGetVersion::parse(text).unwrap()
@@ -1498,7 +1256,7 @@ mod tests {
 
     #[test]
     fn four_part_versions_from_the_outdated_listing_compare() {
-        // real: list_outdated_solution.json, AWSSDK.Core 4.1.1.1 -> 4.1.1.2
+        // real: AWSSDK.Core 4.1.1.1 -> 4.1.1.2, from a `dotnet package list --outdated` run
         assert!(version("4.1.1.2") > version("4.1.1.1"));
         assert!(version("4.1.2.1") > version("4.1.2"));
     }
@@ -2213,307 +1971,100 @@ mod tests {
         assert_eq!(central(&result).package_versions.len(), 72);
     }
 
-    // -- list JSON ------------------------------------------------------------------------
+    // -- version ranges and the assets file -----------------------------------------------
 
-    #[test]
-    fn plain_listing_has_requested_and_resolved_versions() {
-        // real: list_plain.json, `dotnet package list --format json` on a throwaway project
-        let report = parse_package_list(LIST_PLAIN).unwrap();
-
-        assert_eq!(report.version, 1);
-        assert_eq!(report.parameters, "");
-        assert!(report.sources.is_empty());
-        assert!(report.problems.is_empty());
-        let framework = &report.projects[0].frameworks[0];
-        assert_eq!(framework.framework, "net8.0");
-        assert_eq!(framework.top_level_packages.len(), 3);
-        assert_eq!(framework.top_level_packages[0].id, "Newtonsoft.Json");
-        assert_eq!(
-            framework.top_level_packages[0].requested_version.as_deref(),
-            Some("12.0.1")
-        );
-        assert_eq!(
-            framework.top_level_packages[0].resolved_version.as_deref(),
-            Some("12.0.1")
-        );
-        assert_eq!(framework.top_level_packages[0].latest_version, None);
-        assert!(framework.transitive_packages.is_empty());
+    fn in_range(range: &str, version_text: &str) -> bool {
+        VersionRange::parse(range)
+            .unwrap()
+            .contains(&version(version_text))
     }
 
     #[test]
-    fn transitive_listing_has_packages_without_a_requested_version() {
-        // real: list_plain_transitive.json
-        let report = parse_package_list(LIST_PLAIN_TRANSITIVE).unwrap();
-
-        let framework = &report.projects[0].frameworks[0];
-        assert_eq!(framework.top_level_packages.len(), 3);
-        assert!(framework.transitive_packages.len() >= 3);
-        let transitive = &framework.transitive_packages[0];
-        assert_eq!(transitive.id, "System.Text.Encodings.Web");
-        assert_eq!(transitive.requested_version, None);
-        assert_eq!(transitive.resolved_version.as_deref(), Some("8.0.0"));
+    fn ranges_in_every_shape_nuget_org_sends_match_their_bounds() {
+        // real shapes of api.nuget.org/v3/vulnerabilities (fixtures_nuget/vulnerability_base.json)
+        assert!(in_range("(, 13.0.1)", "12.0.1"));
+        assert!(!in_range("(, 13.0.1)", "13.0.1"));
+        assert!(in_range("[7.0.0, 8.0.4)", "8.0.0"));
+        assert!(in_range("[7.0.0, 8.0.4)", "7.0.0"));
+        assert!(!in_range("[7.0.0, 8.0.4)", "8.0.4"));
+        assert!(!in_range("[7.0.0, 8.0.4)", "6.0.9"));
+        assert!(in_range("[2.2.0, 2.2.0]", "2.2.0"));
+        assert!(!in_range("[2.2.0, 2.2.0]", "2.2.1"));
+        assert!(in_range("(, 9.4.4]", "9.4.4"));
+        assert!(!in_range("(, 9.4.4]", "9.4.5"));
+        assert!(!in_range("(0.0.0, 5.10.9]", "0.0.0"));
+        assert!(in_range("(0.0.0, 5.10.9]", "5.10.9"));
+        assert!(in_range(
+            "(11.0.0-preview.7.26381.103, 11.0.0)",
+            "11.0.0-rc.1"
+        ));
+        assert!(!in_range("(11.0.0-preview.7.26381.103, 11.0.0)", "11.0.0"));
     }
 
     #[test]
-    fn outdated_listing_of_a_solution_has_latest_versions_and_unrestored_projects() {
-        // real: list_outdated_solution.json, `--outdated` over a copy of vs-core-api-dotnet11
-        let report = parse_package_list(LIST_OUTDATED_SOLUTION).unwrap();
-
-        assert_eq!(report.parameters, "--outdated");
-        assert_eq!(report.sources.len(), 2);
-        assert!(report.projects.len() > 3);
-        let first = &report.projects[0];
-        assert!(first.path.ends_with("VendorCoreApi/VendorCoreApi.csproj"));
-        let npgsql = first.frameworks[0]
-            .top_level_packages
-            .iter()
-            .find(|package| package.id == "Npgsql")
-            .unwrap();
-        assert_eq!(npgsql.resolved_version.as_deref(), Some("10.0.3"));
-        assert_eq!(npgsql.latest_version.as_deref(), Some("11.0.0"));
-        let nothing = report
-            .projects
-            .iter()
-            .find(|project| project.path.ends_with("AppHost.csproj"))
-            .unwrap();
-        assert!(nothing.frameworks.is_empty());
+    fn exact_open_ended_and_bare_ranges() {
+        // synthetic, the shapes the NuGet documentation lists
+        assert!(in_range("[1.0]", "1.0.0"));
+        assert!(!in_range("[1.0]", "1.0.1"));
+        assert!(in_range("1.0", "1.0.0"));
+        assert!(in_range("1.0", "7.0.0"));
+        assert!(!in_range("1.0", "0.9"));
+        assert!(in_range("[1.0,)", "1.0"));
+        assert!(!in_range("(1.0,)", "1.0"));
+        assert!(in_range("(1.0,)", "1.0.1"));
+        assert!(in_range("(,)", "0.0.1"));
     }
 
     #[test]
-    fn outdated_transitive_listing_has_latest_versions_for_transitive_packages() {
-        // real: list_outdated_transitive.json
-        let report = parse_package_list(LIST_OUTDATED_TRANSITIVE).unwrap();
-
-        let framework = &report.projects[0].frameworks[0];
-        assert_eq!(framework.top_level_packages.len(), 2);
-        assert_eq!(framework.transitive_packages[1].id, "xunit.analyzers");
-        assert_eq!(
-            framework.transitive_packages[1].latest_version.as_deref(),
-            Some("2.3.0")
-        );
+    fn text_that_is_not_a_range_is_rejected() {
+        for text in ["", "1.*", "[1.0", "(1.0)", "[a,b]", "$(Version)", "(1.0]x"] {
+            assert!(VersionRange::parse(text).is_err(), "{text}");
+        }
     }
 
     #[test]
-    fn vulnerable_listing_has_severity_and_advisory_urls() {
-        // real: list_vulnerable_transitive.json, Newtonsoft.Json 12.0.1 and System.Text.Json 8.0.0
-        let report = parse_package_list(LIST_VULNERABLE).unwrap();
-
-        assert_eq!(report.parameters, "--vulnerable --include-transitive");
-        let packages = &report.projects[0].frameworks[0].top_level_packages;
-        assert_eq!(packages.len(), 2);
-        assert_eq!(
-            packages[0].vulnerabilities,
-            vec![Vulnerability {
-                severity: "High".to_string(),
-                advisory_url: "https://github.com/advisories/GHSA-5crp-9r3c-p9vr".to_string(),
-            }]
-        );
-        assert_eq!(packages[1].vulnerabilities.len(), 2);
-        assert_eq!(
-            packages[1].vulnerabilities[1].advisory_url,
-            "https://github.com/advisories/GHSA-8g4q-xg66-9fp4"
-        );
-    }
-
-    #[test]
-    fn deprecated_listing_has_reasons_and_the_alternative() {
-        // real: list_deprecated.json, xunit 2.9.3
-        let report = parse_package_list(LIST_DEPRECATED).unwrap();
-
-        let package = &report.projects[0].frameworks[0].top_level_packages[0];
-        assert_eq!(package.id, "xunit");
-        assert_eq!(package.deprecation_reasons, vec!["Legacy".to_string()]);
-        assert_eq!(
-            package.alternative_package,
-            Some(AlternativePackage {
-                id: "xunit.v3".to_string(),
-                version_range: Some(">= 0.0.0".to_string()),
-            })
-        );
-    }
-
-    #[test]
-    fn listing_without_restore_has_a_problem_and_no_frameworks() {
-        // real: list_no_restore.json, a project never restored, `--no-restore`
-        let report = parse_package_list(LIST_NO_RESTORE).unwrap();
-
-        assert_eq!(report.problems.len(), 1);
-        assert_eq!(report.problems[0].level.as_deref(), Some("error"));
-        assert!(
-            report.problems[0]
-                .text
-                .starts_with("No assets file was found")
-        );
-        assert!(
-            report.problems[0]
-                .project
-                .as_deref()
-                .is_some_and(|project| project.ends_with("p2.csproj"))
-        );
-        assert!(report.projects[0].frameworks.is_empty());
-    }
-
-    #[test]
-    fn list_parser_tolerates_bom_missing_fields_and_rejects_other_json() {
+    fn the_restored_version_of_a_request() {
         // synthetic
-        let report = parse_package_list(
-            "\u{feff}{\"version\":1,\"projects\":[{\"path\":\"p.csproj\",\"frameworks\":[{\"framework\":\"net8.0\"}]}]}",
-        )
-        .unwrap();
-
-        assert!(
-            report.projects[0].frameworks[0]
-                .top_level_packages
-                .is_empty()
-        );
-        assert!(
-            report.projects[0].frameworks[0]
-                .transitive_packages
-                .is_empty()
-        );
-        assert!(parse_package_list("[]").is_err());
-        assert!(parse_package_list("").is_err());
-        assert!(parse_package_list("{}").is_err());
-        assert!(parse_package_list("Determining projects to restore...").is_err());
+        let restored = |text: &str| restored_version(text).map(|version| version.to_string());
+        assert_eq!(restored("13.0.1").as_deref(), Some("13.0.1"));
+        assert_eq!(restored("[7.2.2]").as_deref(), Some("7.2.2"));
+        assert_eq!(restored("8.4.0+build.694").as_deref(), Some("8.4.0"));
+        assert_eq!(restored("[1.0,2.0)").as_deref(), Some("1.0"));
+        assert_eq!(restored("(1.0,2.0)"), None);
+        assert_eq!(restored("(,2.0)"), None);
+        assert_eq!(restored("1.*"), None);
+        assert_eq!(restored("$(SerilogVersion)"), None);
     }
 
-    // -- status merge ---------------------------------------------------------------------
-
     #[test]
-    fn status_merge_combines_the_four_listings() {
-        // real: list_plain_transitive.json, list_outdated_transitive.json,
-        // list_vulnerable_transitive.json, list_deprecated.json (same throwaway project)
-        let reports = [
-            parse_package_list(LIST_PLAIN_TRANSITIVE).unwrap(),
-            parse_package_list(LIST_OUTDATED_TRANSITIVE).unwrap(),
-            parse_package_list(LIST_VULNERABLE).unwrap(),
-            parse_package_list(LIST_DEPRECATED).unwrap(),
-        ];
+    fn the_assets_file_lists_direct_and_transitive_packages() {
+        // real: `dotnet restore` of a throwaway project that references Serilog.Sinks.File 5.0.0
+        let packages = parse_assets_packages(PROJECT_ASSETS).unwrap();
 
-        let statuses = merge_package_status(&reports);
-
-        let find = |id: &str| statuses.iter().find(|status| status.id == id).unwrap();
-        let newtonsoft = find("Newtonsoft.Json");
-        assert_eq!(newtonsoft.project, THROWAWAY_PROJECT);
-        assert_eq!(newtonsoft.requested_version.as_deref(), Some("12.0.1"));
-        assert_eq!(newtonsoft.latest_version.as_deref(), Some("13.0.4"));
-        assert_eq!(newtonsoft.vulnerabilities.len(), 1);
-        assert!(newtonsoft.has_update());
-        assert!(!newtonsoft.is_transitive);
-        assert_eq!(newtonsoft.frameworks, vec!["net8.0".to_string()]);
-        let json = find("System.Text.Json");
-        assert_eq!(json.vulnerabilities.len(), 2);
-        assert_eq!(json.latest_version.as_deref(), Some("11.0.0"));
-        let xunit = find("xunit");
-        assert_eq!(xunit.deprecation_reasons, vec!["Legacy".to_string()]);
         assert_eq!(
-            xunit
-                .alternative_package
-                .as_ref()
-                .map(|package| package.id.as_str()),
-            Some("xunit.v3")
-        );
-        assert!(!xunit.has_update());
-        let encodings = find("System.Text.Encodings.Web");
-        assert!(encodings.is_transitive);
-        assert_eq!(encodings.latest_version.as_deref(), Some("11.0.0"));
-        assert_eq!(
-            statuses
-                .iter()
-                .filter(|status| status.id == "Newtonsoft.Json")
-                .count(),
-            1
+            packages,
+            vec![
+                AssetsPackage {
+                    id: "Serilog.Sinks.File".to_string(),
+                    version: "5.0.0".to_string()
+                },
+                AssetsPackage {
+                    id: "Serilog".to_string(),
+                    version: "2.10.0".to_string()
+                },
+            ]
         );
     }
 
     #[test]
-    fn status_merge_unions_frameworks_and_keeps_the_highest_latest_version() {
+    fn assets_without_libraries_or_with_projects_only_give_nothing() {
         // synthetic
-        let report = parse_package_list(
-            r#"{"version":1,"projects":[{"path":"p.csproj","frameworks":[
-              {"framework":"net8.0","topLevelPackages":[{"id":"A","requestedVersion":"1.0.0","resolvedVersion":"1.0.0","latestVersion":"1.5.0",
-                "vulnerabilities":[{"severity":"Low","advisoryurl":"u1"}],"deprecationReasons":["Legacy"]}]},
-              {"framework":"net10.0","topLevelPackages":[{"id":"a","requestedVersion":"1.0.0","resolvedVersion":"1.0.0","latestVersion":"1.10.0",
-                "vulnerabilities":[{"severity":"Low","advisoryurl":"u1"},{"severity":"High","advisoryurl":"u2"}],"deprecationReasons":["Legacy","Other"]}],
-                "transitivePackages":[{"id":"T","resolvedVersion":"2.0.0"}]}]}]}"#,
-        )
-        .unwrap();
-
-        let statuses = merge_package_status(&[report]);
-
-        assert_eq!(statuses.len(), 2);
-        assert_eq!(statuses[0].id, "A");
-        assert_eq!(statuses[0].latest_version.as_deref(), Some("1.10.0"));
-        assert_eq!(statuses[0].vulnerabilities.len(), 2);
+        assert_eq!(parse_assets_packages("{}").unwrap(), vec![]);
         assert_eq!(
-            statuses[0].deprecation_reasons,
-            vec!["Legacy".to_string(), "Other".to_string()]
+            parse_assets_packages(r#"{"libraries":{"Other/1.0.0":{"type":"project"}}}"#).unwrap(),
+            vec![]
         );
-        assert_eq!(
-            statuses[0].frameworks,
-            vec!["net8.0".to_string(), "net10.0".to_string()]
-        );
-        assert!(statuses[1].is_transitive);
-    }
-
-    #[test]
-    fn a_package_top_level_in_one_framework_is_not_transitive() {
-        // synthetic
-        let report = parse_package_list(
-            r#"{"version":1,"projects":[{"path":"p.csproj","frameworks":[
-              {"framework":"net8.0","transitivePackages":[{"id":"A","resolvedVersion":"1.0.0"}]},
-              {"framework":"net10.0","topLevelPackages":[{"id":"A","requestedVersion":"1.0.0","resolvedVersion":"1.0.0"}]}]}]}"#,
-        )
-        .unwrap();
-
-        let statuses = merge_package_status(&[report]);
-
-        assert_eq!(statuses.len(), 1);
-        assert!(!statuses[0].is_transitive);
-        assert_eq!(statuses[0].requested_version.as_deref(), Some("1.0.0"));
-    }
-
-    #[test]
-    fn status_merge_keeps_projects_apart_and_ignores_unrestored_ones() {
-        // real: list_outdated_solution.json
-        let statuses = merge_package_status(&[parse_package_list(LIST_OUTDATED_SOLUTION).unwrap()]);
-
-        let projects = statuses
-            .iter()
-            .map(|status| status.project.as_str())
-            .collect::<BTreeSet<_>>();
-        assert!(projects.len() >= 2);
-        assert!(
-            statuses
-                .iter()
-                .all(|status| !status.project.ends_with("AppHost.csproj"))
-        );
-        assert_eq!(merge_package_status(&[]), Vec::new());
-    }
-
-    #[test]
-    fn has_update_compares_versions_and_falls_back_to_difference() {
-        // synthetic
-        let status =
-            |requested: Option<&str>, resolved: Option<&str>, latest: Option<&str>| PackageStatus {
-                project: "p".to_string(),
-                id: "A".to_string(),
-                requested_version: requested.map(str::to_string),
-                resolved_version: resolved.map(str::to_string),
-                latest_version: latest.map(str::to_string),
-                vulnerabilities: Vec::new(),
-                deprecation_reasons: Vec::new(),
-                alternative_package: None,
-                is_transitive: false,
-                frameworks: Vec::new(),
-            };
-
-        assert!(status(None, Some("1.9.0"), Some("1.10.0")).has_update());
-        assert!(!status(None, Some("2.0.0"), Some("2.0.0")).has_update());
-        assert!(!status(None, Some("2.0.0"), Some("1.0.0")).has_update());
-        assert!(!status(None, Some("2.0.0"), None).has_update());
-        assert!(status(Some("[7.2.0]"), None, Some("7.3.0")).has_update());
-        assert!(status(None, None, Some("1.0.0")).has_update());
+        assert!(parse_assets_packages("[1]").is_err());
     }
 
     // -- search JSON ----------------------------------------------------------------------
@@ -2747,83 +2298,6 @@ mod tests {
 
     // -- list / search arguments ----------------------------------------------------------
 
-    fn list(kind: ListKind) -> ListQuery {
-        ListQuery {
-            project: None,
-            kind,
-            include_transitive: false,
-            include_prerelease: false,
-            sources: Vec::new(),
-            no_restore: false,
-        }
-    }
-
-    #[test]
-    fn list_arguments_cover_the_four_kinds() {
-        // synthetic, flags checked against `dotnet package list --help` (SDK 11.0.100)
-        assert_eq!(
-            list_arguments(&list(ListKind::Installed)).unwrap(),
-            strings(&["package", "list", "--format", "json"])
-        );
-        assert_eq!(
-            list_arguments(&list(ListKind::Outdated)).unwrap(),
-            strings(&["package", "list", "--outdated", "--format", "json"])
-        );
-        assert_eq!(
-            list_arguments(&list(ListKind::Vulnerable)).unwrap(),
-            strings(&["package", "list", "--vulnerable", "--format", "json"])
-        );
-        assert_eq!(
-            list_arguments(&list(ListKind::Deprecated)).unwrap(),
-            strings(&["package", "list", "--deprecated", "--format", "json"])
-        );
-    }
-
-    #[test]
-    fn list_arguments_with_every_option() {
-        // synthetic
-        let query = ListQuery {
-            project: Some("/r/App.sln".to_string()),
-            kind: ListKind::Outdated,
-            include_transitive: true,
-            include_prerelease: true,
-            sources: vec!["https://api.nuget.org/v3/index.json".to_string()],
-            no_restore: true,
-        };
-
-        assert_eq!(
-            list_arguments(&query).unwrap(),
-            strings(&[
-                "package",
-                "list",
-                "--project",
-                "/r/App.sln",
-                "--outdated",
-                "--include-transitive",
-                "--include-prerelease",
-                "--source",
-                "https://api.nuget.org/v3/index.json",
-                "--no-restore",
-                "--format",
-                "json"
-            ])
-        );
-    }
-
-    #[test]
-    fn list_arguments_refuse_combinations_the_cli_rejects() {
-        // synthetic
-        let mut prerelease = list(ListKind::Vulnerable);
-        prerelease.include_prerelease = true;
-        assert!(list_arguments(&prerelease).is_err());
-        let mut source = list(ListKind::Installed);
-        source.sources = vec!["s".to_string()];
-        assert!(list_arguments(&source).is_err());
-        let mut option_like = list(ListKind::Installed);
-        option_like.project = Some("--outdated".to_string());
-        assert!(list_arguments(&option_like).is_err());
-    }
-
     fn search(term: &str) -> SearchQuery {
         SearchQuery {
             term: term.to_string(),
@@ -2905,72 +2379,6 @@ mod tests {
     // -- update all -----------------------------------------------------------------------
 
     #[test]
-    fn updates_come_from_the_outdated_top_level_packages_of_the_whole_solution() {
-        // real: list_outdated_solution.json
-        let report = parse_package_list(LIST_OUTDATED_SOLUTION).unwrap();
-
-        let updates = updates_from_outdated(&report, None);
-
-        assert!(updates.iter().any(|update| {
-            update.id == "Npgsql"
-                && update.version == "11.0.0"
-                && update
-                    .project
-                    .ends_with("VendorCoreApi/VendorCoreApi.csproj")
-        }));
-        assert!(updates.iter().any(|update| update.id == "AWSSDK.S3"
-            && update.version == "4.1.2.1"
-            && update.project.ends_with("FileStorage.csproj")));
-        assert!(updates.iter().all(|update| !update.version.is_empty()));
-        let projects = updates
-            .iter()
-            .map(|update| update.project.as_str())
-            .collect::<BTreeSet<_>>();
-        assert!(projects.len() >= 2);
-    }
-
-    #[test]
-    fn updates_can_be_limited_to_one_project() {
-        // real: list_outdated_solution.json
-        let report = parse_package_list(LIST_OUTDATED_SOLUTION).unwrap();
-        let core_api = report.projects[0].path.clone();
-
-        let updates = updates_from_outdated(&report, Some(&core_api));
-
-        assert_eq!(updates.len(), 6);
-        assert!(updates.iter().all(|update| update.project == core_api));
-        assert_eq!(updates[0], update(&core_api, "AWSSDK.Core", "4.1.1.2"));
-        assert!(updates_from_outdated(&report, Some("/nowhere.csproj")).is_empty());
-    }
-
-    #[test]
-    fn updates_skip_transitive_packages_and_packages_already_current() {
-        // real: list_outdated_transitive.json (two outdated top-level, two outdated transitive)
-        let report = parse_package_list(LIST_OUTDATED_TRANSITIVE).unwrap();
-
-        let updates = updates_from_outdated(&report, None);
-
-        assert_eq!(
-            updates
-                .iter()
-                .map(|update| (update.id.as_str(), update.version.as_str()))
-                .collect::<Vec<_>>(),
-            vec![
-                ("Newtonsoft.Json", "13.0.4"),
-                ("System.Text.Json", "11.0.0")
-            ]
-        );
-        let current = parse_package_list(
-            r#"{"version":1,"projects":[{"path":"/r/A.csproj","frameworks":[{"framework":"net8.0","topLevelPackages":[
-               {"id":"Same","requestedVersion":"1.0.0","resolvedVersion":"1.0.0","latestVersion":"1.0.0"},
-               {"id":"Lower","requestedVersion":"2.0.0","resolvedVersion":"2.0.0","latestVersion":"1.0.0"},
-               {"id":"NoLatest","requestedVersion":"2.0.0","resolvedVersion":"2.0.0"}]}]}]}"#,
-        )
-        .unwrap();
-        assert!(updates_from_outdated(&current, None).is_empty());
-    }
-
-    #[test]
     fn update_commands_group_updates_per_project() {
         // synthetic
         let updates = vec![
@@ -2995,21 +2403,6 @@ mod tests {
         );
         assert_eq!(update_commands(&[]).unwrap(), Vec::<Vec<String>>::new());
         assert!(update_commands(&[update("/r/A.csproj", "X", "*")]).is_err());
-    }
-
-    #[test]
-    fn update_all_for_the_real_outdated_listing_builds_valid_commands() {
-        // real: list_outdated_solution.json
-        let report = parse_package_list(LIST_OUTDATED_SOLUTION).unwrap();
-
-        let commands = update_commands(&updates_from_outdated(&report, None)).unwrap();
-
-        assert!(commands.len() >= 2);
-        for command in &commands {
-            assert_eq!(&command[..2], strings(&["package", "update"]).as_slice());
-            assert!(command[2].contains('@'));
-            assert_eq!(command[command.len() - 2], "--project");
-        }
     }
 
     // -- requested versions ---------------------------------------------------------------
@@ -3132,78 +2525,5 @@ mod tests {
             first_error_line(&lines("info : fine\nwarn : not an error")),
             None
         );
-    }
-
-    #[test]
-    fn the_json_document_is_found_between_other_lines() {
-        let output = lines(
-            "warn : something on stderr\n{\n  \"version\": 1,\n  \"text\": \"a } brace and a \\\" quote\"\n}\ntrailing noise {",
-        );
-        let document = extract_json_document(&output).unwrap();
-        assert!(document.trim_end().ends_with('}'));
-        assert!(!document.contains("trailing noise"));
-        assert!(!document.contains("warn"));
-        assert_eq!(extract_json_document(&lines("no json here")), None);
-        assert_eq!(extract_json_document(&lines("{\n  \"unclosed\": 1")), None);
-    }
-
-    #[test]
-    fn a_successful_check_gives_the_report() {
-        // real: list_outdated_solution.json
-        let output = lines(LIST_OUTDATED_SOLUTION);
-        let report = list_check_report(&output, Some(0)).unwrap();
-        assert!(!report.projects.is_empty());
-    }
-
-    #[test]
-    fn a_check_that_prints_nothing_parseable_fails_with_the_first_error_line() {
-        // real: `dotnet package list --vulnerable --include-transitive` given as one argument
-        let usage = lines(
-            "Unrecognized command or argument '--vulnerable --include-transitive'.\nDescription:\n  List all package references of the project or solution.",
-        );
-        assert_eq!(
-            list_check_report(&usage, Some(1)).unwrap_err(),
-            "Unrecognized command or argument '--vulnerable --include-transitive'."
-        );
-        assert_eq!(
-            list_check_report(&[], Some(0)).unwrap_err(),
-            "dotnet exited with code 0"
-        );
-        assert_eq!(
-            list_check_report(&lines("error: NU1605: Detected package downgrade"), Some(1))
-                .unwrap_err(),
-            "NU1605: Detected package downgrade"
-        );
-    }
-
-    #[test]
-    fn a_non_zero_exit_with_a_report_that_explains_nothing_is_a_failure() {
-        let report = lines(LIST_PLAIN);
-        assert_eq!(
-            list_check_report(&report, Some(1)).unwrap_err(),
-            "dotnet exited with code 1"
-        );
-        assert!(list_check_report(&report, Some(0)).is_ok());
-    }
-
-    #[test]
-    fn an_error_problem_fails_the_check_but_restore_needed_does_not() {
-        // real: list_no_restore.json, printed with exit code 1 by SDK 11.0.100
-        let restore_needed = lines(LIST_NO_RESTORE);
-        let report = list_check_report(&restore_needed, Some(1)).unwrap();
-        assert_eq!(report.problems.len(), 1);
-        assert!(is_restore_needed_problem(&report.problems[0]));
-
-        let failed = lines(
-            r#"{ "version": 1, "problems": [ { "project": "/r/A.csproj", "level": "error", "text": "NU1301: Unable to load the service index for source https://example.invalid/v3/index.json.\nsecond line" } ], "projects": [] }"#,
-        );
-        assert_eq!(
-            list_check_report(&failed, Some(1)).unwrap_err(),
-            "NU1301: Unable to load the service index for source https://example.invalid/v3/index.json."
-        );
-        let warning_only = lines(
-            r#"{ "version": 1, "problems": [ { "level": "warn", "text": "NU1507: two sources" } ], "projects": [] }"#,
-        );
-        assert!(list_check_report(&warning_only, Some(0)).is_ok());
     }
 }

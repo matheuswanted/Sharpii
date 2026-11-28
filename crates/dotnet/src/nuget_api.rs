@@ -1,9 +1,11 @@
+use std::collections::BTreeMap;
+
 use anyhow::{Context as _, Result};
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 use serde::{Deserialize, Deserializer, de::Error as _};
 
-use crate::packages::NuGetVersion;
+use crate::packages::{NuGetVersion, VersionRange};
 use crate::xml::{attribute, attribute_map, local_name, strip_bom};
 
 pub const NUGET_ORG_SERVICE_INDEX_URL: &str = "https://api.nuget.org/v3/index.json";
@@ -279,6 +281,94 @@ pub fn parse_flat_container_versions(text: &str) -> Result<Vec<String>> {
     let parsed: Versions = serde_json_lenient::from_str(strip_bom(text))
         .context("NuGet flat container version list is not the expected JSON")?;
     Ok(parsed.versions)
+}
+
+/// A page of the VulnerabilityInfo resource, from its `index.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct VulnerabilityPageRef {
+    #[serde(rename = "@name")]
+    pub name: String,
+    #[serde(rename = "@id")]
+    pub url: String,
+}
+
+/// The pages of the VulnerabilityInfo index in the order to read them: `base`, then `update`.
+pub fn parse_vulnerability_index(text: &str) -> Result<Vec<VulnerabilityPageRef>> {
+    serde_json_lenient::from_str(strip_bom(text))
+        .context("NuGet vulnerability index is not the expected JSON")
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct RawAdvisory {
+    url: String,
+    #[serde(default)]
+    severity: u8,
+    versions: String,
+}
+
+/// What nuget.org knows about the vulnerabilities of packages, from its pages. Package ids are
+/// kept lower-case, as the pages have them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct VulnerabilityData {
+    advisories: BTreeMap<String, Vec<Advisory>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Advisory {
+    url: String,
+    severity: u8,
+    range: VersionRange,
+}
+
+/// An advisory that affects a version: `severity` is 0 Low to 3 Critical, see `severity_label`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AffectingAdvisory {
+    pub url: String,
+    pub severity: u8,
+}
+
+impl VulnerabilityData {
+    /// Adds a page: a JSON object from lower-case package id to its advisories. An advisory
+    /// whose version range cannot be read is skipped.
+    pub fn add_page(&mut self, text: &str) -> Result<()> {
+        let page: BTreeMap<String, Vec<RawAdvisory>> =
+            serde_json_lenient::from_str(strip_bom(text))
+                .context("NuGet vulnerability page is not the expected JSON")?;
+        for (id, raw) in page {
+            let entry = self.advisories.entry(id.to_ascii_lowercase()).or_default();
+            for advisory in raw {
+                if let Ok(range) = VersionRange::parse(&advisory.versions) {
+                    entry.push(Advisory {
+                        url: advisory.url,
+                        severity: advisory.severity,
+                        range,
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The advisories of `id` whose range holds `version`, each URL once.
+    pub fn affecting(&self, id: &str, version: &NuGetVersion) -> Vec<AffectingAdvisory> {
+        let mut found: Vec<AffectingAdvisory> = Vec::new();
+        for advisory in self
+            .advisories
+            .get(&id.to_ascii_lowercase())
+            .into_iter()
+            .flatten()
+            .filter(|advisory| advisory.range.contains(version))
+        {
+            match found.iter_mut().find(|known| known.url == advisory.url) {
+                Some(known) => known.severity = known.severity.max(advisory.severity),
+                None => found.push(AffectingAdvisory {
+                    url: advisory.url.clone(),
+                    severity: advisory.severity,
+                }),
+            }
+        }
+        found
+    }
 }
 
 /// One version of a package, from a registration page leaf's `catalogEntry`.
@@ -971,6 +1061,13 @@ mod tests {
     /// https://api.nuget.org/v3/registration5-gz-semver2/system.text.json/page/5.0.0-rc.2.20475.5/9.0.0-preview.7.24405.7.json
     const REGISTRATION_PAGE_VULNERABLE: &str =
         include_str!("fixtures_nuget/registration_page_vulnerable.json");
+
+    /// https://api.nuget.org/v3/vulnerabilities/index.json
+    const VULNERABILITY_INDEX: &str = include_str!("fixtures_nuget/vulnerability_index.json");
+    /// The `base` page of that index, trimmed to seven packages that cover every range shape.
+    const VULNERABILITY_BASE: &str = include_str!("fixtures_nuget/vulnerability_base.json");
+    /// The `update` page of that index, whole.
+    const VULNERABILITY_UPDATE: &str = include_str!("fixtures_nuget/vulnerability_update.json");
 
     const NUGET_ORG_BASE: &str = "https://api.nuget.org/v3-flatcontainer/";
 
@@ -1824,5 +1921,83 @@ mod tests {
         );
         assert_eq!(strip_readme_images("x ![a [b] c](u(1).png) y"), "x y");
         assert_eq!(strip_readme_images("naïve ![é](ü.png) text"), "naïve text");
+    }
+
+    #[test]
+    fn the_vulnerability_index_lists_base_then_update() {
+        let pages = parse_vulnerability_index(VULNERABILITY_INDEX).unwrap();
+
+        assert_eq!(
+            pages
+                .iter()
+                .map(|page| page.name.as_str())
+                .collect::<Vec<_>>(),
+            ["base", "update"]
+        );
+        assert!(pages[0].url.ends_with("vulnerability.base.json"));
+        assert!(parse_vulnerability_index("{}").is_err());
+    }
+
+    fn data() -> VulnerabilityData {
+        let mut data = VulnerabilityData::default();
+        data.add_page(VULNERABILITY_BASE).unwrap();
+        data.add_page(VULNERABILITY_UPDATE).unwrap();
+        data
+    }
+
+    fn affecting(data: &VulnerabilityData, id: &str, version: &str) -> Vec<(u8, String)> {
+        data.affecting(id, &NuGetVersion::parse(version).unwrap())
+            .into_iter()
+            .map(|advisory| (advisory.severity, advisory.url))
+            .collect()
+    }
+
+    #[test]
+    fn a_version_inside_a_range_is_vulnerable_and_the_fixed_one_is_not() {
+        let data = data();
+
+        assert_eq!(
+            affecting(&data, "Newtonsoft.Json", "12.0.1"),
+            [(
+                2,
+                "https://github.com/advisories/GHSA-5crp-9r3c-p9vr".to_string()
+            )]
+        );
+        assert_eq!(affecting(&data, "newtonsoft.json", "13.0.1"), []);
+        assert_eq!(affecting(&data, "Newtonsoft.Json", "13.0.4"), []);
+        assert_eq!(affecting(&data, "Serilog", "1.0.0"), []);
+    }
+
+    #[test]
+    fn overlapping_ranges_of_one_advisory_count_once_and_other_ranges_still_match() {
+        let data = data();
+
+        // 8.0.0 is in [7.0.0, 8.0.4) and in [8.0.0, 8.0.4]: two advisories, the second twice.
+        let found = affecting(&data, "System.Text.Json", "8.0.0");
+        assert_eq!(found.len(), 2);
+        assert_eq!(affecting(&data, "System.Text.Json", "8.0.4").len(), 1);
+        assert_eq!(affecting(&data, "System.Text.Json", "8.0.5"), []);
+        assert_eq!(affecting(&data, "System.Text.Json", "6.0.9").len(), 1);
+    }
+
+    #[test]
+    fn the_update_page_adds_to_the_base_page() {
+        let data = data();
+
+        assert_eq!(affecting(&data, "Refitter", "2.1.0").len(), 1);
+        assert_eq!(affecting(&data, "Refitter", "2.1.1"), []);
+    }
+
+    #[test]
+    fn a_page_that_is_not_an_object_is_an_error_and_an_unreadable_range_is_skipped() {
+        let mut data = VulnerabilityData::default();
+        assert!(data.add_page("[]").is_err());
+
+        // synthetic
+        data.add_page(
+            r#"{"x":[{"url":"u1","severity":3,"versions":"$(V)"},{"url":"u2","severity":3,"versions":"[1.0]"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(affecting(&data, "x", "1.0.0"), [(3, "u2".to_string())]);
     }
 }

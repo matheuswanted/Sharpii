@@ -156,6 +156,9 @@ pub enum RowState {
     Normal,
     Muted,
     Missing,
+    /// A project whose file exists but lies outside the worktree, so the worktree snapshot cannot
+    /// list its content.
+    Outside,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -195,11 +198,14 @@ struct RowBuilder<'a> {
 
 /// Rows beneath the root row, depth first, in document order. Never panics on odd input.
 /// `project_files` and `dependencies` are parallel to `solution.projects()`; `None` = csproj
-/// unreadable or missing.
+/// unreadable or missing. `outside_projects` says, for the normalised path of a project that
+/// lies outside the worktree (`../` prefix), whether its file exists; the caller checked that
+/// through the file system.
 pub fn solution_tree_rows<'a>(
     solution: &'a Solution,
     project_files: &[Option<&'a ProjectFile>],
     dependencies: &[Option<&'a ProjectDependencies>],
+    outside_projects: &dyn Fn(&str) -> bool,
     entries: &'a [TreeEntry<'a>],
     files_mode: ProjectFilesMode,
     is_expanded: &'a dyn Fn(&RowKey) -> bool,
@@ -215,7 +221,13 @@ pub fn solution_tree_rows<'a>(
         first_items: HashSet::new(),
         rows: Vec::new(),
     };
-    builder.plan_projects(solution, project_files, dependencies, &lookup);
+    builder.plan_projects(
+        solution,
+        project_files,
+        dependencies,
+        outside_projects,
+        &lookup,
+    );
     builder.plan_solution_items(&solution.items, &lookup);
     builder.emit_items(&solution.items, 1, "");
     builder.rows
@@ -236,7 +248,7 @@ pub fn planned_project_keys(solution: &Solution, entries: &[TreeEntry<'_>]) -> V
         first_items: HashSet::new(),
         rows: Vec::new(),
     };
-    builder.plan_projects(solution, &[], &[], &lookup);
+    builder.plan_projects(solution, &[], &[], &|_| false, &lookup);
     solution
         .projects()
         .into_iter()
@@ -272,6 +284,7 @@ impl<'a> RowBuilder<'a> {
         solution: &'a Solution,
         project_files: &[Option<&'a ProjectFile>],
         dependencies: &[Option<&'a ProjectDependencies>],
+        outside_projects: &dyn Fn(&str) -> bool,
         lookup: &HashMap<String, TreeEntry<'a>>,
     ) {
         for (index, project) in solution.projects().into_iter().enumerate() {
@@ -283,7 +296,19 @@ impl<'a> RowBuilder<'a> {
                 .copied()
                 .flatten()
                 .filter(|dependencies| !dependencies.is_empty());
-            let plan = if !is_file(lookup, &csproj) {
+            let plan = if csproj.starts_with("../") && outside_projects(&csproj) {
+                PlannedProject {
+                    key: RowKey::Project {
+                        path: csproj,
+                        directory: None,
+                    },
+                    state: RowState::Outside,
+                    base: String::new(),
+                    has_children: dependencies.is_some(),
+                    project_file: None,
+                    dependencies,
+                }
+            } else if !is_file(lookup, &csproj) {
                 PlannedProject {
                     key: RowKey::Project {
                         path: csproj,
@@ -402,7 +427,9 @@ impl<'a> RowBuilder<'a> {
         });
         if expanded == Some(true) {
             let mut rows = self.dependency_rows(plan, depth);
-            rows.extend(self.project_content(plan, depth));
+            if plan.state != RowState::Outside {
+                rows.extend(self.project_content(plan, depth));
+            }
             self.rows.extend(rows);
         }
     }
@@ -735,6 +762,7 @@ mod tests {
             solution,
             &references,
             &dependencies,
+            &|_| false,
             &entries,
             mode,
             is_expanded,
@@ -796,6 +824,7 @@ mod tests {
                     RowState::Normal => "",
                     RowState::Muted => " (muted)",
                     RowState::Missing => " (missing)",
+                    RowState::Outside => " (outside)",
                 };
                 format!(
                     "{}{marker} {name}{arrow}{state}",
@@ -1246,6 +1275,83 @@ mod tests {
             rows[gone + 1].key,
             project_key("../Other/Other.csproj", None)
         );
+    }
+
+    #[test]
+    fn an_existing_project_outside_the_worktree_is_an_outside_row_with_dependencies_only() {
+        // synthetic: the path `../Other/Other.csproj` comes from synthetic.edge.slnx
+        let solution = solution("synthetic.edge.slnx", EDGE_SLNX);
+        let entries = tree_entries(&["Root.csproj", "README.md"]);
+        let references = vec![None; solution.projects().len()];
+        let listed = ProjectDependencies::new(&[], &["../Lib/Lib.csproj".to_string()]);
+        let dependencies: Vec<Option<&ProjectDependencies>> = solution
+            .projects()
+            .iter()
+            .map(|project| (project.path == "../Other/Other.csproj").then_some(&listed))
+            .collect();
+        let outside = |path: &str| path == "../Other/Other.csproj";
+        let entries = tree(&entries);
+        let key = project_key("../Other/Other.csproj", None);
+
+        let collapsed = solution_tree_rows(
+            &solution,
+            &references,
+            &dependencies,
+            &outside,
+            &entries,
+            ProjectFilesMode::ProjectFiles,
+            &|_| false,
+        );
+        let expanded = solution_tree_rows(
+            &solution,
+            &references,
+            &dependencies,
+            &outside,
+            &entries,
+            ProjectFilesMode::ProjectFiles,
+            &|candidate| candidate == &key || matches!(candidate, RowKey::Dependency { .. }),
+        );
+
+        let row = &collapsed[row_index(&collapsed, &key)];
+        assert_eq!(row.state, RowState::Outside);
+        assert_eq!(row.expanded, Some(false));
+        let index = row_index(&expanded, &key);
+        let below: Vec<&RowKey> = expanded[index + 1..]
+            .iter()
+            .take_while(|row| row.depth > expanded[index].depth)
+            .map(|row| &row.key)
+            .collect();
+        assert!(
+            below
+                .iter()
+                .all(|key| matches!(key, RowKey::Dependency { .. })),
+            "{below:?}"
+        );
+        assert_eq!(below.len(), 3);
+    }
+
+    #[test]
+    fn an_outside_project_without_dependencies_is_not_expandable() {
+        // synthetic
+        let solution = solution("synthetic.edge.slnx", EDGE_SLNX);
+        let entries = tree_entries(&["Root.csproj"]);
+        let references = vec![None; solution.projects().len()];
+        let outside = |path: &str| path == "../Other/Other.csproj";
+        let entries = tree(&entries);
+
+        let rows = solution_tree_rows(
+            &solution,
+            &references,
+            &[],
+            &outside,
+            &entries,
+            ProjectFilesMode::ProjectFiles,
+            &everything,
+        );
+
+        let row = &rows[row_index(&rows, &project_key("../Other/Other.csproj", None))];
+        assert_eq!(row.state, RowState::Outside);
+        assert_eq!(row.expanded, None);
     }
 
     #[test]
