@@ -35,6 +35,8 @@ const DEBOUNCE: Duration = Duration::from_millis(150);
 /// Files read per background job; the index is updated after each job so a picker fills while
 /// the scan runs.
 const CHUNK_FILES: usize = 64;
+/// The most often the snapshot is rebuilt and observers notified while a scan is running.
+const PUBLISH_INTERVAL: Duration = Duration::from_millis(250);
 
 const ROUTING_KEYWORDS: [&str; 15] = [
     "Route",
@@ -190,6 +192,11 @@ pub struct EndpointIndex {
     /// Monotonic counter incremented whenever Stage 2 LSP work is invalidated or superseded.
     lsp_generation: u64,
     lsp_task: Option<Task<()>>,
+    /// Files whose unresolved sites were already sent to the language server. Cleared per file when
+    /// the file or a dependency changes, and wholesale when the server or the worktree set changes.
+    lsp_attempted: HashSet<Key>,
+    /// True while `file_scans` holds data the snapshot does not show yet.
+    snapshot_stale: bool,
     snapshot: Arc<EndpointSnapshot>,
     refresh_task: Option<Task<()>>,
     /// Background walk time of the last full refresh, for the log line.
@@ -225,10 +232,12 @@ impl EndpointIndex {
             }
             project::Event::LanguageServerAdded(_, name, _) => {
                 if name.0.as_ref() == ROSLYN_SERVER_NAME {
+                    this.lsp_attempted.clear();
                     this.maybe_schedule_lsp_resolution(cx);
                 }
             }
             project::Event::LanguageServerRemoved(_) => {
+                this.lsp_attempted.clear();
                 this.lsp_generation = this.lsp_generation.wrapping_add(1);
                 this.lsp_task = None;
             }
@@ -252,6 +261,8 @@ impl EndpointIndex {
             dirty_lsp_keys: HashSet::default(),
             lsp_generation: 0,
             lsp_task: None,
+            lsp_attempted: HashSet::default(),
+            snapshot_stale: false,
             snapshot: Arc::default(),
             refresh_task: None,
             walk_elapsed: Duration::ZERO,
@@ -450,6 +461,7 @@ impl EndpointIndex {
             self.reverse_deps.clear();
             self.hover_dependents.clear();
             self.dirty_lsp_keys.clear();
+            self.lsp_attempted.clear();
             self.pending_paths.clear();
             self.pending_removed.clear();
             self.has_dotnet_worktree = false;
@@ -491,6 +503,7 @@ impl EndpointIndex {
             self.reverse_deps.clear();
             self.hover_dependents.clear();
             self.dirty_lsp_keys.clear();
+            self.lsp_attempted.clear();
             self.pending_paths.clear();
             self.pending_removed.clear();
             self.has_dotnet_worktree = false;
@@ -511,6 +524,7 @@ impl EndpointIndex {
             self.pending_paths.clear();
             self.pending_removed.clear();
             self.dirty_lsp_keys.clear();
+            self.lsp_attempted.clear();
             self.lsp_generation = self.lsp_generation.wrapping_add(1);
             self.lsp_task = None;
             self.start_full_scan(dotnet_snapshots, fs, first_refresh, cx);
@@ -653,6 +667,7 @@ impl EndpointIndex {
         // Clear Stage 2 overrides for files whose dependency changed.
         let mut invalidated_lsp = false;
         for dirty_key in &dirty_lsp_keys {
+            self.lsp_attempted.remove(dirty_key);
             if let Some(data) = self.file_scans.get_mut(dirty_key)
                 && !data.lsp_overrides.is_empty()
             {
@@ -732,6 +747,7 @@ impl EndpointIndex {
                         }
                         if let Some(dependents) = this.reverse_deps.remove(&removed_key) {
                             for dependent in dependents {
+                                this.lsp_attempted.remove(&dependent);
                                 if let Some(data) = this.file_scans.get_mut(&dependent) {
                                     data.lsp_overrides.clear();
                                 }
@@ -784,7 +800,7 @@ impl EndpointIndex {
         .detach();
     }
 
-    fn apply(&mut self, loaded: Vec<ReadResult>, cx: &mut Context<Self>) {
+    fn apply(&mut self, loaded: Vec<ReadResult>, publish: bool, cx: &mut Context<Self>) {
         self.outstanding = self.outstanding.saturating_sub(loaded.len());
         let mut changed = false;
         let mut lsp_relevant_change = false;
@@ -794,6 +810,7 @@ impl EndpointIndex {
             if self.stamps.get(&key) != Some(&stamp) {
                 continue;
             }
+            self.lsp_attempted.remove(&key);
             match result {
                 Some(scan) => {
                     if !scan.endpoints.is_empty() || !scan.class_routes.is_empty() {
@@ -821,9 +838,14 @@ impl EndpointIndex {
         }
         if changed {
             self.prune_removed_dependencies();
-            self.rebuild_snapshot();
+            self.snapshot_stale = true;
         }
-        cx.notify();
+        if publish {
+            if self.snapshot_stale {
+                self.rebuild_snapshot();
+            }
+            cx.notify();
+        }
 
         if self.outstanding == 0
             && self.active_walks == 0
@@ -854,6 +876,7 @@ impl EndpointIndex {
     /// `(worktree_id, nearest_project_or_empty, short_class_name)`.
     fn build_class_route_map(
         &self,
+        projects: &mut ProjectLookup<'_>,
     ) -> HashMap<(WorktreeId, String, String), Vec<(String, String)>> {
         let mut map: HashMap<(WorktreeId, String, String), Vec<(String, String)>> =
             HashMap::default();
@@ -861,14 +884,14 @@ impl EndpointIndex {
             if data.scan.class_routes.is_empty() {
                 continue;
             }
-            let project_key = self.project_key_for(*worktree_id, file);
+            let project_key = projects.project_key(*worktree_id, file);
             for (class_name, routes) in &data.scan.class_routes {
                 let short_name = class_name
                     .strip_suffix("Controller")
                     .unwrap_or(class_name)
                     .to_string();
                 let entry = map
-                    .entry((*worktree_id, project_key.clone(), short_name))
+                    .entry((*worktree_id, project_key.to_string(), short_name))
                     .or_default();
                 for route in routes {
                     entry.push((file.clone(), route.clone()));
@@ -876,17 +899,6 @@ impl EndpointIndex {
             }
         }
         map
-    }
-
-    fn project_key_for(&self, worktree_id: WorktreeId, file: &str) -> String {
-        let project_paths: Vec<&str> = self
-            .project_files
-            .get(&worktree_id)
-            .map(|files| files.iter().map(String::as_str).collect())
-            .unwrap_or_default();
-        nearest_project(file, &project_paths)
-            .unwrap_or_default()
-            .to_string()
     }
 
     fn partial_class_routes_for<'a>(
@@ -919,9 +931,10 @@ impl EndpointIndex {
         key: &Key,
         data: &FileScanData,
         class_route_map: &HashMap<(WorktreeId, String, String), Vec<(String, String)>>,
+        projects: &mut ProjectLookup<'_>,
     ) -> Vec<Endpoint> {
         let (worktree_id, file) = key;
-        let project_key = self.project_key_for(*worktree_id, file);
+        let project_key = projects.project_key(*worktree_id, file);
         let mut output = Vec::with_capacity(data.scan.endpoints.len());
 
         for (endpoint_index, endpoint) in data.scan.endpoints.iter().enumerate() {
@@ -944,7 +957,7 @@ impl EndpointIndex {
                     let partial_routes = Self::partial_class_routes_for(
                         class_route_map,
                         *worktree_id,
-                        &project_key,
+                        project_key,
                         file,
                         &endpoint.controller,
                     );
@@ -975,15 +988,18 @@ impl EndpointIndex {
         if self.active_walks > 0 || self.outstanding > 0 {
             return;
         }
-        let class_route_map = self.build_class_route_map();
+        self.lsp_attempted
+            .retain(|key| self.file_scans.contains_key(key));
+        let mut projects = ProjectLookup::new(&self.project_files);
+        let class_route_map = self.build_class_route_map(&mut projects);
         let mut by_worktree: HashMap<WorktreeId, Vec<UnresolvedFileItem>> = HashMap::default();
 
         for (key, data) in &self.file_scans {
-            if data.scan.unresolved_sites.is_empty() {
+            if data.scan.unresolved_sites.is_empty() || self.lsp_attempted.contains(key) {
                 continue;
             }
             let (worktree_id, file) = key;
-            let project_key = self.project_key_for(*worktree_id, file);
+            let project_key = projects.project_key(*worktree_id, file);
 
             let pending_sites: Vec<_> = data
                 .scan
@@ -1004,7 +1020,7 @@ impl EndpointIndex {
                         && !Self::partial_class_routes_for(
                             &class_route_map,
                             *worktree_id,
-                            &project_key,
+                            project_key,
                             file,
                             &endpoint.controller,
                         )
@@ -1092,6 +1108,7 @@ impl EndpointIndex {
             let Some(data) = self.file_scans.get_mut(&resolution.key) else {
                 continue;
             };
+            self.lsp_attempted.insert(resolution.key.clone());
             for dependency_key in resolution.dependency_keys {
                 self.reverse_deps
                     .entry(dependency_key)
@@ -1119,11 +1136,14 @@ impl EndpointIndex {
     }
 
     fn rebuild_snapshot(&mut self) {
-        let class_route_map = self.build_class_route_map();
+        self.snapshot_stale = false;
+        let mut projects = ProjectLookup::new(&self.project_files);
+        let class_route_map = self.build_class_route_map(&mut projects);
         let mut rows: Vec<(WorktreeId, PathBuf, IndexedEndpoint)> = Vec::new();
         for (key, data) in &self.file_scans {
             let (worktree_id, file) = key;
-            let effective = self.effective_endpoints_for_file(key, data, &class_route_map);
+            let effective =
+                self.effective_endpoints_for_file(key, data, &class_route_map, &mut projects);
             for endpoint in effective {
                 rows.push((
                     *worktree_id,
@@ -1148,15 +1168,7 @@ impl EndpointIndex {
         let mut candidates = Vec::new();
         let mut endpoints = Vec::with_capacity(rows.len());
         for (index, (worktree_id, abs_path, endpoint)) in rows.into_iter().enumerate() {
-            let project_paths: Vec<&str> = self
-                .project_files
-                .get(&worktree_id)
-                .map(|files| files.iter().map(String::as_str).collect())
-                .unwrap_or_default();
-            let project = nearest_project(&endpoint.file, &project_paths)
-                .and_then(|path| Path::new(path).file_stem())
-                .map(|stem| SharedString::from(stem.to_string_lossy().into_owned()))
-                .unwrap_or_default();
+            let project = projects.project_name(worktree_id, &endpoint.file);
             origins.push(Origin {
                 worktree_id,
                 project,
@@ -1175,6 +1187,61 @@ impl EndpointIndex {
             origins,
             candidates,
         });
+    }
+}
+
+/// Nearest-project answers for one pass over the index: the project list of each worktree is
+/// gathered once and each file is resolved once.
+struct ProjectLookup<'a> {
+    project_paths: HashMap<WorktreeId, Vec<&'a str>>,
+    nearest: HashMap<WorktreeId, HashMap<String, Option<&'a str>>>,
+    names: HashMap<&'a str, SharedString>,
+}
+
+impl<'a> ProjectLookup<'a> {
+    fn new(project_files: &'a HashMap<WorktreeId, Vec<String>>) -> Self {
+        Self {
+            project_paths: project_files
+                .iter()
+                .map(|(worktree_id, files)| {
+                    (*worktree_id, files.iter().map(String::as_str).collect())
+                })
+                .collect(),
+            nearest: HashMap::default(),
+            names: HashMap::default(),
+        }
+    }
+
+    fn nearest(&mut self, worktree_id: WorktreeId, file: &str) -> Option<&'a str> {
+        let cache = self.nearest.entry(worktree_id).or_default();
+        if let Some(cached) = cache.get(file) {
+            return *cached;
+        }
+        let found = self
+            .project_paths
+            .get(&worktree_id)
+            .and_then(|paths| nearest_project(file, paths));
+        cache.insert(file.to_string(), found);
+        found
+    }
+
+    fn project_key(&mut self, worktree_id: WorktreeId, file: &str) -> &'a str {
+        self.nearest(worktree_id, file).unwrap_or_default()
+    }
+
+    fn project_name(&mut self, worktree_id: WorktreeId, file: &str) -> SharedString {
+        let Some(project_path) = self.nearest(worktree_id, file) else {
+            return SharedString::default();
+        };
+        self.names
+            .entry(project_path)
+            .or_insert_with(|| {
+                Path::new(project_path)
+                    .file_stem()
+                    .map(|stem| SharedString::from(stem.to_string_lossy().into_owned()))
+                    .unwrap_or_default()
+            })
+            .clone()
     }
 }
 
@@ -1296,12 +1363,18 @@ async fn run_read_jobs(
 ) {
     let started = Instant::now();
     let read_count = jobs.len();
-    for chunk in jobs.chunks(CHUNK_FILES) {
+    let chunk_count = jobs.chunks(CHUNK_FILES).count();
+    let mut last_publish = Instant::now();
+    for (chunk_index, chunk) in jobs.chunks(CHUNK_FILES).enumerate() {
         let loaded = cx
             .background_spawn(read_chunk(fs.clone(), chunk.to_vec(), reads.clone()))
             .await;
+        let publish = chunk_index + 1 == chunk_count || last_publish.elapsed() >= PUBLISH_INTERVAL;
+        if publish {
+            last_publish = Instant::now();
+        }
         if this
-            .update(cx, |this, cx| this.apply(loaded, cx))
+            .update(cx, |this, cx| this.apply(loaded, publish, cx))
             .log_err()
             .is_none()
         {
