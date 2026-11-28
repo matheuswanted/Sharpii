@@ -2593,6 +2593,31 @@ async fn test_refresh_watchers(executor: BackgroundExecutor, cx: &mut TestAppCon
         assert_eq!("variable1", watcher.expression.to_string());
         assert_eq!(3, watcher.variables_reference);
     });
+
+    // dotnet-fork:
+    client.on_request::<Evaluate, _>({
+        move |_, _| {
+            Ok(dap::EvaluateResponse {
+                result: "value of the same stop".to_owned(),
+                type_: None,
+                presentation_hint: None,
+                variables_reference: 3,
+                named_variables: None,
+                indexed_variables: None,
+                memory_reference: None,
+                value_location_reference: None,
+            })
+        }
+    });
+    session.update(cx, |session, cx| session.refresh_watchers(1, cx));
+    cx.run_until_parked();
+    session.update(cx, |session, _| {
+        let watcher = session
+            .watchers()
+            .get(&SharedString::from("variable1"))
+            .unwrap();
+        assert_eq!("value of the same stop", watcher.value.to_string());
+    });
 }
 
 #[gpui::test]
