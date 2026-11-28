@@ -626,8 +626,9 @@ impl Transport for TcpTransport {
     }
 
     fn kill(&mut self) {
-        if let Some(process) = &mut *self.process.lock() {
-            process.kill().log_err();
+        // dotnet-fork:
+        if let Some(process) = self.process.lock().take() {
+            reap_killed_process(process, &self.executor);
         }
     }
 
@@ -691,14 +692,28 @@ impl Transport for TcpTransport {
 
 impl Drop for TcpTransport {
     fn drop(&mut self) {
-        if let Some(mut p) = self.process.lock().take() {
-            p.kill().log_err();
+        // dotnet-fork:
+        if let Some(process) = self.process.lock().take() {
+            reap_killed_process(process, &self.executor);
         }
     }
 }
 
+// dotnet-fork:
+fn reap_killed_process(mut process: Child, executor: &BackgroundExecutor) {
+    process.kill().log_err();
+    executor
+        .spawn(async move {
+            process.status().await.log_err();
+        })
+        .detach();
+}
+
 pub struct StdioTransport {
-    process: Mutex<Child>,
+    // dotnet-fork:
+    process: Mutex<Option<Child>>,
+    // dotnet-fork:
+    executor: BackgroundExecutor,
     _stderr_task: Option<Task<()>>,
 }
 
@@ -733,10 +748,10 @@ impl StdioTransport {
             ))
         });
 
-        let process = Mutex::new(process);
-
         Ok(Self {
-            process,
+            // dotnet-fork:
+            process: Mutex::new(Some(process)),
+            executor: cx.background_executor().clone(),
             _stderr_task,
         })
     }
@@ -748,7 +763,10 @@ impl Transport for StdioTransport {
     }
 
     fn kill(&mut self) {
-        self.process.lock().kill().log_err();
+        // dotnet-fork:
+        if let Some(process) = self.process.lock().take() {
+            reap_killed_process(process, &self.executor);
+        }
     }
 
     fn connect(
@@ -760,7 +778,8 @@ impl Transport for StdioTransport {
         )>,
     > {
         let result = util::maybe!({
-            let mut process = self.process.lock();
+            let mut guard = self.process.lock();
+            let process = guard.as_mut().context("Debug adapter has been killed")?;
             Ok((
                 Box::new(process.stdin.take().context("Cannot reconnect")?) as _,
                 Box::new(process.stdout.take().context("Cannot reconnect")?) as _,
@@ -776,7 +795,10 @@ impl Transport for StdioTransport {
 
 impl Drop for StdioTransport {
     fn drop(&mut self) {
-        self.process.lock().kill().log_err();
+        // dotnet-fork:
+        if let Some(process) = self.process.lock().take() {
+            reap_killed_process(process, &self.executor);
+        }
     }
 }
 
