@@ -8,9 +8,9 @@ use anyhow::{Context as _, Result, ensure};
 use async_compression::futures::bufread::GzipDecoder;
 use collections::HashMap;
 use dotnet::{
-    AssetsPackage, CentralPackages, Deprecation, DeprecationLeaf, NUGET_ORG_SERVICE_INDEX_URL,
-    NuGetConfig, NuGetVersion, PackageEntry, PackageSource, ProjectFile, ProjectPackages,
-    RegistrationPage, SearchPackage, SearchQuery, SearchResponse, ServiceIndex, Solution,
+    CentralPackages, Deprecation, DeprecationLeaf, NUGET_ORG_SERVICE_INDEX_URL, NuGetConfig,
+    NuGetVersion, PackageEntry, PackageSource, ProjectFile, ProjectPackages, RegistrationPage,
+    RestoredAssets, SearchPackage, SearchQuery, SearchResponse, ServiceIndex, Solution,
     VulnerabilityData, central_props_candidates, flat_container_versions_url, installed_packages,
     merge_nuget_configs, parse_assets, parse_deprecation_index, parse_deprecation_page,
     parse_flat_container_versions, parse_nuget_config, parse_package_search,
@@ -486,60 +486,30 @@ pub(crate) async fn load_deprecation(
 /// What a restore left for one project.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Restored {
-    pub packages: Vec<AssetsPackage>,
-    /// Lower-case ids the project asked for when it was restored; `None` when the file does
-    /// not say.
-    pub direct: Option<BTreeSet<String>>,
-    /// The project file, or the props file that gives it versions, was saved after the restore.
-    pub project_newer: bool,
-}
-
-/// The project files whose restored set is wanted: each project with the files that decide
-/// what it asks for (the project file itself, and the central props file when it has one).
-#[derive(Clone)]
-pub(crate) struct AssetsRequest {
-    pub project: PathBuf,
-    pub inputs: Vec<PathBuf>,
+    pub assets: RestoredAssets,
 }
 
 /// The packages the last restore resolved for each project, read from `obj/project.assets.json`;
 /// `None` for a project without a readable assets file.
 pub(crate) async fn read_assets(
     fs: Arc<dyn Fs>,
-    requests: Vec<AssetsRequest>,
+    projects: Vec<PathBuf>,
 ) -> Vec<(PathBuf, Option<Restored>)> {
     let mut assets = Vec::new();
-    for request in requests {
-        let file = request
-            .project
+    for project in projects {
+        let file = project
             .parent()
             .map(|directory| directory.join("obj").join("project.assets.json"));
         let restored = match file {
             Some(file) => match fs.load(&file).await {
-                Ok(text) => match parse_assets(&text) {
-                    Ok(parsed) => {
-                        let restored_at = modified_time(fs.as_ref(), &file).await;
-                        let mut project_newer = false;
-                        if let Some(restored_at) = restored_at {
-                            for input in &request.inputs {
-                                project_newer |= modified_time(fs.as_ref(), input)
-                                    .await
-                                    .is_some_and(|saved_at| saved_at > restored_at);
-                            }
-                        }
-                        Some(Restored {
-                            packages: parsed.packages,
-                            direct: parsed.direct,
-                            project_newer,
-                        })
-                    }
-                    Err(_) => None,
-                },
+                Ok(text) => parse_assets(&text)
+                    .ok()
+                    .map(|parsed| Restored { assets: parsed }),
                 Err(_) => None,
             },
             None => None,
         };
-        assets.push((request.project, restored));
+        assets.push((project, restored));
     }
     assets
 }
