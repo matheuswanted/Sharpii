@@ -1,0 +1,59 @@
+{
+ "@context": {
+  "@vocab": "http://schema.nuget.org/schema#",
+  "@base": "https://api.nuget.org/v3/registration5-gz-semver2/"
+ },
+ "totalHits": 2450,
+ "data": [
+  {
+   "@id": "https://api.nuget.org/v3/registration5-gz-semver2/serilog/index.json",
+   "@type": "Package",
+   "registration": "https://api.nuget.org/v3/registration5-gz-semver2/serilog/index.json",
+   "id": "Serilog",
+   "version": "4.4.0",
+   "description": "Simple .NET logging with fully-structured events",
+   "summary": "",
+   "title": "Serilog",
+   "iconUrl": "https://api.nuget.org/v3-flatcontainer/serilog/4.4.0/icon",
+   "licenseUrl": "https://www.nuget.org/packages/Serilog/4.4.0/license",
+   "projectUrl": "https://serilog.net/",
+   "tags": [
+    "serilog",
+    "logging",
+    "semantic",
+    "structured"
+   ],
+   "authors": [
+    "Serilog Contributors"
+   ],
+   "owners": [
+    "serilog"
+   ],
+   "totalDownloads": 3699989553,
+   "verified": true,
+   "packageTypes": [
+    {
+     "name": "Dependency"
+    }
+   ],
+   "versions": [
+    {
+     "version": "0.1.6",
+     "downloads": 1392046,
+     "@id": "https://api.nuget.org/v3/registration5-gz-semver2/serilog/0.1.6.json"
+    },
+    {
+     "version": "0.1.7",
+     "downloads": 19786,
+     "@id": "https://api.nuget.org/v3/registration5-gz-semver2/serilog/0.1.7.json"
+    },
+    {
+     "version": "0.1.8",
+     "downloads": 18753,
+     "@id": "https://api.nuget.org/v3/registration5-gz-semver2/serilog/0.1.8.json"
+    }
+   ],
+   "vulnerabilities": []
+  }
+ ]
+}

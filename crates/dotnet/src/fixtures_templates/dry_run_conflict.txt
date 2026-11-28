@@ -1,0 +1,9 @@
+Creating this template will make changes to existing files:
+  Overwrite   Lib/Class1.cs
+  Overwrite   Lib/Lib.csproj
+
+To create the template anyway, run the command with '--force' option:
+   dotnet new classlib -n Lib -o Lib --dry-run --force
+
+
+For details on the exit code, refer to https://aka.ms/templating-exit-codes#73

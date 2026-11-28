@@ -1,0 +1,23 @@
+{
+  "version": 2,
+  "problems": [],
+  "searchResult": [
+    {
+      "sourceName": "nuget.org",
+      "packages": [
+        {
+          "id": "Newtonsoft.Json",
+          "latestVersion": "13.0.4",
+          "totalDownloads": 10000616498,
+          "owners": "dotnetfoundation, jamesnk, newtonsoft"
+        },
+        {
+          "id": "Newtonsoft.Json.Bson",
+          "latestVersion": "1.0.3",
+          "totalDownloads": 1496631989,
+          "owners": "dotnetfoundation, jamesnk, newtonsoft"
+        }
+      ]
+    }
+  ]
+}

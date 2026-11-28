@@ -1,0 +1,82 @@
+{
+ "@id": "https://api.nuget.org/v3/registration5-gz-semver2/serilog/index.json",
+ "@type": [
+  "catalog:CatalogRoot",
+  "PackageRegistration",
+  "catalog:Permalink"
+ ],
+ "commitId": "08e54476-16f4-404a-9950-cabcd76239d5",
+ "commitTimeStamp": "2026-10-23T23:08:48.9491842+00:00",
+ "count": 2,
+ "items": [
+  {
+   "@id": "https://api.nuget.org/v3/registration5-gz-semver2/serilog/page/0.1.6/1.2.47.json",
+   "@type": "catalog:CatalogPage",
+   "commitId": "936e72e5-7a87-4ad6-b535-c13042e3549f",
+   "commitTimeStamp": "2020-02-08T11:22:17.578087+00:00",
+   "count": 64,
+   "lower": "0.1.6",
+   "upper": "1.2.47"
+  },
+  {
+   "@id": "https://api.nuget.org/v3/registration5-gz-semver2/serilog/page/4.3.0-dev-02360/4.4.1-dev-02453.json",
+   "@type": "catalog:CatalogPage",
+   "commitId": "08e54476-16f4-404a-9950-cabcd76239d5",
+   "commitTimeStamp": "2026-10-23T23:08:48.9491842+00:00",
+   "count": 26,
+   "lower": "4.3.0-dev-02360",
+   "upper": "4.4.1-dev-02453"
+  }
+ ],
+ "@context": {
+  "@vocab": "http://schema.nuget.org/schema#",
+  "catalog": "http://schema.nuget.org/catalog#",
+  "xsd": "http://www.w3.org/2001/XMLSchema#",
+  "items": {
+   "@id": "catalog:item",
+   "@container": "@set"
+  },
+  "commitTimeStamp": {
+   "@id": "catalog:commitTimeStamp",
+   "@type": "xsd:dateTime"
+  },
+  "commitId": {
+   "@id": "catalog:commitId"
+  },
+  "count": {
+   "@id": "catalog:count"
+  },
+  "parent": {
+   "@id": "catalog:parent",
+   "@type": "@id"
+  },
+  "tags": {
+   "@id": "tag",
+   "@container": "@set"
+  },
+  "reasons": {
+   "@container": "@set"
+  },
+  "packageTargetFrameworks": {
+   "@id": "packageTargetFramework",
+   "@container": "@set"
+  },
+  "dependencyGroups": {
+   "@id": "dependencyGroup",
+   "@container": "@set"
+  },
+  "dependencies": {
+   "@id": "dependency",
+   "@container": "@set"
+  },
+  "packageContent": {
+   "@type": "@id"
+  },
+  "published": {
+   "@type": "xsd:dateTime"
+  },
+  "registration": {
+   "@type": "@id"
+  }
+ }
+}

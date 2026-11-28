@@ -1,0 +1,134 @@
+{
+ "@id": "https://api.nuget.org/v3/registration5-gz-semver2/microsoft.aspnetcore.http.features/index.json#page/excerpt",
+ "@type": "catalog:CatalogPage",
+ "count": 2,
+ "items": [
+  {
+   "@id": "https://api.nuget.org/v3/registration5-gz-semver2/microsoft.aspnetcore.http.features/1.0.0-rc2-final.json",
+   "@type": "Package",
+   "commitId": "f1f9f065-f989-43d4-bc66-49ece0c74ec0",
+   "commitTimeStamp": "2022-06-23T01:51:56.4510279+00:00",
+   "catalogEntry": {
+    "@id": "https://api.nuget.org/v3/catalog0/data/2022.06.23.01.50.31/microsoft.aspnetcore.http.features.1.0.0-rc2-final.json",
+    "@type": "PackageDetails",
+    "authors": "Microsoft.AspNetCore.Http.Features",
+    "dependencyGroups": [
+     {
+      "@id": "https://api.nuget.org/v3/catalog0/data/2022.06.23.01.50.31/microsoft.aspnetcore.http.features.1.0.0-rc2-final.json#dependencygroup/.netframework4.5.1",
+      "@type": "PackageDependencyGroup",
+      "dependencies": [
+       {
+        "@id": "https://api.nuget.org/v3/catalog0/data/2022.06.23.01.50.31/microsoft.aspnetcore.http.features.1.0.0-rc2-final.json#dependencygroup/.netframework4.5.1/microsoft.extensions.primitives",
+        "@type": "PackageDependency",
+        "id": "Microsoft.Extensions.Primitives",
+        "range": "[1.0.0-rc2-final, )",
+        "registration": "https://api.nuget.org/v3/registration5-gz-semver2/microsoft.extensions.primitives/index.json"
+       }
+      ],
+      "targetFramework": ".NETFramework4.5.1"
+     }
+    ],
+    "deprecation": {
+     "@id": "https://api.nuget.org/v3/catalog0/data/2022.06.23.01.50.31/microsoft.aspnetcore.http.features.1.0.0-rc2-final.json#deprecation",
+     "@type": "deprecation",
+     "message": "This package has been deprecated as part of the .NET Package Deprecation effort. You can learn more about it from https://github.com/dotnet/announcements/issues/217",
+     "reasons": [
+      "Other",
+      "Legacy"
+     ]
+    },
+    "description": "ASP.NET Core HTTP feature interface definitions.",
+    "iconUrl": "https://api.nuget.org/v3-flatcontainer/microsoft.aspnetcore.http.features/1.0.0-rc2-final/icon",
+    "id": "Microsoft.AspNetCore.Http.Features",
+    "language": "",
+    "licenseExpression": "",
+    "licenseUrl": "http://www.microsoft.com/web/webpi/eula/net_library_eula_enu.htm",
+    "listed": true,
+    "minClientVersion": "",
+    "packageContent": "https://api.nuget.org/v3-flatcontainer/microsoft.aspnetcore.http.features/1.0.0-rc2-final/microsoft.aspnetcore.http.features.1.0.0-rc2-final.nupkg",
+    "projectUrl": "http://www.asp.net/",
+    "published": "2016-05-16T16:49:32.433+00:00",
+    "requireLicenseAcceptance": true,
+    "summary": "",
+    "tags": [
+     "aspnetcore"
+    ],
+    "title": "",
+    "version": "1.0.0-rc2-final"
+   },
+   "packageContent": "https://api.nuget.org/v3-flatcontainer/microsoft.aspnetcore.http.features/1.0.0-rc2-final/microsoft.aspnetcore.http.features.1.0.0-rc2-final.nupkg",
+   "registration": "https://api.nuget.org/v3/registration5-gz-semver2/microsoft.aspnetcore.http.features/index.json"
+  },
+  {
+   "@id": "https://api.nuget.org/v3/registration5-gz-semver2/microsoft.azure.servicebus/0.0.2-preview.json",
+   "@type": "Package",
+   "commitId": "be53c135-bee2-4e23-8d87-96096af9f1a6",
+   "commitTimeStamp": "2026-10-04T15:29:58.4571633+00:00",
+   "catalogEntry": {
+    "@id": "https://api.nuget.org/v3/catalog0/data/2026.10.04.15.28.21/microsoft.azure.servicebus.0.0.2-preview.json",
+    "@type": "PackageDetails",
+    "authors": "Microsoft",
+    "dependencyGroups": [
+     {
+      "@id": "https://api.nuget.org/v3/catalog0/data/2026.10.04.15.28.21/microsoft.azure.servicebus.0.0.2-preview.json#dependencygroup/.netframework4.5.1",
+      "@type": "PackageDependencyGroup",
+      "dependencies": [
+       {
+        "@id": "https://api.nuget.org/v3/catalog0/data/2026.10.04.15.28.21/microsoft.azure.servicebus.0.0.2-preview.json#dependencygroup/.netframework4.5.1/microsoft.azure.amqp",
+        "@type": "PackageDependency",
+        "id": "Microsoft.Azure.Amqp",
+        "range": "[2.0.0, )",
+        "registration": "https://api.nuget.org/v3/registration5-gz-semver2/microsoft.azure.amqp/index.json"
+       }
+      ],
+      "targetFramework": ".NETFramework4.5.1"
+     }
+    ],
+    "deprecation": {
+     "@id": "https://api.nuget.org/v3/catalog0/data/2026.10.04.15.28.21/microsoft.azure.servicebus.0.0.2-preview.json#deprecation",
+     "@type": "deprecation",
+     "alternatePackage": {
+      "@id": "https://api.nuget.org/v3/catalog0/data/2026.10.04.15.28.21/microsoft.azure.servicebus.0.0.2-preview.json#deprecation/alternatePackage",
+      "@type": "alternatePackage",
+      "id": "Azure.Messaging.ServiceBus",
+      "range": "*"
+     },
+     "message": "Please note, this package is obsolete as of 9/30/2026 and is no longer maintained or monitored. Microsoft encourages you to upgrade to the replacement package, Azure.Messaging.ServiceBus, to continue receiving updates. Refer to the migration guide (https://aka.ms/azsdk/net/migrate/sb) for guidance on upgrading. Refer to our deprecation policy (https://aka.ms/azsdk/support-policies) for more details.",
+     "reasons": [
+      "Legacy"
+     ]
+    },
+    "description": "This is the next generation Service Bus .NET Standard client library that focuses on queues & topics. For more information about Service Bus, see https://azure.microsoft.com/en-us/services/service-bus",
+    "iconUrl": "https://api.nuget.org/v3-flatcontainer/microsoft.azure.servicebus/0.0.2-preview/icon",
+    "id": "Microsoft.Azure.ServiceBus",
+    "language": "",
+    "licenseExpression": "",
+    "licenseUrl": "https://raw.githubusercontent.com/Azure/azure-service-bus-dotnet/master/LICENSE",
+    "listed": true,
+    "minClientVersion": "",
+    "packageContent": "https://api.nuget.org/v3-flatcontainer/microsoft.azure.servicebus/0.0.2-preview/microsoft.azure.servicebus.0.0.2-preview.nupkg",
+    "projectUrl": "https://github.com/Azure/azure-service-bus-dotnet",
+    "published": "2017-04-03T22:58:20.15+00:00",
+    "requireLicenseAcceptance": true,
+    "summary": "",
+    "tags": [
+     "Azure",
+     "Service",
+     "Bus",
+     "ServiceBus",
+     ".NET",
+     "AMQP",
+     "IoT",
+     "Queue",
+     "Topic"
+    ],
+    "title": "Microsoft.Azure.ServiceBus",
+    "version": "0.0.2-preview"
+   },
+   "packageContent": "https://api.nuget.org/v3-flatcontainer/microsoft.azure.servicebus/0.0.2-preview/microsoft.azure.servicebus.0.0.2-preview.nupkg",
+   "registration": "https://api.nuget.org/v3/registration5-gz-semver2/microsoft.azure.servicebus/index.json"
+  }
+ ],
+ "lower": "0.0.2-preview",
+ "upper": "1.0.0-rc2-final"
+}

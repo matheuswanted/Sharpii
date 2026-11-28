@@ -1,0 +1,27 @@
+{
+  "version": 2,
+  "problems": [],
+  "searchResult": [
+    {
+      "sourceName": "nuget.org",
+      "packages": [
+        {
+          "id": "Newtonsoft.Json",
+          "version": "3.5.8"
+        },
+        {
+          "id": "Newtonsoft.Json",
+          "version": "4.0.1"
+        },
+        {
+          "id": "Newtonsoft.Json",
+          "version": "4.0.2"
+        },
+        {
+          "id": "Newtonsoft.Json",
+          "version": "4.0.3"
+        }
+      ]
+    }
+  ]
+}

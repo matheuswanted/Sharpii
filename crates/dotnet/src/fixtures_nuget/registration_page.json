@@ -1,0 +1,231 @@
+{
+ "@id": "https://api.nuget.org/v3/registration5-gz-semver2/serilog/page/4.3.0-dev-02360/4.4.1-dev-02453.json",
+ "@type": "catalog:CatalogPage",
+ "commitId": "08e54476-16f4-404a-9950-cabcd76239d5",
+ "commitTimeStamp": "2026-10-23T23:08:48.9491842+00:00",
+ "count": 26,
+ "items": [
+  {
+   "@id": "https://api.nuget.org/v3/registration5-gz-semver2/serilog/4.4.1-dev-02447.json",
+   "@type": "Package",
+   "commitId": "7c1f453f-677c-4bea-87ab-ee40796fda83",
+   "commitTimeStamp": "2026-09-13T10:19:17.0033663+00:00",
+   "catalogEntry": {
+    "@id": "https://api.nuget.org/v3/catalog0/data/2026.09.13.10.17.09/serilog.4.4.1-dev-02447.json",
+    "@type": "PackageDetails",
+    "authors": "Serilog Contributors",
+    "dependencyGroups": [
+     {
+      "@id": "https://api.nuget.org/v3/catalog0/data/2026.09.13.10.17.09/serilog.4.4.1-dev-02447.json#dependencygroup/net10.0",
+      "@type": "PackageDependencyGroup",
+      "targetFramework": "net10.0",
+      "dependencies": []
+     },
+     {
+      "@id": "https://api.nuget.org/v3/catalog0/data/2026.09.13.10.17.09/serilog.4.4.1-dev-02447.json#dependencygroup/.netframework4.6.2",
+      "@type": "PackageDependencyGroup",
+      "dependencies": [
+       {
+        "@id": "https://api.nuget.org/v3/catalog0/data/2026.09.13.10.17.09/serilog.4.4.1-dev-02447.json#dependencygroup/.netframework4.6.2/system.diagnostics.diagnosticsource",
+        "@type": "PackageDependency",
+        "id": "System.Diagnostics.DiagnosticSource",
+        "range": "[8.0.1, )",
+        "registration": "https://api.nuget.org/v3/registration5-gz-semver2/system.diagnostics.diagnosticsource/index.json"
+       },
+       {
+        "@id": "https://api.nuget.org/v3/catalog0/data/2026.09.13.10.17.09/serilog.4.4.1-dev-02447.json#dependencygroup/.netframework4.6.2/system.threading.channels",
+        "@type": "PackageDependency",
+        "id": "System.Threading.Channels",
+        "range": "[8.0.0, )",
+        "registration": "https://api.nuget.org/v3/registration5-gz-semver2/system.threading.channels/index.json"
+       }
+      ],
+      "targetFramework": ".NETFramework4.6.2"
+     },
+     {
+      "@id": "https://api.nuget.org/v3/catalog0/data/2026.09.13.10.17.09/serilog.4.4.1-dev-02447.json#dependencygroup/.netframework4.7.1",
+      "@type": "PackageDependencyGroup",
+      "dependencies": [
+       {
+        "@id": "https://api.nuget.org/v3/catalog0/data/2026.09.13.10.17.09/serilog.4.4.1-dev-02447.json#dependencygroup/.netframework4.7.1/system.diagnostics.diagnosticsource",
+        "@type": "PackageDependency",
+        "id": "System.Diagnostics.DiagnosticSource",
+        "range": "[8.0.1, )",
+        "registration": "https://api.nuget.org/v3/registration5-gz-semver2/system.diagnostics.diagnosticsource/index.json"
+       },
+       {
+        "@id": "https://api.nuget.org/v3/catalog0/data/2026.09.13.10.17.09/serilog.4.4.1-dev-02447.json#dependencygroup/.netframework4.7.1/system.threading.channels",
+        "@type": "PackageDependency",
+        "id": "System.Threading.Channels",
+        "range": "[8.0.0, )",
+        "registration": "https://api.nuget.org/v3/registration5-gz-semver2/system.threading.channels/index.json"
+       }
+      ],
+      "targetFramework": ".NETFramework4.7.1"
+     }
+    ],
+    "description": "Simple .NET logging with fully-structured events",
+    "iconUrl": "https://api.nuget.org/v3-flatcontainer/serilog/4.4.1-dev-02447/icon",
+    "id": "Serilog",
+    "language": "",
+    "licenseExpression": "Apache-2.0",
+    "licenseUrl": "https://www.nuget.org/packages/Serilog/4.4.1-dev-02447/license",
+    "readmeUrl": "https://www.nuget.org/packages/Serilog/4.4.1-dev-02447#show-readme-container",
+    "listed": true,
+    "minClientVersion": "",
+    "packageContent": "https://api.nuget.org/v3-flatcontainer/serilog/4.4.1-dev-02447/serilog.4.4.1-dev-02447.nupkg",
+    "projectUrl": "https://serilog.net/",
+    "published": "2026-09-13T10:14:33.06+00:00",
+    "requireLicenseAcceptance": false,
+    "summary": "",
+    "tags": [
+     "serilog",
+     "logging",
+     "semantic"
+    ],
+    "title": "",
+    "version": "4.4.1-dev-02447"
+   },
+   "packageContent": "https://api.nuget.org/v3-flatcontainer/serilog/4.4.1-dev-02447/serilog.4.4.1-dev-02447.nupkg",
+   "registration": "https://api.nuget.org/v3/registration5-gz-semver2/serilog/index.json"
+  },
+  {
+   "@id": "https://api.nuget.org/v3/registration5-gz-semver2/serilog/4.4.1-dev-02453.json",
+   "@type": "Package",
+   "commitId": "7b5db7fb-2a8c-4b75-91b1-b37efb4f97ae",
+   "commitTimeStamp": "2026-10-23T22:44:51.5266594+00:00",
+   "catalogEntry": {
+    "@id": "https://api.nuget.org/v3/catalog0/data/2026.10.23.22.43.01/serilog.4.4.1-dev-02453.json",
+    "@type": "PackageDetails",
+    "authors": "Serilog Contributors",
+    "dependencyGroups": [
+     {
+      "@id": "https://api.nuget.org/v3/catalog0/data/2026.10.23.22.43.01/serilog.4.4.1-dev-02453.json#dependencygroup/net10.0",
+      "@type": "PackageDependencyGroup",
+      "targetFramework": "net10.0",
+      "dependencies": []
+     },
+     {
+      "@id": "https://api.nuget.org/v3/catalog0/data/2026.10.23.22.43.01/serilog.4.4.1-dev-02453.json#dependencygroup/.netframework4.6.2",
+      "@type": "PackageDependencyGroup",
+      "dependencies": [
+       {
+        "@id": "https://api.nuget.org/v3/catalog0/data/2026.10.23.22.43.01/serilog.4.4.1-dev-02453.json#dependencygroup/.netframework4.6.2/system.diagnostics.diagnosticsource",
+        "@type": "PackageDependency",
+        "id": "System.Diagnostics.DiagnosticSource",
+        "range": "[8.0.1, )",
+        "registration": "https://api.nuget.org/v3/registration5-gz-semver2/system.diagnostics.diagnosticsource/index.json"
+       },
+       {
+        "@id": "https://api.nuget.org/v3/catalog0/data/2026.10.23.22.43.01/serilog.4.4.1-dev-02453.json#dependencygroup/.netframework4.6.2/system.threading.channels",
+        "@type": "PackageDependency",
+        "id": "System.Threading.Channels",
+        "range": "[8.0.0, )",
+        "registration": "https://api.nuget.org/v3/registration5-gz-semver2/system.threading.channels/index.json"
+       }
+      ],
+      "targetFramework": ".NETFramework4.6.2"
+     },
+     {
+      "@id": "https://api.nuget.org/v3/catalog0/data/2026.10.23.22.43.01/serilog.4.4.1-dev-02453.json#dependencygroup/.netframework4.7.1",
+      "@type": "PackageDependencyGroup",
+      "dependencies": [
+       {
+        "@id": "https://api.nuget.org/v3/catalog0/data/2026.10.23.22.43.01/serilog.4.4.1-dev-02453.json#dependencygroup/.netframework4.7.1/system.diagnostics.diagnosticsource",
+        "@type": "PackageDependency",
+        "id": "System.Diagnostics.DiagnosticSource",
+        "range": "[8.0.1, )",
+        "registration": "https://api.nuget.org/v3/registration5-gz-semver2/system.diagnostics.diagnosticsource/index.json"
+       },
+       {
+        "@id": "https://api.nuget.org/v3/catalog0/data/2026.10.23.22.43.01/serilog.4.4.1-dev-02453.json#dependencygroup/.netframework4.7.1/system.threading.channels",
+        "@type": "PackageDependency",
+        "id": "System.Threading.Channels",
+        "range": "[8.0.0, )",
+        "registration": "https://api.nuget.org/v3/registration5-gz-semver2/system.threading.channels/index.json"
+       }
+      ],
+      "targetFramework": ".NETFramework4.7.1"
+     }
+    ],
+    "description": "Simple .NET logging with fully-structured events",
+    "iconUrl": "https://api.nuget.org/v3-flatcontainer/serilog/4.4.1-dev-02453/icon",
+    "id": "Serilog",
+    "language": "",
+    "licenseExpression": "Apache-2.0",
+    "licenseUrl": "https://www.nuget.org/packages/Serilog/4.4.1-dev-02453/license",
+    "readmeUrl": "https://www.nuget.org/packages/Serilog/4.4.1-dev-02453#show-readme-container",
+    "listed": true,
+    "minClientVersion": "",
+    "packageContent": "https://api.nuget.org/v3-flatcontainer/serilog/4.4.1-dev-02453/serilog.4.4.1-dev-02453.nupkg",
+    "projectUrl": "https://serilog.net/",
+    "published": "2026-10-23T22:40:11.76+00:00",
+    "requireLicenseAcceptance": false,
+    "summary": "",
+    "tags": [
+     "serilog",
+     "logging",
+     "semantic"
+    ],
+    "title": "",
+    "version": "4.4.1-dev-02453"
+   },
+   "packageContent": "https://api.nuget.org/v3-flatcontainer/serilog/4.4.1-dev-02453/serilog.4.4.1-dev-02453.nupkg",
+   "registration": "https://api.nuget.org/v3/registration5-gz-semver2/serilog/index.json"
+  }
+ ],
+ "parent": "https://api.nuget.org/v3/registration5-gz-semver2/serilog/index.json",
+ "lower": "4.3.0-dev-02360",
+ "upper": "4.4.1-dev-02453",
+ "@context": {
+  "@vocab": "http://schema.nuget.org/schema#",
+  "catalog": "http://schema.nuget.org/catalog#",
+  "xsd": "http://www.w3.org/2001/XMLSchema#",
+  "items": {
+   "@id": "catalog:item",
+   "@container": "@set"
+  },
+  "commitTimeStamp": {
+   "@id": "catalog:commitTimeStamp",
+   "@type": "xsd:dateTime"
+  },
+  "commitId": {
+   "@id": "catalog:commitId"
+  },
+  "count": {
+   "@id": "catalog:count"
+  },
+  "parent": {
+   "@id": "catalog:parent",
+   "@type": "@id"
+  },
+  "tags": {
+   "@id": "tag",
+   "@container": "@set"
+  },
+  "reasons": {
+   "@container": "@set"
+  },
+  "packageTargetFrameworks": {
+   "@id": "packageTargetFramework",
+   "@container": "@set"
+  },
+  "dependencyGroups": {
+   "@id": "dependencyGroup",
+   "@container": "@set"
+  },
+  "dependencies": {
+   "@id": "dependency",
+   "@container": "@set"
+  },
+  "packageContent": {
+   "@type": "@id"
+  },
+  "published": {
+   "@type": "xsd:dateTime"
+  },
+  "registration": {
+   "@type": "@id"
+  }
+ }
+}

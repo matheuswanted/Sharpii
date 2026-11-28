@@ -1,0 +1,12 @@
+File actions would have been taken:
+  Create: Demo.Api/Demo.Api.csproj
+  Create: Demo.Api/Demo.Api.http
+  Create: Demo.Api/Program.cs
+  Create: Demo.Api/Properties/launchSettings.json
+  Create: Demo.Api/appsettings.Development.json
+  Create: Demo.Api/appsettings.json
+
+Processing post-creation actions...
+Action would have been taken automatically:
+   Restore NuGet packages required by this project.
+
