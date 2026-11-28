@@ -101,16 +101,18 @@ pub use solution::{
     find_solution_files,
 };
 pub use solution_tree::{
-    ProjectFilesMode, RowKey, RowState, SolutionRow, TreeEntry, TreeEntryKind,
-    planned_project_keys, solution_tree_rows,
+    DependencyNode, DependencyPackage, ProjectDependencies, ProjectFilesMode, RowKey, RowState,
+    SolutionRow, TreeEntry, TreeEntryKind, planned_project_keys, resolve_project_reference,
+    solution_tree_rows,
 };
 pub use templates::{
     NameError, NewArguments, ParameterChoice, ParameterForm, ParameterKind, SolutionAddOutcome,
-    SolutionFormat, SolutionPlacement, Template, TemplateCacheError, TemplateCatalog,
-    TemplateGroup, TemplateKind, TemplateParameter, classify_sln_add, group_templates,
-    new_arguments, new_solution_arguments, parse_dry_run_conflicts, parse_dry_run_created_paths,
-    parse_template_cache, parse_template_table, pick_template, sln_add_arguments,
-    sln_remove_arguments, solution_template, split_parameters, template_cache_path, validate_name,
+    SolutionFormat, SolutionPlacement, SolutionRemoveOutcome, Template, TemplateCacheError,
+    TemplateCatalog, TemplateGroup, TemplateKind, TemplateParameter, classify_sln_add,
+    classify_sln_remove, group_templates, new_arguments, new_solution_arguments,
+    parse_dry_run_conflicts, parse_dry_run_created_paths, parse_template_cache,
+    parse_template_table, pick_template, sln_add_arguments, sln_remove_arguments,
+    solution_template, split_parameters, template_cache_path, validate_name,
 };
 pub use test_discovery::{
     AttributeUse, MergedTest, SourceFile, SourceTest, SourceTests, TEST_ATTRIBUTES, TestLocation,

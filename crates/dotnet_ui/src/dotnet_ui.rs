@@ -31,6 +31,9 @@ mod restore;
 mod restore_tests;
 mod result_pane;
 mod snippets;
+mod solution_edit;
+#[cfg(test)]
+mod solution_edit_tests;
 mod solution_view;
 mod test_lens;
 mod test_marks;
@@ -81,9 +84,9 @@ pub use new_type::{
 };
 pub use nuget_page::ManageNuGetPackages;
 pub use solution_view::{
-    LayoutRequest, RootToggle, RowInfo, RowRole, SelectChoice, SolutionChoice, SolutionEntry,
-    SolutionLayouts, SolutionView, extend_context_menu, extend_row_menu, has_virtual_row_menu,
-    launch_sources, missing_path, open_project_file, project_icon, render_root_toggle, root_label,
-    solution_icon, virtual_row_menu,
+    DependencyRow, LayoutRequest, RootToggle, RowInfo, RowRole, SelectChoice, SolutionChoice,
+    SolutionEntry, SolutionLayouts, SolutionView, activate_dependency, extend_context_menu,
+    extend_row_menu, has_virtual_row_menu, launch_sources, missing_path, open_project_file,
+    package_label, project_icon, render_root_toggle, root_label, solution_icon, virtual_row_menu,
 };
 pub use test_panel::{TestPanel, run_project_tests};
