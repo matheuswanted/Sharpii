@@ -757,6 +757,10 @@ pub struct Session {
     // dotnet-fork:
     stop_count: u64,
     // dotnet-fork:
+    watch_refresh_key: Option<(u64, u64)>,
+    // dotnet-fork:
+    watch_refresh_task: Task<()>,
+    // dotnet-fork:
     /// The thread of the latest `stopped` event, `None` when that event did not name one.
     last_stop_thread: Option<ThreadId>,
     id: SessionId,
@@ -942,6 +946,10 @@ impl Session {
                 last_stop_reason: None,
                 // dotnet-fork:
                 stop_count: 0,
+                // dotnet-fork:
+                watch_refresh_key: None,
+                // dotnet-fork:
+                watch_refresh_task: Task::ready(()),
                 // dotnet-fork:
                 last_stop_thread: None,
                 active_snapshot: Default::default(),
@@ -3069,11 +3077,27 @@ impl Session {
         }
     }
 
+    // dotnet-fork: one evaluate at a time, once per stop and frame; a new stop drops the rest.
     pub fn refresh_watchers(&mut self, frame_id: u64, cx: &mut Context<Self>) {
-        let watches = self.watchers.clone();
-        for (_, watch) in watches.into_iter() {
-            self.add_watcher(watch.expression, frame_id, cx).detach();
+        let key = (self.stop_count, frame_id);
+        if self.selected_snapshot_index.is_some() || self.watch_refresh_key == Some(key) {
+            return;
         }
+        self.watch_refresh_key = Some(key);
+        let expressions: Vec<SharedString> = self.watchers.keys().cloned().collect();
+        self.watch_refresh_task = cx.spawn(async move |this, cx| {
+            for expression in expressions {
+                let Ok(Some(task)) = this.update(cx, |session, cx| {
+                    session
+                        .watchers
+                        .contains_key(&expression)
+                        .then(|| session.add_watcher(expression, frame_id, cx))
+                }) else {
+                    return;
+                };
+                task.await.ok();
+            }
+        });
     }
 
     pub fn remove_watcher(&mut self, expression: SharedString) {
@@ -3181,6 +3205,7 @@ impl Session {
                     this.invalidate_command_type::<VariablesCommand>();
                     this.invalidate_command_type::<ReadMemory>();
                     this.memory.clear(cx.background_executor());
+                    this.watch_refresh_key = None;
                     this.refresh_watchers(stack_frame_id, cx);
                     cx.emit(SessionEvent::Variables);
                     Some(response)
