@@ -31,7 +31,7 @@ use gpui::{
     Point, Render, SharedString, Subscription, Task, TextRun, UniformListScrollHandle, WeakEntity,
     Window, actions, anchored, canvas, deferred, px, uniform_list,
 };
-use project::{Project, WorktreeId};
+use project::{Project, WorktreeId, debugger::dap_store::DapStoreEvent};
 use settings::{DockSide, IntoGpui, RegisterSetting, Settings, SettingsContent};
 use task::TaskContext;
 use ui::{
@@ -326,6 +326,9 @@ struct ActiveRun {
     /// Debug sessions that were live when the run started: one that is not among them is the
     /// attach this run asked for.
     sessions_before: HashSet<u32>,
+    debug: bool,
+    /// The debug session this run attached ended before `dotnet test` did.
+    debugger_ended: bool,
     _task: Task<()>,
 }
 
@@ -380,6 +383,11 @@ pub struct TestPanel {
     rows_built: usize,
     /// Projects whose compiled test binaries match the workspace sources since their last clean test build.
     built_projects: HashSet<String>,
+    /// The files with unsaved edits when the lenses were last decorated: the lenses are decorated
+    /// again when this set changes, not on every keystroke.
+    dirty_paths: HashSet<PathBuf>,
+    #[cfg(test)]
+    lens_refreshes: usize,
     /// Per visible row index truncation state so truncated labels show full name tooltips on hover.
     truncated_rows: Rc<RefCell<HashMap<usize, bool>>>,
     source: SourceDiscovery,
@@ -510,6 +518,14 @@ impl TestPanel {
                         }
                     },
                 ),
+                cx.subscribe(
+                    &project.read(cx).dap_store(),
+                    |this, _, event: &DapStoreEvent, cx| {
+                        if let DapStoreEvent::DebugClientShutdown(session_id) = event {
+                            this.on_debug_session_ended(session_id.0, cx);
+                        }
+                    },
+                ),
                 cx.subscribe(&project, |this, _, event, cx| match event {
                     project::Event::WorktreeAdded(_) | project::Event::WorktreeRemoved(_) => {
                         this.refresh_solution(false, cx)
@@ -566,6 +582,9 @@ impl TestPanel {
                 rows_dirty: true,
                 rows_built: 0,
                 built_projects: HashSet::default(),
+                dirty_paths: HashSet::default(),
+                #[cfg(test)]
+                lens_refreshes: 0,
                 truncated_rows: Rc::new(RefCell::new(HashMap::default())),
                 source: SourceDiscovery::default(),
                 _subscriptions: subscriptions,
@@ -593,6 +612,19 @@ impl TestPanel {
         !self
             .selections_where(ProjectTests::failed_indices)
             .is_empty()
+    }
+
+    fn on_debug_session_ended(&mut self, session_id: u32, _: &mut Context<Self>) {
+        if let Some(run) = self.run.as_mut()
+            && run.debug
+            && !run.sessions_before.contains(&session_id)
+        {
+            run.debugger_ended = true;
+        }
+    }
+
+    fn debugger_ended(&self) -> bool {
+        self.run.as_ref().is_some_and(|run| run.debugger_ended)
     }
 
     fn is_cancelled(&self) -> bool {
@@ -960,6 +992,15 @@ impl TestPanel {
                 Ok(output)
             }
             .await;
+            let result = match result {
+                Ok(output) => Ok(cx
+                    .background_spawn(async move {
+                        let tests = parse_discovery(&output.lines, build);
+                        (output, tests)
+                    })
+                    .await),
+                Err(error) => Err(error),
+            };
             this.update(cx, |this, cx| {
                 this.discovery_task = None;
                 this.discovery_kill = None;
@@ -1015,12 +1056,12 @@ impl TestPanel {
         &mut self,
         path: &str,
         built_first: bool,
-        result: Result<ListingOutput>,
+        result: Result<(ListingOutput, Result<Vec<ListedTest>, DiscoveryFailure>)>,
         listing: &ListingCommand,
         cx: &mut Context<Self>,
     ) {
-        let output = match result {
-            Ok(output) => output,
+        let (output, parsed) = match result {
+            Ok(parsed) => parsed,
             Err(error) => {
                 let message = format!("{error:#}");
                 let output = ListingOutput {
@@ -1037,7 +1078,7 @@ impl TestPanel {
                 );
             }
         };
-        match parse_discovery(&output.lines, built_first) {
+        match parsed {
             Ok(tests) => self.apply_listing(path, tests, cx),
             Err(failure) => {
                 self.apply_listing_failure(path, failure, output, built_first, listing, cx)
@@ -1676,6 +1717,8 @@ impl TestPanel {
             timed_out: false,
             kill: None,
             sessions_before,
+            debug,
+            debugger_ended: false,
             _task: task,
         });
         self.result_focus = Some(DetailsTarget::Output(first_project));
@@ -2589,7 +2632,7 @@ impl TestPanel {
     fn on_buffer_edited(&mut self, cx: &mut Context<Self>) {
         let project = self.project.clone();
         self.problems.clear_edited(&project, cx);
-        let edited: Vec<PathBuf> = project
+        let edited: HashSet<PathBuf> = project
             .read(cx)
             .opened_buffers(cx)
             .into_iter()
@@ -2607,7 +2650,12 @@ impl TestPanel {
         if !self.anchors.is_empty() {
             self.anchors.retain(|(path, _), _| !edited.contains(path));
         }
-        if !edited.is_empty() {
+        if edited != self.dirty_paths {
+            self.dirty_paths = edited;
+            #[cfg(test)]
+            {
+                self.lens_refreshes += 1;
+            }
             let workspace = self.workspace.clone();
             cx.defer(move |cx| test_marks::refresh_editors(&workspace, cx));
         }
@@ -3407,6 +3455,14 @@ impl ProjectRun {
                     }),
             ),
         };
+        if failure
+            .as_ref()
+            .is_some_and(|failure| failure.kind == RunFailureKind::HostCrashed)
+            && self.panel.update(cx, |panel, _| panel.debugger_ended())?
+        {
+            self.panel.update(cx, |panel, cx| panel.stop_run(cx))?;
+            return Ok(StepOutcome::Cancelled);
+        }
         if step == 0
             && mode == TestBuildMode::NoBuild
             && !tests_started
@@ -3554,7 +3610,8 @@ async fn read_results(
             .is_some_and(|extension| extension == "trx")
         {
             let text = fs.load(&entry).await?;
-            results.extend(parse_trx(&text).with_context(|| format!("reading {entry:?}"))?);
+            let parsed = cx.background_spawn(async move { parse_trx(&text) }).await;
+            results.extend(parsed.with_context(|| format!("reading {entry:?}"))?);
             fs.remove_file(&entry, Default::default()).await.log_err();
         }
     }
@@ -4389,13 +4446,12 @@ impl TestPanel {
             .border_1()
             .border_r_2()
             .rounded_none()
+            .pl(px(row.depth as f32 * 20.))
             .when(focused, |row| {
                 row.border_color(cx.theme().colors().panel_focused_border)
             })
             .child(
                 ListItem::new(("test-row-item", index))
-                    .indent_level(row.depth)
-                    .indent_step_size(px(20.))
                     .spacing(ListItemSpacing::Dense)
                     .toggle_state(selected)
                     .toggle(expandable.then_some(row.expanded))
@@ -4576,7 +4632,11 @@ impl TestPanel {
         };
         let TestRowKey::Project(path) = &row.key else {
             return match self.leaf_result(&row.key) {
-                Some(result) if row.summary.total == 1 => duration_label(result.duration),
+                Some(result) if row.summary.total == 1 => div()
+                    .debug_selector(|| format!("test-duration-{index}"))
+                    .flex_shrink_0()
+                    .child(duration_label(result.duration))
+                    .into_any_element(),
                 None if row.summary.total == 1 && not_built == 1 => div()
                     .debug_selector(|| "not-built".into())
                     .child(
