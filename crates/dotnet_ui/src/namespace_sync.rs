@@ -414,7 +414,7 @@ fn expected_namespace_for_file(
 pub(crate) struct NamespaceSyncModal {
     workspace: WeakEntity<Workspace>,
     project: Entity<Project>,
-    plan: NamespaceSyncPlan,
+    pub(crate) plan: NamespaceSyncPlan,
     focus_handle: FocusHandle,
     applying: bool,
     _apply_task: Option<Task<()>>,
@@ -508,7 +508,9 @@ impl NamespaceSyncModal {
             let using_count = plan.total_using_edits();
             let message = match (file_count, using_count) {
                 (f, 0) => format!("Updated namespace in {f} file(s)."),
-                (f, u) => format!("Updated namespace in {f} file(s) and {u} using directive(s)."),
+                (f, u) => {
+                    format!("Updated namespace in {f} file(s) and {u} using/reference update(s).")
+                }
             };
             workspace
                 .update(cx, |workspace, cx| {
@@ -542,7 +544,7 @@ impl Render for NamespaceSyncModal {
 
         let summary = if using_count > 0 {
             format!(
-                "Update {file_count} file namespace(s) and {using_count} using directive(s) across {using_files} file(s)?"
+                "Update {file_count} file namespace(s) and {using_count} using/reference update(s) across {using_files} file(s)?"
             )
         } else {
             format!("Update namespace in {file_count} file(s) to match the folder structure?")

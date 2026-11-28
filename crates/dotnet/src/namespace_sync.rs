@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
 };
 
@@ -83,6 +83,7 @@ struct UsingDirective {
     target_start: usize,
     target_end: usize,
     is_plain: bool,
+    is_global: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -356,7 +357,7 @@ fn find_using_directives(source: &str) -> Vec<UsingDirective> {
             Token::Ident("global", start_byte, _) => {
                 if let Some(Token::Ident("using", _, _)) = tokens.get(idx + 1)
                     && let Some((directive, next_idx)) =
-                        parse_using_directive(source, &tokens, start_byte, idx + 2)
+                        parse_using_directive(source, &tokens, start_byte, idx + 2, true)
                 {
                     directives.push(directive);
                     idx = next_idx;
@@ -366,7 +367,7 @@ fn find_using_directives(source: &str) -> Vec<UsingDirective> {
             }
             Token::Ident("using", start_byte, _) if brace_depth <= 1 => {
                 if let Some((directive, next_idx)) =
-                    parse_using_directive(source, &tokens, start_byte, idx + 1)
+                    parse_using_directive(source, &tokens, start_byte, idx + 1, false)
                 {
                     directives.push(directive);
                     idx = next_idx;
@@ -386,6 +387,7 @@ fn parse_using_directive(
     tokens: &[Token<'_>],
     keyword_start: usize,
     mut idx: usize,
+    is_global: bool,
 ) -> Option<(UsingDirective, usize)> {
     let mut is_plain = true;
     if let Some(Token::Ident("static", _, _)) = tokens.get(idx) {
@@ -419,36 +421,186 @@ fn parse_using_directive(
             target_start,
             target_end,
             is_plain,
+            is_global,
         },
         next_idx + 1,
     ))
 }
 
-fn rewrite_qualified_target(target: &str, mappings: &HashMap<String, String>) -> Option<String> {
-    if let Some(exact) = mappings.get(target) {
-        return Some(exact.clone());
-    }
-    let mut best: Option<(&str, &str)> = None;
-    for (old_ns, new_ns) in mappings {
-        if target.len() > old_ns.len()
-            && target.starts_with(old_ns.as_str())
-            && target.as_bytes()[old_ns.len()] == b'.'
-            && best.is_none_or(|(best_old, _)| old_ns.len() > best_old.len())
-        {
-            best = Some((old_ns.as_str(), new_ns.as_str()));
+/// Names of the types declared directly in a namespace (not nested types) in `source`.
+pub fn find_declared_types(source: &str) -> Vec<String> {
+    let tokens = lex_csharp(source);
+    let mut types = Vec::new();
+    let mut depth: usize = 0;
+    let mut namespace_blocks: Vec<usize> = Vec::new();
+    let mut idx = 0;
+
+    while idx < tokens.len() {
+        match tokens[idx] {
+            Token::Punct('{', _) => {
+                depth += 1;
+                idx += 1;
+            }
+            Token::Punct('}', _) => {
+                if namespace_blocks.last() == Some(&depth) {
+                    namespace_blocks.pop();
+                }
+                depth = depth.saturating_sub(1);
+                idx += 1;
+            }
+            Token::Ident("namespace", _, _) => {
+                if let Some((_, _, _, next_idx)) = parse_qualified_name(&tokens, idx + 1)
+                    && let Some(Token::Punct('{', _)) = tokens.get(next_idx)
+                {
+                    depth += 1;
+                    namespace_blocks.push(depth);
+                    idx = next_idx + 1;
+                } else {
+                    idx += 1;
+                }
+            }
+            Token::Ident("class" | "struct" | "interface" | "enum" | "record", _, _)
+                if depth == namespace_blocks.len() =>
+            {
+                let mut name_idx = idx + 1;
+                if matches!(tokens[idx], Token::Ident("record", _, _))
+                    && let Some(Token::Ident("class" | "struct", _, _)) = tokens.get(name_idx)
+                {
+                    name_idx += 1;
+                }
+                let Some(&Token::Ident(name, _, _)) = tokens.get(name_idx) else {
+                    idx += 1;
+                    continue;
+                };
+                types.push(name.trim_start_matches('@').to_string());
+                idx = name_idx + 1;
+                while idx < tokens.len() && !matches!(tokens[idx], Token::Punct('{' | ';', _)) {
+                    idx += 1;
+                }
+            }
+            _ => idx += 1,
         }
     }
-    best.map(|(old_ns, new_ns)| format!("{new_ns}{}", &target[old_ns.len()..]))
+
+    types
 }
 
-/// Computes all namespace declaration edits and referencing `using` directive updates across
-/// the workspace. Files with 0 or >1 namespace declarations are skipped safely.
+fn is_inside_namespace(file_namespaces: &[String], namespace: &str) -> bool {
+    file_namespaces.iter().any(|candidate| {
+        candidate == namespace
+            || (candidate.starts_with(namespace)
+                && candidate.as_bytes().get(namespace.len()) == Some(&b'.'))
+    })
+}
+
+fn leading_whitespace(source: &str, line_start: usize) -> &str {
+    let rest = &source[line_start..];
+    let end = rest
+        .find(|character: char| character != ' ' && character != '\t')
+        .unwrap_or(rest.len());
+    &rest[..end]
+}
+
+fn using_sort_key(namespace: &str) -> (bool, &str) {
+    let is_system = namespace == "System" || namespace.starts_with("System.");
+    (!is_system, namespace)
+}
+
+fn insert_line_after(source: &str, line_end: usize, indent: &str, line: &str) -> TextSpanEdit {
+    let newline = if source.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let replacement = if source[..line_end].ends_with('\n') {
+        format!("{indent}{line}{newline}")
+    } else {
+        format!("{newline}{indent}{line}")
+    };
+    TextSpanEdit {
+        start: line_end,
+        end: line_end,
+        replacement,
+    }
+}
+
+fn using_insertion(
+    source: &str,
+    remaining: &[&UsingDirective],
+    first_token_start: usize,
+    namespace: &str,
+) -> TextSpanEdit {
+    let line = format!("using {namespace};");
+    let plain: Vec<&&UsingDirective> = remaining
+        .iter()
+        .filter(|directive| directive.is_plain && !directive.is_global)
+        .collect();
+
+    if let Some(first) = plain.first() {
+        let indent = leading_whitespace(source, first.line_start);
+        let group: Vec<&&&UsingDirective> = plain
+            .iter()
+            .filter(|directive| leading_whitespace(source, directive.line_start) == indent)
+            .collect();
+        let new_key = using_sort_key(namespace);
+        if let Some(next) = group
+            .iter()
+            .find(|directive| using_sort_key(&directive.target) > new_key)
+        {
+            let newline = if source.contains("\r\n") {
+                "\r\n"
+            } else {
+                "\n"
+            };
+            return TextSpanEdit {
+                start: next.line_start,
+                end: next.line_start,
+                replacement: format!("{indent}{line}{newline}"),
+            };
+        }
+        if let Some(last) = group.last() {
+            return insert_line_after(source, last.line_end_with_newline, indent, &line);
+        }
+    }
+
+    if let Some(last) = remaining
+        .iter()
+        .max_by_key(|directive| directive.line_end_with_newline)
+    {
+        let indent = leading_whitespace(source, last.line_start);
+        return insert_line_after(source, last.line_end_with_newline, indent, &line);
+    }
+
+    let newline = if source.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let (line_start, _) = line_bounds(source, first_token_start);
+    let start = if source.starts_with('\u{FEFF}') && line_start == 0 {
+        3
+    } else {
+        line_start
+    };
+    TextSpanEdit {
+        start,
+        end: start,
+        replacement: format!("{line}{newline}{newline}"),
+    }
+}
+
+/// Computes all namespace declaration edits and the edits other files need so they keep resolving
+/// the moved types. Files with 0 or >1 namespace declarations are skipped safely as move targets.
+///
+/// A file that references a moved type gets `using NewNs;` added; `using OldNs;` is removed only
+/// when no type is left in the old namespace; fully qualified references follow the type.
 pub fn plan_namespace_sync(
     moved_or_target_files: &[(PathBuf, String, String)],
     all_workspace_files: &[(PathBuf, String)],
 ) -> NamespaceSyncPlan {
     let mut file_changes = Vec::new();
-    let mut mappings: HashMap<String, String> = HashMap::new();
+    let mut moved_types: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
+    let mut moved_paths: HashMap<PathBuf, String> = HashMap::new();
 
     for (path, source, expected_namespace) in moved_or_target_files {
         if !is_syncable_csharp_path(path) || expected_namespace.is_empty() {
@@ -462,7 +614,11 @@ pub fn plan_namespace_sync(
         if decl.name == *expected_namespace {
             continue;
         }
-        mappings.insert(decl.name.clone(), expected_namespace.clone());
+        moved_types
+            .entry((decl.name.clone(), expected_namespace.clone()))
+            .or_default()
+            .extend(find_declared_types(source));
+        moved_paths.insert(path.clone(), expected_namespace.clone());
         file_changes.push(FileNamespaceChange {
             path: path.clone(),
             old_namespace: decl.name.clone(),
@@ -475,8 +631,34 @@ pub fn plan_namespace_sync(
         });
     }
 
-    if mappings.is_empty() {
-        return NamespaceSyncPlan::default();
+    moved_types.retain(|_, types| !types.is_empty());
+    if moved_types.is_empty() {
+        return NamespaceSyncPlan {
+            file_changes,
+            using_changes: Vec::new(),
+        };
+    }
+
+    let mut populated_namespaces: HashSet<String> = HashSet::new();
+    let mut global_usings: HashSet<String> = HashSet::new();
+    for (path, source) in all_workspace_files {
+        if !is_syncable_csharp_path(path) {
+            continue;
+        }
+        for directive in find_using_directives(source) {
+            if directive.is_global && directive.is_plain {
+                global_usings.insert(directive.target);
+            }
+        }
+        if moved_paths.contains_key(path) || find_declared_types(source).is_empty() {
+            continue;
+        }
+        for decl in find_namespace_declarations(source) {
+            populated_namespaces.insert(decl.name);
+        }
+    }
+    for (_, new_namespace) in moved_types.keys() {
+        populated_namespaces.insert(new_namespace.clone());
     }
 
     let mut using_changes = Vec::new();
@@ -484,38 +666,142 @@ pub fn plan_namespace_sync(
         if !is_syncable_csharp_path(path) {
             continue;
         }
+        let tokens = lex_csharp(source);
         let directives = find_using_directives(source);
-        if directives.is_empty() {
-            continue;
-        }
-
-        let mut existing_plain: HashSet<String> = directives
-            .iter()
-            .filter(|directive| directive.is_plain)
-            .map(|directive| directive.target.clone())
-            .collect();
+        let file_namespaces: Vec<String> = match moved_paths.get(path) {
+            Some(new_namespace) => vec![new_namespace.clone()],
+            None => find_namespace_declarations(source)
+                .into_iter()
+                .map(|decl| decl.name)
+                .collect(),
+        };
 
         let mut edits = Vec::new();
-        for directive in &directives {
-            let Some(new_target) = rewrite_qualified_target(&directive.target, &mappings) else {
-                continue;
-            };
-            if new_target == directive.target {
-                continue;
+        let mut removed: BTreeSet<usize> = BTreeSet::new();
+        let mut usings_to_add: BTreeSet<&str> = BTreeSet::new();
+
+        for ((old_namespace, new_namespace), types) in &moved_types {
+            let mut references_type = false;
+            for (index, token) in tokens.iter().enumerate() {
+                let Token::Ident(name, start, _) = *token else {
+                    continue;
+                };
+                let previous = index
+                    .checked_sub(1)
+                    .and_then(|previous| tokens.get(previous));
+                if matches!(
+                    previous,
+                    Some(Token::Punct('.', _) | Token::Ident("namespace", _, _))
+                ) {
+                    continue;
+                }
+                if types.iter().any(|type_name| type_name == name) {
+                    references_type = true;
+                    continue;
+                }
+                if name != old_namespace.split('.').next().unwrap_or_default() {
+                    continue;
+                }
+                let Some((qualified, _, _, _)) = parse_qualified_name(&tokens, index) else {
+                    continue;
+                };
+                let refers_to_moved_type = types.iter().any(|type_name| {
+                    let prefix = format!("{old_namespace}.{type_name}");
+                    qualified == prefix
+                        || qualified
+                            .strip_prefix(&prefix)
+                            .is_some_and(|rest| rest.starts_with('.'))
+                });
+                if refers_to_moved_type
+                    && source.get(start..start + old_namespace.len()) == Some(old_namespace)
+                {
+                    edits.push(TextSpanEdit {
+                        start,
+                        end: start + old_namespace.len(),
+                        replacement: new_namespace.clone(),
+                    });
+                }
             }
-            if directive.is_plain && !existing_plain.insert(new_target.clone()) {
-                // Remove redundant `using OldNs;` line when `using NewNs;` already exists.
+
+            if !populated_namespaces.contains(old_namespace) {
+                for (index, directive) in directives.iter().enumerate() {
+                    if directive.is_plain && directive.target == *old_namespace {
+                        removed.insert(index);
+                    }
+                }
+            }
+
+            let already_imported = global_usings.contains(new_namespace)
+                || directives
+                    .iter()
+                    .any(|directive| directive.is_plain && directive.target == *new_namespace);
+            if references_type
+                && !already_imported
+                && !is_inside_namespace(&file_namespaces, new_namespace)
+            {
+                usings_to_add.insert(new_namespace);
+            }
+        }
+
+        let remaining: Vec<&UsingDirective> = directives
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| !removed.contains(index))
+            .map(|(_, directive)| directive)
+            .collect();
+
+        let first_removed = removed.first().and_then(|index| directives.get(*index));
+        if remaining.is_empty()
+            && !usings_to_add.is_empty()
+            && let Some(first_removed) = first_removed
+        {
+            let indent = leading_whitespace(source, first_removed.line_start);
+            let newline = if source.contains("\r\n") {
+                "\r\n"
+            } else {
+                "\n"
+            };
+            let replacement: String = usings_to_add
+                .iter()
+                .map(|namespace| format!("{indent}using {namespace};{newline}"))
+                .collect();
+            for (position, index) in removed.iter().enumerate() {
+                let Some(directive) = directives.get(*index) else {
+                    continue;
+                };
                 edits.push(TextSpanEdit {
                     start: directive.line_start,
                     end: directive.line_end_with_newline,
-                    replacement: String::new(),
+                    replacement: if position == 0 {
+                        replacement.clone()
+                    } else {
+                        String::new()
+                    },
                 });
-            } else {
-                edits.push(TextSpanEdit {
-                    start: directive.target_start,
-                    end: directive.target_end,
-                    replacement: new_target,
-                });
+            }
+        } else {
+            for index in &removed {
+                if let Some(directive) = directives.get(*index) {
+                    edits.push(TextSpanEdit {
+                        start: directive.line_start,
+                        end: directive.line_end_with_newline,
+                        replacement: String::new(),
+                    });
+                }
+            }
+            let first_token_start = tokens
+                .first()
+                .map(|token| match *token {
+                    Token::Ident(_, start, _) | Token::Punct(_, start) => start,
+                })
+                .unwrap_or_default();
+            for namespace in &usings_to_add {
+                edits.push(using_insertion(
+                    source,
+                    &remaining,
+                    first_token_start,
+                    namespace,
+                ));
             }
         }
 
@@ -573,68 +859,266 @@ public class OrderService {}
         assert_eq!(block_decls[0].style, NamespaceStyleDecl::BlockScoped);
     }
 
-    #[test]
-    fn plans_file_namespace_and_referencing_using_rewrites_with_dedup() {
-        let moved_path = PathBuf::from("/repo/App/Domain/Orders/Order.cs");
-        let moved_src = "namespace App.Old.Orders;\n\npublic class Order {}\n";
-
-        let consumer_path = PathBuf::from("/repo/App/Controllers/OrderController.cs");
-        let consumer_src = concat!(
-            "using App.Old.Orders;\n",
-            "using App.Old.Orders.Extensions;\n",
-            "using static App.Old.Orders.OrderHelpers;\n",
-            "using OrderAlias = App.Old.Orders.Order;\n",
-            "namespace App.Controllers;\n",
-            "public class OrderController {\n",
-            "    void Run() { using var stream = Open(); }\n",
-            "}\n",
-        );
-
-        let dedup_path = PathBuf::from("/repo/App/Handlers/Handler.cs");
-        let dedup_src = concat!(
-            "using App.Domain.Orders;\n",
-            "using App.Old.Orders;\n",
-            "namespace App.Handlers;\n",
-        );
-
+    fn plan_for(
+        moved: &[(&str, &str, &str)],
+        files: &[(&str, &str)],
+    ) -> (NamespaceSyncPlan, HashMap<PathBuf, String>) {
         let plan = plan_namespace_sync(
-            &[(
-                moved_path.clone(),
-                moved_src.to_string(),
-                "App.Domain.Orders".to_string(),
-            )],
-            &[
-                (moved_path, moved_src.to_string()),
-                (consumer_path, consumer_src.to_string()),
-                (dedup_path, dedup_src.to_string()),
-            ],
+            &moved
+                .iter()
+                .map(|(path, source, namespace)| {
+                    (
+                        PathBuf::from(path),
+                        source.to_string(),
+                        namespace.to_string(),
+                    )
+                })
+                .collect::<Vec<_>>(),
+            &files
+                .iter()
+                .map(|(path, source)| (PathBuf::from(path), source.to_string()))
+                .collect::<Vec<_>>(),
+        );
+        let mut results = HashMap::new();
+        for (path, source) in files {
+            let mut edits = Vec::new();
+            for change in &plan.file_changes {
+                if change.path == Path::new(path) {
+                    edits.extend(change.edits.clone());
+                }
+            }
+            for change in &plan.using_changes {
+                if change.path == Path::new(path) {
+                    edits.extend(change.edits.clone());
+                }
+            }
+            results.insert(PathBuf::from(path), apply_text_edits(source, &edits));
+        }
+        (plan, results)
+    }
+
+    const PRICING: &str = "namespace Lib.Models;\n\npublic class Pricing {}\n";
+
+    fn models_repro_files() -> Vec<(&'static str, &'static str)> {
+        vec![
+            ("/r/Lib/Services/Pricing.cs", PRICING),
+            (
+                "/r/Lib/Models/Order.cs",
+                "namespace Lib.Models;\n\npublic class Order {}\n",
+            ),
+            (
+                "/r/Lib/Models/Customer.cs",
+                "namespace Lib.Models;\n\npublic class Customer {}\n",
+            ),
+            (
+                "/r/Lib/Models/OrderLine.cs",
+                "namespace Lib.Models;\n\npublic class OrderLine {}\n",
+            ),
+            (
+                "/r/App/Program.cs",
+                "using System;\nusing Lib.Models;\n\nvar order = new Order();\nvar customer = new Customer();\nvar line = new OrderLine();\n",
+            ),
+            (
+                "/r/App/Checkout.cs",
+                "using System;\nusing Lib.Models;\n\nnamespace App;\n\npublic class Checkout\n{\n    Order order;\n    Pricing pricing;\n}\n",
+            ),
+        ]
+    }
+
+    #[test]
+    fn using_is_added_only_to_files_referencing_the_moved_type() {
+        let files = models_repro_files();
+        let (plan, results) = plan_for(
+            &[("/r/Lib/Services/Pricing.cs", PRICING, "Lib.Services")],
+            &files,
         );
 
-        assert_eq!(plan.file_changes.len(), 1);
+        assert_eq!(plan.using_changes.len(), 1);
+        assert_eq!(plan.total_using_edits(), 1);
         assert_eq!(
-            apply_text_edits(moved_src, &plan.file_changes[0].edits),
-            "namespace App.Domain.Orders;\n\npublic class Order {}\n"
+            results[Path::new("/r/App/Program.cs")],
+            files[4].1,
+            "Program.cs does not use Pricing and must stay untouched"
+        );
+        assert_eq!(
+            results[Path::new("/r/App/Checkout.cs")],
+            "using System;\nusing Lib.Models;\nusing Lib.Services;\n\nnamespace App;\n\npublic class Checkout\n{\n    Order order;\n    Pricing pricing;\n}\n"
+        );
+        assert_eq!(
+            results[Path::new("/r/Lib/Services/Pricing.cs")],
+            "namespace Lib.Services;\n\npublic class Pricing {}\n"
+        );
+    }
+
+    #[test]
+    fn using_is_replaced_when_the_old_namespace_becomes_empty() {
+        let files = vec![
+            ("/r/Lib/Services/Pricing.cs", PRICING),
+            (
+                "/r/App/Checkout.cs",
+                "using System;\nusing Lib.Models;\n\nnamespace App;\n\npublic class Checkout { Pricing pricing; }\n",
+            ),
+            (
+                "/r/App/Unrelated.cs",
+                "using Lib.Models;\n\nnamespace App;\n\npublic class Unrelated {}\n",
+            ),
+            (
+                "/r/App/Child.cs",
+                "using Lib.Models.Sub;\n\nnamespace App;\n\npublic class Child {}\n",
+            ),
+            (
+                "/r/Lib/Services/Inside.cs",
+                "namespace Lib.Services;\n\npublic class Inside { Pricing pricing; }\n",
+            ),
+        ];
+        let (_, results) = plan_for(
+            &[("/r/Lib/Services/Pricing.cs", PRICING, "Lib.Services")],
+            &files,
         );
 
-        assert_eq!(plan.using_changes.len(), 2);
-        let consumer_updated = apply_text_edits(consumer_src, &plan.using_changes[0].edits);
         assert_eq!(
-            consumer_updated,
+            results[Path::new("/r/App/Checkout.cs")],
+            "using System;\nusing Lib.Services;\n\nnamespace App;\n\npublic class Checkout { Pricing pricing; }\n"
+        );
+        assert_eq!(
+            results[Path::new("/r/App/Unrelated.cs")],
+            "\nnamespace App;\n\npublic class Unrelated {}\n"
+        );
+        assert_eq!(results[Path::new("/r/App/Child.cs")], files[3].1);
+        assert_eq!(results[Path::new("/r/Lib/Services/Inside.cs")], files[4].1);
+    }
+
+    #[test]
+    fn qualified_static_and_alias_references_follow_the_type() {
+        let files = vec![
+            ("/r/Lib/Services/Pricing.cs", PRICING),
+            (
+                "/r/Lib/Models/Order.cs",
+                "namespace Lib.Models;\n\npublic class Order {}\n",
+            ),
+            (
+                "/r/App/Consumer.cs",
+                concat!(
+                    "using Lib.Models;\n",
+                    "using static Lib.Models.Pricing;\n",
+                    "using Price = Lib.Models.Pricing;\n",
+                    "namespace App;\n",
+                    "public class Consumer {\n",
+                    "    Lib.Models.Pricing a;\n",
+                    "    Lib.Models.Order b;\n",
+                    "    string text = \"Lib.Models.Pricing\"; // Pricing\n",
+                    "}\n",
+                ),
+            ),
+        ];
+        let (_, results) = plan_for(
+            &[("/r/Lib/Services/Pricing.cs", PRICING, "Lib.Services")],
+            &files,
+        );
+
+        assert_eq!(
+            results[Path::new("/r/App/Consumer.cs")],
             concat!(
-                "using App.Domain.Orders;\n",
-                "using App.Domain.Orders.Extensions;\n",
-                "using static App.Domain.Orders.OrderHelpers;\n",
-                "using OrderAlias = App.Domain.Orders.Order;\n",
-                "namespace App.Controllers;\n",
-                "public class OrderController {\n",
-                "    void Run() { using var stream = Open(); }\n",
+                "using Lib.Models;\n",
+                "using static Lib.Services.Pricing;\n",
+                "using Price = Lib.Services.Pricing;\n",
+                "namespace App;\n",
+                "public class Consumer {\n",
+                "    Lib.Services.Pricing a;\n",
+                "    Lib.Models.Order b;\n",
+                "    string text = \"Lib.Models.Pricing\"; // Pricing\n",
                 "}\n",
             )
         );
-        let dedup_updated = apply_text_edits(dedup_src, &plan.using_changes[1].edits);
+    }
+
+    #[test]
+    fn using_is_not_added_when_already_imported_globally_or_present() {
+        let files = vec![
+            ("/r/Lib/Services/Pricing.cs", PRICING),
+            (
+                "/r/Lib/Models/Order.cs",
+                "namespace Lib.Models;\n\npublic class Order {}\n",
+            ),
+            ("/r/App/Usings.cs", "global using Lib.Services;\n"),
+            (
+                "/r/App/A.cs",
+                "using Lib.Models;\n\nnamespace App;\n\npublic class A { Pricing p; }\n",
+            ),
+        ];
+        let (_, results) = plan_for(
+            &[("/r/Lib/Services/Pricing.cs", PRICING, "Lib.Services")],
+            &files,
+        );
+        assert_eq!(results[Path::new("/r/App/A.cs")], files[3].1);
+
+        let files = vec![
+            ("/r/Lib/Services/Pricing.cs", PRICING),
+            (
+                "/r/Lib/Models/Order.cs",
+                "namespace Lib.Models;\n\npublic class Order {}\n",
+            ),
+            (
+                "/r/App/A.cs",
+                "using Lib.Models;\nusing Lib.Services;\n\nnamespace App;\n\npublic class A { Pricing p; }\n",
+            ),
+            (
+                "/r/Lib/Services/Deep/B.cs",
+                "using Lib.Models;\n\nnamespace Lib.Services.Deep;\n\npublic class B { Pricing p; }\n",
+            ),
+        ];
+        let (_, results) = plan_for(
+            &[("/r/Lib/Services/Pricing.cs", PRICING, "Lib.Services")],
+            &files,
+        );
+        assert_eq!(results[Path::new("/r/App/A.cs")], files[2].1);
+        assert_eq!(results[Path::new("/r/Lib/Services/Deep/B.cs")], files[3].1);
+    }
+
+    #[test]
+    fn using_is_inserted_at_the_top_when_the_file_has_none() {
+        let files = vec![
+            ("/r/Lib/Services/Pricing.cs", PRICING),
+            (
+                "/r/Lib/Models/Order.cs",
+                "namespace Lib.Models;\n\npublic class Order {}\n",
+            ),
+            (
+                "/r/App/A.cs",
+                "// header\nnamespace App;\n\npublic class A { Pricing p; }\n",
+            ),
+        ];
+        let (_, results) = plan_for(
+            &[("/r/Lib/Services/Pricing.cs", PRICING, "Lib.Services")],
+            &files,
+        );
         assert_eq!(
-            dedup_updated,
-            "using App.Domain.Orders;\nnamespace App.Handlers;\n"
+            results[Path::new("/r/App/A.cs")],
+            "// header\nusing Lib.Services;\n\nnamespace App;\n\npublic class A { Pricing p; }\n"
+        );
+    }
+
+    #[test]
+    fn finds_top_level_types_only() {
+        let source = r#"
+namespace A.B
+{
+    public class First { class Nested {} }
+    public record struct Second(int X);
+    public enum Third { One }
+}
+namespace C { interface IFourth<T> where T : class, new() {} }
+// class Commented {}
+"#;
+        assert_eq!(
+            find_declared_types(source),
+            vec!["First", "Second", "Third", "IFourth"]
+        );
+        assert_eq!(
+            find_declared_types(
+                "namespace A;\npublic sealed record Rec(int X);\nstatic class S {}\n"
+            ),
+            vec!["Rec", "S"]
         );
     }
 
