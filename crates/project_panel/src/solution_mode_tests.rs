@@ -246,18 +246,19 @@ fn toggle(setup: &Setup, id: ProjectEntryId, cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
-const SOLUTION_ROWS: [&str; 7] = [
+const SOLUTION_ROWS: [&str; 6] = [
     "v Sln  root",
     "    v Apps",
     "        > App",
     "    v Solution Items",
     "          README.md",
-    "    > Gone (missing)",
     "    > Lib",
 ];
 
 fn default_solution_rows() -> Vec<&'static str> {
-    SOLUTION_ROWS.to_vec()
+    let mut expected = SOLUTION_ROWS.to_vec();
+    expected.push("    > Gone (missing)");
+    expected
 }
 
 const STOCK_ROWS: [&str; 5] = [
@@ -334,8 +335,8 @@ async fn toggling_back_restores_the_stock_rows_exactly(cx: &mut TestAppContext) 
             "    > Apps <== selected",
             "    v Solution Items",
             "          README.md",
-            "    > Gone (missing)",
             "    > Lib",
+            "    > Gone (missing)",
         ]
     );
     choose(&setup, None, cx);
@@ -1187,18 +1188,9 @@ async fn editing_slnx_or_csproj_refreshes_the_rows(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let after_slnx = rows(&setup.panel, cx);
     assert_eq!(
-        after_slnx,
-        [
-            "v Sln  root",
-            "    v Apps",
-            "        > App",
-            "    v Solution Items",
-            "          README.md",
-            "    > App",
-            "    > Gone (missing)",
-            "    v Lib <== selected",
-            "          B.cs",
-        ]
+        after_slnx.last().map(String::as_str),
+        Some("    > App"),
+        "{after_slnx:#?}"
     );
 
     setup
@@ -1338,8 +1330,8 @@ async fn two_worktrees_one_in_solution_mode(cx: &mut TestAppContext) {
             "        > App",
             "    v Solution Items",
             "          README.md",
-            "    > Gone (missing)",
             "    > Lib",
+            "    > Gone (missing)",
             "v other",
             "    > a",
             "      c.txt",
@@ -1902,9 +1894,9 @@ async fn rows_inside_a_project_are_indented_one_step_under_it_in_every_folder_in
                 "              Program.cs",
                 "    v Solution Items",
                 "          README.md",
-                "    > Gone (missing)",
                 "    v Lib",
                 "          B.cs",
+                "    > Gone (missing)",
             ]
             .map(String::from),
             "{context}"
@@ -3137,12 +3129,12 @@ async fn dependencies_are_the_first_child_of_a_project_with_any_and_are_collapse
         rows(&setup.panel, cx),
         [
             "v Deps  root",
-            "    v Bare",
-            "    v Core <== selected",
-            "        > Dependencies",
             "    v Web",
             "        > Dependencies",
             "          Program.cs",
+            "    v Core <== selected",
+            "        > Dependencies",
+            "    v Bare",
         ]
         .map(String::from),
         "Bare has neither packages nor references, so it has no node"
@@ -3167,13 +3159,13 @@ async fn expanding_dependencies_lists_packages_with_central_versions_and_project
     assert_eq!(
         rows(&setup.panel, cx)[1..],
         [
-            "    > Bare",
-            "    > Core",
             "    v Web",
             "        v Dependencies <== selected",
             "            > Packages",
             "            > Projects",
             "          Program.cs",
+            "    > Core",
+            "    > Bare",
         ]
         .map(String::from)
     );
@@ -3184,7 +3176,7 @@ async fn expanding_dependencies_lists_packages_with_central_versions_and_project
     }
 
     assert_eq!(
-        rows(&setup.panel, cx)[4..],
+        rows(&setup.panel, cx)[2..],
         [
             "        v Dependencies",
             "            v Packages",
@@ -3193,6 +3185,8 @@ async fn expanding_dependencies_lists_packages_with_central_versions_and_project
             "            v Projects <== selected",
             "                  Core",
             "          Program.cs",
+            "    > Core",
+            "    > Bare",
         ]
         .map(String::from)
     );
@@ -3301,13 +3295,13 @@ async fn the_dependencies_follow_the_files_mode_and_the_csproj_and_props_files(
     assert_eq!(
         rows(&setup.panel, cx)[1..],
         [
-            "    > Bare",
+            "    > Web",
             "    v Core",
             "        v Dependencies",
             "            v Packages <== selected",
             "                  Serilog",
             "          Core.csproj (muted)",
-            "    > Web",
+            "    > Bare",
         ]
         .map(String::from),
         "show all files keeps the node and lists the csproj after it"

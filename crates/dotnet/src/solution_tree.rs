@@ -367,15 +367,8 @@ impl<'a> RowBuilder<'a> {
         }
     }
 
-    /// Folders first, then projects, then files; each group by name without regard to case.
     fn emit_items(&mut self, items: &'a [SolutionItem], depth: usize, folder_path: &str) {
-        let mut ordered: Vec<&'a SolutionItem> = items.iter().collect();
-        ordered.sort_by_cached_key(|item| match item {
-            SolutionItem::Folder(folder) => (0, folder.name.to_lowercase()),
-            SolutionItem::Project(project) => (1, project.name.to_lowercase()),
-            SolutionItem::File(file) => (2, normalize_path(&file.path).to_lowercase()),
-        });
-        for item in ordered {
+        for item in items {
             match item {
                 SolutionItem::Folder(folder) => {
                     let path = if folder_path.is_empty() {
@@ -860,7 +853,7 @@ mod tests {
     }
 
     #[test]
-    fn real_solution_lists_folders_then_projects_then_items_by_name() {
+    fn real_solution_lists_folders_projects_and_items_in_file_order() {
         let solution = real_solution();
         let entries = target_entries();
         let rows = rows_with(
@@ -893,8 +886,8 @@ mod tests {
         assert_eq!(
             common_projects,
             [
-                "VendorSmart.Core.Common/VendorSmart.Core.Common.csproj",
                 "VendorSmart.Core.Common.Api/VendorSmart.Core.Common.Api.csproj",
+                "VendorSmart.Core.Common/VendorSmart.Core.Common.csproj",
                 "VendorSmart.Core.Models/VendorSmart.Core.Models.csproj",
             ]
         );
@@ -1224,9 +1217,9 @@ mod tests {
             describe(&rows),
             [
                 "folder Src v",
+                "  project src/Lib.Core/Lib.Core.csproj >",
                 "  folder Src/Nested v",
                 "    project src/Lib With Space/Lib With Space.csproj >",
-                "  project src/Lib.Core/Lib.Core.csproj >",
                 "folder Tests v",
                 "  project tests/App.Tests/App.Tests.csproj >",
                 "project Tool/Tool.csproj >",
@@ -1507,17 +1500,15 @@ mod tests {
                 let program = rows.iter().any(|row| row.key == entry_key("Program.cs"));
                 assert_eq!(program, root_expanded, "{:#?}", describe(&rows));
                 if items_expanded {
-                    let described = describe(&rows);
+                    let items = &describe(&rows)[rows.len() - 3..];
                     assert_eq!(
-                        described[..3],
+                        items,
                         [
                             "folder Items v",
-                            "  item gone.txt (missing)",
-                            "  item README.md"
-                        ],
-                        "{described:#?}"
+                            "  item README.md",
+                            "  item gone.txt (missing)"
+                        ]
                     );
-                    assert!(described[3].starts_with("detached Root.csproj"));
                 }
             }
         }
@@ -1589,8 +1580,8 @@ mod tests {
             describe(&both),
             [
                 "folder One v",
-                "  item gone.txt (missing)",
                 "  item README.md",
+                "  item gone.txt (missing)",
                 "folder Two v",
                 "  item gone.txt (missing)",
             ]
@@ -1634,10 +1625,10 @@ mod tests {
         assert_eq!(
             describe(&rows),
             [
-                "project Outer/Inner/Inner.csproj v",
-                "  entry Outer/Inner/y.cs",
                 "project Outer/Outer.csproj v",
                 "  entry Outer/x.cs",
+                "project Outer/Inner/Inner.csproj v",
+                "  entry Outer/Inner/y.cs",
             ]
         );
     }

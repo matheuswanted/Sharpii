@@ -80,7 +80,7 @@ async fn a_new_solution_folder_is_written_at_the_root_and_inside_a_folder(cx: &m
 
     assert_eq!(
         fs.load(Path::new(path!("/root/Demo.slnx"))).await.unwrap(),
-        "<Solution>\n  <Folder Name=\"/Apps/\" />\n  <Folder Name=\"/Docs/\" />\n  <Folder Name=\"/Apps/Web/\" />\n</Solution>\n"
+        "<Solution>\n  <Folder Name=\"/Apps/\" />\n  <Folder Name=\"/Apps/Web/\" />\n  <Folder Name=\"/Docs/\" />\n</Solution>\n"
     );
 }
 
