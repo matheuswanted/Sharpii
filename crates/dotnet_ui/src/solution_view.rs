@@ -2132,14 +2132,28 @@ pub fn virtual_row_menu(
                             solution_folder: Some(entry.path.clone()),
                         }),
                     )
-                    .entry(
-                        "New Solution Folder…",
-                        None,
+                    .entry("New Solution Folder…", None, {
+                        let workspace = workspace.clone();
+                        let solution_file = solution_file.clone();
+                        let folder = folder.clone();
                         move |window, cx| {
                             crate::solution_edit::new_solution_folder(
                                 workspace.clone(),
                                 solution_file.clone(),
                                 Some(folder.clone()),
+                                window,
+                                cx,
+                            )
+                        }
+                    })
+                    .entry(
+                        "Remove Solution Folder",
+                        None,
+                        move |window, cx| {
+                            crate::solution_edit::remove_solution_folder(
+                                workspace.clone(),
+                                solution_file.clone(),
+                                folder.clone(),
                                 window,
                                 cx,
                             )
@@ -2592,11 +2606,11 @@ mod tests {
                 "      Program.cs",
                 "  Solution Items",
                 "    README.md",
+                "  Gone (missing)",
                 "  Lib",
                 "    Core",
                 "      A.cs",
                 "    Greeter.cs",
-                "  Gone (missing)",
             ]
         );
         assert_eq!(
@@ -2611,13 +2625,13 @@ mod tests {
                 "      Program.cs",
                 "  Solution Items",
                 "    README.md",
+                "  Gone (missing)",
                 "  Lib",
                 "    Core",
                 "      A.cs",
                 "    Greeter.cs",
                 "    Hidden.cs (muted)",
                 "    Lib.csproj (muted)",
-                "  Gone (missing)",
             ]
         );
         for entries in [&entries, &all_entries] {
@@ -2866,7 +2880,7 @@ mod tests {
         let lib: Vec<String> = describe(&entries, &layouts)
             .into_iter()
             .skip_while(|line| line != "  Lib")
-            .take(6)
+            .take(5)
             .collect();
         assert_eq!(
             lib,
@@ -2876,7 +2890,6 @@ mod tests {
                 "    Greeter.cs",
                 "    Hidden.cs",
                 "    Lib.csproj",
-                "  Gone (missing)",
             ]
         );
 
@@ -2928,8 +2941,8 @@ mod tests {
                 "    App",
                 "  Solution Items",
                 "    README.md",
-                "  Lib",
                 "  Gone (missing)",
+                "  Lib",
             ]
         );
         assert!(later.default_expanded().is_empty());
@@ -2939,8 +2952,8 @@ mod tests {
                 "Sample  g6",
                 "  Apps",
                 "  Solution Items",
-                "  Lib",
-                "  Gone (missing)"
+                "  Gone (missing)",
+                "  Lib"
             ]
         );
         assert_eq!(
