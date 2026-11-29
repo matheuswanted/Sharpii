@@ -98,6 +98,31 @@ async fn setup(
     tree: serde_json::Value,
     capabilities: Option<lsp::ServerCapabilities>,
 ) -> (Harness, &mut VisualTestContext) {
+    let (harness, _, cx) = setup_inner(cx, tree, capabilities, None).await;
+    (harness, cx)
+}
+
+type NewServers = futures::channel::mpsc::UnboundedReceiver<FakeLanguageServer>;
+
+/// The fake Roslyn is registered but nothing opens a buffer, so it starts only when the picker
+/// asks for it. `initialize_after`: how long the fake takes to answer `initialize`.
+async fn setup_unstarted(
+    cx: &mut TestAppContext,
+    tree: serde_json::Value,
+    initialize_after: Duration,
+) -> (Harness, NewServers, &mut VisualTestContext) {
+    let (harness, servers, cx) =
+        setup_inner(cx, tree, Some(provides_symbols()), Some(initialize_after)).await;
+    (harness, servers.expect("a stream of servers"), cx)
+}
+
+/// With `initialize_after` the server is not started here: the stream of new servers is returned.
+async fn setup_inner(
+    cx: &mut TestAppContext,
+    tree: serde_json::Value,
+    capabilities: Option<lsp::ServerCapabilities>,
+    initialize_after: Option<Duration>,
+) -> (Harness, Option<NewServers>, &mut VisualTestContext) {
     cx.update(|cx| {
         AppState::test(cx);
         editor::init(cx);
@@ -114,27 +139,52 @@ async fn setup(
 
     let mut server = None;
     let mut buffer = None;
+    let mut unstarted = None;
     if let Some(capabilities) = capabilities {
         let registry = project.read_with(cx, |project, _| project.languages().clone());
         registry.add(csharp_language());
+        let slow_capabilities = capabilities.clone();
         let mut servers = registry.register_fake_lsp(
             "CSharp",
             FakeLspAdapter {
                 name: "roslyn",
                 capabilities,
+                initializer: initialize_after.map(|delay| {
+                    Box::new(move |server: &mut FakeLanguageServer| {
+                        let capabilities = slow_capabilities.clone();
+                        server.set_request_handler::<lsp::request::Initialize, _, _>(
+                            move |_, cx| {
+                                let capabilities = capabilities.clone();
+                                let executor = cx.background_executor().clone();
+                                async move {
+                                    executor.timer(delay).await;
+                                    Ok(lsp::InitializeResult {
+                                        capabilities,
+                                        server_info: None,
+                                    })
+                                }
+                            },
+                        );
+                    }) as Box<dyn Send + Sync + Fn(&mut FakeLanguageServer)>
+                }),
                 ..FakeLspAdapter::default()
             },
         );
-        buffer = Some(
-            project
-                .update(cx, |project, cx| {
-                    project.open_local_buffer_with_lsp(path!("/root/Api/FilesController.cs"), cx)
-                })
-                .await
-                .expect("the buffer opens"),
-        );
-        use futures::StreamExt as _;
-        server = servers.next().await;
+        if initialize_after.is_some() {
+            unstarted = Some(servers);
+        } else {
+            buffer = Some(
+                project
+                    .update(cx, |project, cx| {
+                        project
+                            .open_local_buffer_with_lsp(path!("/root/Api/FilesController.cs"), cx)
+                    })
+                    .await
+                    .expect("the buffer opens"),
+            );
+            use futures::StreamExt as _;
+            server = servers.next().await;
+        }
     }
 
     let (multi_workspace, cx) =
@@ -142,6 +192,10 @@ async fn setup(
     let workspace =
         multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
     cx.run_until_parked();
+    if let Some(server) = &server {
+        server.notify::<ProjectInitializationComplete>(serde_json::Value::Null);
+        cx.run_until_parked();
+    }
     (
         Harness {
             workspace,
@@ -149,6 +203,7 @@ async fn setup(
             server,
             _buffer: buffer,
         },
+        unstarted,
         cx,
     )
 }
@@ -926,4 +981,117 @@ async fn types_are_not_crowded_out_by_the_members_that_outrank_them(cx: &mut Tes
         all.contains(&"symbol VendorInviteService".to_string()),
         "{all:?}"
     );
+}
+
+struct ProjectInitializationComplete;
+
+impl lsp::notification::Notification for ProjectInitializationComplete {
+    type Params = serde_json::Value;
+    const METHOD: &'static str = "workspace/projectInitializationComplete";
+}
+
+fn running_servers(harness: &Harness, cx: &mut VisualTestContext) -> usize {
+    harness.project.read_with(cx, |project, cx| {
+        crate::restore::roslyn_servers(project, cx).len()
+    })
+}
+
+#[gpui::test]
+async fn opening_the_picker_starts_the_server_and_the_query_runs_when_it_loaded(
+    cx: &mut TestAppContext,
+) {
+    use futures::StreamExt as _;
+    let (harness, mut servers, cx) =
+        setup_unstarted(cx, standard_tree(), Duration::from_secs(2)).await;
+    assert_eq!(running_servers(&harness, cx), 0, "no buffer is open");
+    let picker = open(&harness.workspace, cx);
+    switch_to(&picker, Tab::Types, cx);
+    type_query(&picker, "vendor", cx);
+    // The fake has not answered `initialize` yet.
+    assert_eq!(
+        rows(&picker, cx),
+        vec!["notice Starting the C# language server…"]
+    );
+
+    let server = servers.next().await.expect("the picker started a server");
+    answer_symbols(&server, fixture_symbols(), None);
+    cx.executor().advance_clock(Duration::from_secs(3));
+    cx.run_until_parked();
+    assert_eq!(running_servers(&harness, cx), 1);
+    assert_eq!(rows(&picker, cx), vec!["notice Loading the solution…"]);
+    assert_eq!(query_of(&picker, cx), "vendor");
+
+    server.notify::<ProjectInitializationComplete>(serde_json::Value::Null);
+    settle(cx);
+    assert_eq!(rows(&picker, cx), vec!["symbol VendorsController"]);
+}
+
+#[gpui::test]
+async fn the_all_tab_says_what_the_symbol_sections_wait_for(cx: &mut TestAppContext) {
+    use futures::StreamExt as _;
+    let (harness, mut servers, cx) =
+        setup_unstarted(cx, standard_tree(), Duration::from_secs(2)).await;
+    let picker = open(&harness.workspace, cx);
+    type_query(&picker, "vendor", cx);
+    assert!(
+        rows(&picker, cx).contains(&"notice Starting the C# language server…".to_string()),
+        "{:?}",
+        rows(&picker, cx)
+    );
+
+    let server = servers.next().await.expect("the picker started a server");
+    let queries = answer_symbols(&server, fixture_symbols(), None);
+    cx.executor().advance_clock(Duration::from_secs(3));
+    cx.run_until_parked();
+    assert!(rows(&picker, cx).contains(&"notice Loading the solution…".to_string()));
+    assert_eq!(
+        *queries.lock(),
+        Vec::<String>::new(),
+        "an empty answer from a server that is still loading would look final"
+    );
+
+    server.notify::<ProjectInitializationComplete>(serde_json::Value::Null);
+    settle(cx);
+    let after = rows(&picker, cx);
+    assert!(
+        after.contains(&"symbol VendorsController".to_string()),
+        "{after:?}"
+    );
+    assert!(!after.iter().any(|row| row.starts_with("notice ")));
+    assert_eq!(*queries.lock(), vec!["vendor"], "asked once, after loading");
+}
+
+#[gpui::test]
+async fn a_project_without_a_dotnet_root_starts_nothing(cx: &mut TestAppContext) {
+    let tree = json!({ "notes.txt": "plain workspace", "a.cs": FILES });
+    let (harness, mut servers, cx) = setup_unstarted(cx, tree, Duration::from_secs(2)).await;
+    let picker = open(&harness.workspace, cx);
+    switch_to(&picker, Tab::Types, cx);
+    assert_eq!(
+        rows(&picker, cx),
+        vec!["notice No language server in this project provides symbols."]
+    );
+    assert_eq!(running_servers(&harness, cx), 0);
+    assert!(servers.try_recv().is_err(), "no server was started");
+}
+
+#[gpui::test]
+async fn reopening_the_picker_does_not_start_a_second_server(cx: &mut TestAppContext) {
+    use futures::StreamExt as _;
+    let (harness, mut servers, cx) =
+        setup_unstarted(cx, standard_tree(), Duration::from_secs(2)).await;
+    open(&harness.workspace, cx);
+    let server = servers.next().await.expect("the picker started a server");
+    cx.executor().advance_clock(Duration::from_secs(3));
+    cx.run_until_parked();
+    server.notify::<ProjectInitializationComplete>(serde_json::Value::Null);
+    settle(cx);
+
+    cx.dispatch_action(SearchEverywhere);
+    cx.run_until_parked();
+    assert!(!modal_is_open(&harness, cx));
+    open(&harness.workspace, cx);
+    settle(cx);
+    assert_eq!(running_servers(&harness, cx), 1);
+    assert!(servers.try_recv().is_err(), "no second server was started");
 }

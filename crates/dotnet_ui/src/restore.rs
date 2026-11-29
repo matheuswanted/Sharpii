@@ -1,22 +1,35 @@
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
 
 use anyhow::{Result, anyhow};
-use gpui::{App, Context, Entity, Global, Subscription, WeakEntity, Window};
-use lsp::LanguageServer;
-use project::{LanguageServerLogType, Project};
+use gpui::{
+    App, AppContext as _, AsyncApp, Context, Entity, EntityId, Global, Subscription, Task,
+    WeakEntity, Window,
+};
+use language::Buffer;
+use lsp::{LanguageServer, LanguageServerId};
+use project::{LanguageServerLogType, Project, ProjectPath, lsp_store::OpenLspBufferHandle};
 use serde::{Deserialize, Serialize};
 use util::ResultExt as _;
 use workspace::{Workspace, notifications::NotificationId};
 
 use crate::{
     build_problems::{BuildTarget, ToastAction, dismiss_toast, output_for_workspace, show_toast},
+    endpoint_lsp::roslyn_server_for_worktree,
     solution_view::active_dotnet_worktree,
 };
+
+/// How long a start that was asked for may take to produce a server before the picker stops
+/// saying it is starting.
+const START_TIMEOUT: Duration = Duration::from_secs(60);
+/// Roslyn sends `workspace/projectInitializationComplete` about 3 s after it starts on a large
+/// solution. If the notification never comes (it was sent before the handler existed), the server
+/// counts as loaded after this long.
+const LOAD_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(crate) const ROSLYN_SERVER_NAME: &str = "roslyn";
 
@@ -285,6 +298,216 @@ impl Restorer {
             cx,
         );
     }
+}
+
+/// Roslyn sends this once it has loaded the solution; until then `workspace/symbol` answers with
+/// nothing.
+struct ProjectInitializationComplete;
+
+impl lsp::notification::Notification for ProjectInitializationComplete {
+    type Params = serde_json::Value;
+    const METHOD: &'static str = "workspace/projectInitializationComplete";
+}
+
+/// Starts Roslyn without an open editor, keeps the file that did it open for as long as the
+/// project lives, and knows which Roslyn servers finished loading their solution. One per
+/// project, created with its workspace.
+pub(crate) struct RoslynHost {
+    held: Option<(Entity<Buffer>, OpenLspBufferHandle)>,
+    starting: Option<Task<()>>,
+    loaded: HashSet<LanguageServerId>,
+    _subscription: Subscription,
+}
+
+#[derive(Default)]
+struct RoslynHosts(HashMap<EntityId, Entity<RoslynHost>>);
+
+impl Global for RoslynHosts {}
+
+impl RoslynHost {
+    pub(crate) fn get_or_create(project: &Entity<Project>, cx: &mut App) -> Entity<Self> {
+        let project_id = project.entity_id();
+        if let Some(existing) = cx
+            .try_global::<RoslynHosts>()
+            .and_then(|hosts| hosts.0.get(&project_id))
+        {
+            return existing.clone();
+        }
+        let host = cx.new(|cx| Self::new(project, cx));
+        cx.default_global::<RoslynHosts>()
+            .0
+            .insert(project_id, host.clone());
+        cx.observe_release(project, move |_, cx| {
+            cx.global_mut::<RoslynHosts>().0.remove(&project_id);
+        })
+        .detach();
+        host
+    }
+
+    fn new(project: &Entity<Project>, cx: &mut Context<Self>) -> Self {
+        let subscription = cx.subscribe(project, Self::on_project_event);
+        // A server that runs before the host exists sent its notification unseen.
+        let loaded = roslyn_server_ids(project.read(cx), cx).collect();
+        Self {
+            held: None,
+            starting: None,
+            loaded,
+            _subscription: subscription,
+        }
+    }
+
+    fn on_project_event(
+        &mut self,
+        project: Entity<Project>,
+        event: &project::Event,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            project::Event::LanguageServerAdded(id, name, _)
+                if name.0.as_ref() == ROSLYN_SERVER_NAME =>
+            {
+                let id = *id;
+                self.starting = None;
+                let server = project
+                    .read(cx)
+                    .lsp_store()
+                    .read(cx)
+                    .language_server_for_id(id);
+                if let Some(server) = server {
+                    let host = cx.weak_entity();
+                    server
+                        .on_notification::<ProjectInitializationComplete, _>(move |_, cx| {
+                            host.update(cx, |host, cx| host.mark_loaded(id, cx))
+                                .log_err();
+                        })
+                        .detach();
+                }
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(LOAD_TIMEOUT).await;
+                    this.update(cx, |this, cx| this.mark_loaded(id, cx))
+                        .log_err();
+                })
+                .detach();
+                cx.notify();
+            }
+            project::Event::LanguageServerRemoved(id) => {
+                self.loaded.remove(id);
+                cx.notify();
+            }
+            _ => {}
+        }
+    }
+
+    fn mark_loaded(&mut self, id: LanguageServerId, cx: &mut Context<Self>) {
+        if self.loaded.insert(id) {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn is_loaded(&self, id: LanguageServerId) -> bool {
+        self.loaded.contains(&id)
+    }
+
+    /// True from the moment a start was asked for until the server shows up or the wait ran out.
+    pub(crate) fn is_starting(&self) -> bool {
+        self.starting.is_some()
+    }
+
+    /// Starts Roslyn for the active .NET worktree when none runs for it, by opening one of its
+    /// `.cs` files. Does nothing when a start is under way, a server runs, no C# language is
+    /// registered yet, or the worktree has no `.cs` file.
+    pub(crate) fn ensure_started(&mut self, project: &Entity<Project>, cx: &mut Context<Self>) {
+        if self.starting.is_some() {
+            return;
+        }
+        let Some(worktree) = active_dotnet_worktree(project.read(cx), cx) else {
+            return;
+        };
+        let worktree_id = worktree.read(cx).id();
+        if roslyn_server_for_worktree(project.read(cx), worktree_id, cx).is_some() {
+            return;
+        }
+        let snapshot = worktree.read(cx).snapshot();
+        let Some(path) = snapshot
+            .files(false, 0)
+            .find(|entry| {
+                !entry.is_ignored
+                    && !entry.is_external
+                    && entry.path.extension() == Some("cs")
+                    && !entry
+                        .path
+                        .components()
+                        .any(|component| component == "bin" || component == "obj")
+            })
+            .map(|entry| entry.path.clone())
+        else {
+            return;
+        };
+        let project_path = ProjectPath { worktree_id, path };
+        let covered = project
+            .read(cx)
+            .absolute_path(&project_path, cx)
+            .is_some_and(|absolute| {
+                project
+                    .read(cx)
+                    .languages()
+                    .language_for_file_path(&absolute)
+                    .is_some()
+            });
+        if !covered {
+            return;
+        }
+        let start = Self::start_with_file(project, project_path, cx);
+        self.starting = Some(cx.spawn(async move |this, cx| {
+            if start.await.log_err().is_some() {
+                cx.background_executor().timer(START_TIMEOUT).await;
+                log::warn!(
+                    "dotnet: no roslyn server after {} s",
+                    START_TIMEOUT.as_secs()
+                );
+            }
+            this.update(cx, |this, cx| {
+                this.starting = None;
+                cx.notify();
+            })
+            .log_err();
+        }));
+        cx.notify();
+    }
+
+    /// Opens `path` and registers it with the language servers, which starts the ones for its
+    /// language. The buffer and its handle stay with the project's host, so the server survives
+    /// whoever asked.
+    pub(crate) fn start_with_file(
+        project: &Entity<Project>,
+        path: ProjectPath,
+        cx: &mut App,
+    ) -> Task<Result<()>> {
+        let host = Self::get_or_create(project, cx);
+        let opening = project.update(cx, |project, cx| project.open_buffer_with_lsp(path, cx));
+        cx.spawn(async move |cx| hold_opened(opening, host, cx).await)
+    }
+}
+
+async fn hold_opened(
+    opening: Task<Result<(Entity<Buffer>, OpenLspBufferHandle)>>,
+    host: Entity<RoslynHost>,
+    cx: &mut AsyncApp,
+) -> Result<()> {
+    let held = opening.await?;
+    host.update(cx, |host, _| host.held = Some(held));
+    Ok(())
+}
+
+fn roslyn_server_ids(project: &Project, cx: &App) -> impl Iterator<Item = LanguageServerId> {
+    project
+        .lsp_store()
+        .read(cx)
+        .language_server_statuses()
+        .filter(|(_, status)| status.name.0.as_ref() == ROSLYN_SERVER_NAME)
+        .map(|(id, _)| id)
+        .collect::<Vec<_>>()
+        .into_iter()
 }
 
 /// Every running server named `roslyn`.
