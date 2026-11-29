@@ -628,6 +628,25 @@ fn click_label(setup: &Setup, id: ProjectEntryId, click_count: usize, cx: &mut V
     cx.run_until_parked();
 }
 
+fn double_click_label(setup: &Setup, id: ProjectEntryId, cx: &mut VisualTestContext) {
+    let (row, _) = row_geometry(setup, id, cx);
+    let position = point(row.origin.x + row.size.width * 0.6, row.center().y);
+    cx.simulate_event(gpui::MouseDownEvent {
+        position,
+        modifiers: Modifiers::none(),
+        button: gpui::MouseButton::Left,
+        click_count: 2,
+        first_mouse: false,
+    });
+    cx.simulate_event(gpui::MouseUpEvent {
+        position,
+        modifiers: Modifiers::none(),
+        button: gpui::MouseButton::Left,
+        click_count: 2,
+    });
+    cx.run_until_parked();
+}
+
 fn click_arrow(setup: &Setup, id: ProjectEntryId, cx: &mut VisualTestContext) {
     row_geometry(setup, id, cx);
     let selector: &'static str =
@@ -2052,7 +2071,7 @@ async fn a_solution_folder_row_has_a_menu_with_the_build_actions(cx: &mut TestAp
     assert_eq!(
         selectable_entries(&setup, cx),
         6,
-        "Build, Rebuild, Clean, Restore, New Project, Add Existing Project: no Run Tests without a test project, never Debug Tests"
+        "Build, Rebuild, Clean, Restore, New Project, New Solution Folder: no Run Tests without a test project, never Debug Tests"
     );
     for (nth, action) in [
         BuildAction::Build,
@@ -2097,7 +2116,7 @@ async fn a_solution_folder_without_projects_offers_only_new_project(cx: &mut Tes
     assert_eq!(
         selectable_entries(&setup, cx),
         2,
-        "a folder with no project has nothing to build, only New Project and Add Existing Project"
+        "a folder with no project has nothing to build, only New Project and New Solution Folder"
     );
     let project = row_id(&setup.panel, "App", cx);
     deploy(&setup, project, cx);
@@ -2122,14 +2141,14 @@ async fn a_folder_with_a_test_project_offers_run_tests_and_never_debug_tests(
     assert_eq!(
         selectable_entries(&setup, cx),
         7,
-        "the group, Run Tests, New Project and Add Existing Project"
+        "the group, Run Tests, New Project and New Solution Folder"
     );
     let plain_folder = row_id(&setup.panel, "Plain", cx);
     deploy(&setup, plain_folder, cx);
     assert_eq!(
         selectable_entries(&setup, cx),
         6,
-        "the group, New Project and Add Existing Project"
+        "the group, New Project and New Solution Folder"
     );
 
     let rows = all_details(&setup.panel, cx);
@@ -2239,7 +2258,7 @@ async fn every_entry_of_the_test_project_menu_does_what_its_place_says(cx: &mut 
 }
 
 #[gpui::test]
-async fn a_project_menu_offers_adjust_namespaces_once(cx: &mut TestAppContext) {
+async fn a_project_menu_has_no_adjust_namespaces_or_remove_from_solution(cx: &mut TestAppContext) {
     let (setup, window) = open_panel(cx, &[(path!("/root"), tests_tree())]).await;
     let cx = &mut VisualTestContext::from_window(window, cx);
     choose(&setup, project_files("Sln.slnx"), cx);
@@ -2249,8 +2268,8 @@ async fn a_project_menu_offers_adjust_namespaces_once(cx: &mut TestAppContext) {
 
     assert_eq!(
         selectable_entries(&setup, cx),
-        21,
-        "the extension of the solution view no longer adds a second Adjust Namespaces: the panel's own entry is the one"
+        19,
+        "two fewer than before: Adjust Namespaces and Remove from Solution are gone"
     );
 }
 
@@ -2305,16 +2324,14 @@ async fn the_root_row_menu_offers_the_solution_actions(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-async fn a_missing_project_row_has_copy_path_open_solution_entry_and_remove(
-    cx: &mut TestAppContext,
-) {
+async fn a_missing_project_row_has_copy_path_and_open_solution_entry(cx: &mut TestAppContext) {
     let (setup, window) = open_panel(cx, &[(path!("/root"), solution_tree())]).await;
     let cx = &mut VisualTestContext::from_window(window, cx);
     choose(&setup, project_files("Sln.slnx"), cx);
     let gone = row_id(&setup.panel, "Gone", cx);
 
     deploy(&setup, gone, cx);
-    assert_eq!(selectable_entries(&setup, cx), 3);
+    assert_eq!(selectable_entries(&setup, cx), 2);
     press(&setup, 0, cx);
     let copied = cx.read_from_clipboard().and_then(|item| item.text());
     assert_eq!(copied.as_deref(), Some(path!("/root/src/Gone/Gone.csproj")));
@@ -2336,15 +2353,6 @@ async fn a_missing_project_row_has_copy_path_open_solution_entry_and_remove(
         })
     });
     assert_eq!(cursor.row, 8, "the line of the Gone project in Sln.slnx");
-
-    deploy(&setup, gone, cx);
-    press(&setup, 2, cx);
-    let prompt = cx
-        .pending_prompt()
-        .expect("Remove from Solution asks first for a missing project too");
-    assert_eq!(prompt.0, "Remove Gone from the solution?");
-    cx.simulate_prompt_answer("Cancel");
-    cx.run_until_parked();
 }
 
 #[gpui::test]
@@ -2486,14 +2494,19 @@ async fn entering_solution_mode_with_a_collapsed_root_expands_it(cx: &mut TestAp
 }
 
 #[gpui::test]
-async fn root_clicks_toggle_the_tree_in_both_modes(cx: &mut TestAppContext) {
+async fn the_solution_row_opens_its_file_on_click_and_folds_on_double_click(
+    cx: &mut TestAppContext,
+) {
     let (setup, window) = open_panel(cx, &[(path!("/root"), solution_tree())]).await;
     let cx = &mut VisualTestContext::from_window(window, cx);
     let root = entry_id(&setup, "", cx);
     choose(&setup, project_files("Sln.slnx"), cx);
+    click_label(&setup, root, 1, cx);
+    assert_eq!(active_path(&setup, cx).as_deref(), Some("Sln.slnx"));
+    assert!(is_expanded(&setup, root, cx), "the click does not fold");
     let mut seen = Vec::new();
     for _ in 0..4 {
-        click_label(&setup, root, 1, cx);
+        double_click_label(&setup, root, cx);
         seen.push((is_expanded(&setup, root, cx), rows(&setup.panel, cx).len()));
     }
     assert_eq!(
@@ -3441,41 +3454,29 @@ async fn the_dependencies_and_packages_menus_manage_packages_and_the_rest_have_n
 }
 
 #[gpui::test]
-async fn the_folder_menu_offers_add_existing_project_and_the_project_menu_asks_before_removing(
-    cx: &mut TestAppContext,
-) {
+async fn the_folder_and_root_menus_ask_for_a_new_solution_folder(cx: &mut TestAppContext) {
     let (setup, window) = open_panel(cx, &[(path!("/root"), solution_tree())]).await;
     let cx = &mut VisualTestContext::from_window(window, cx);
     choose(&setup, project_files("Sln.slnx"), cx);
+    let has_modal = |cx: &mut VisualTestContext| {
+        setup.workspace.update_in(cx, |workspace, window, cx| {
+            workspace.has_active_modal(window, cx)
+        })
+    };
 
     let folder = row_id(&setup.panel, "Apps", cx);
     deploy(&setup, folder, cx);
-    assert!(!cx.did_prompt_for_paths());
+    assert!(!has_modal(cx));
     press(&setup, 5, cx);
-    assert!(
-        cx.did_prompt_for_paths(),
-        "Add Existing Project opens the file dialog"
-    );
-    cx.simulate_path_prompt_response(|_| None);
+    assert!(has_modal(cx), "New Solution Folder asks for the name");
+    cx.dispatch_action(menu::Cancel);
     cx.run_until_parked();
+    assert!(!has_modal(cx));
 
     let root = entry_id(&setup, "", cx);
     deploy(&setup, root, cx);
     press(&setup, 7, cx);
-    assert!(cx.did_prompt_for_paths(), "the root row offers it too");
-    cx.simulate_path_prompt_response(|_| None);
-    cx.run_until_parked();
-
-    let library = row_id(&setup.panel, "Lib", cx);
-    deploy(&setup, library, cx);
-    press(&setup, 8, cx);
-    let prompt = cx
-        .pending_prompt()
-        .expect("Remove from Solution asks first");
-    assert_eq!(prompt.0, "Remove Lib from the solution?");
-    assert!(prompt.1.contains("files stay on disk"), "{}", prompt.1);
-    cx.simulate_prompt_answer("Cancel");
-    cx.run_until_parked();
+    assert!(has_modal(cx), "the root row offers it too");
 }
 
 // A project outside the opened folder. Every fixture is synthetic.
@@ -3572,21 +3573,12 @@ async fn an_outside_project_row_has_the_virtual_project_menu_and_a_normalised_to
 
     let out = row_id(&setup.panel, "Out", cx);
     deploy(&setup, out, cx);
-    // Build, Rebuild, Clean, Restore, Manage NuGet Packages, Open Project File, Remove from
-    // Solution, Reveal in Finder, Copy Path.
-    assert_eq!(selectable_entries(&setup, cx), 9);
-    press(&setup, 8, cx);
+    // Build, Rebuild, Clean, Restore, Manage NuGet Packages, Open Project File, Reveal in
+    // Finder, Copy Path.
+    assert_eq!(selectable_entries(&setup, cx), 8);
+    press(&setup, 7, cx);
     let copied = cx.read_from_clipboard().and_then(|item| item.text());
     assert_eq!(copied.as_deref(), Some(path!("/work/ext/Out/Out.csproj")));
-
-    deploy(&setup, out, cx);
-    press(&setup, 6, cx);
-    let prompt = cx
-        .pending_prompt()
-        .expect("Remove from Solution asks first");
-    assert_eq!(prompt.0, "Remove Out from the solution?");
-    cx.simulate_prompt_answer("Cancel");
-    cx.run_until_parked();
 }
 
 #[gpui::test]

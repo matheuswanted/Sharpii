@@ -133,6 +133,170 @@ impl Solution {
     }
 }
 
+/// The text of the solution file at `path` with the empty solution folder `name` added under the
+/// solution folder `parent` (names joined with `/`; `None` is the root of the solution).
+/// `new_guid` (`{…}` form) identifies the folder in a `.sln` file and is unused for `.slnx`.
+pub fn add_solution_folder(
+    path: &str,
+    text: &str,
+    parent: Option<&str>,
+    name: &str,
+    new_guid: &str,
+) -> Result<String> {
+    let name = name.trim();
+    ensure!(!name.is_empty(), "The folder needs a name.");
+    ensure!(
+        !name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|']),
+        "A folder name cannot contain / \\ : * ? \" < > |"
+    );
+    let parent_segments: Vec<&str> = parent
+        .unwrap_or_default()
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .collect();
+    let solution = Solution::parse(path, text)?;
+    let mut siblings = &solution.items;
+    for segment in &parent_segments {
+        let folder = siblings.iter().find_map(|item| match item {
+            SolutionItem::Folder(folder) if folder.name == *segment => Some(folder),
+            _ => None,
+        });
+        siblings = &folder
+            .with_context(|| format!("The solution has no folder {segment}."))?
+            .items;
+    }
+    let exists = siblings.iter().any(|item| {
+        matches!(item, SolutionItem::Folder(folder) if folder.name.eq_ignore_ascii_case(name))
+    });
+    ensure!(!exists, "A folder named {name} already exists here.");
+
+    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    if path.to_ascii_lowercase().ends_with(".slnx") {
+        add_slnx_folder(text, &parent_segments, name, newline)
+    } else {
+        add_sln_folder(text, &parent_segments, name, new_guid, newline)
+    }
+}
+
+fn add_slnx_folder(
+    text: &str,
+    parent_segments: &[&str],
+    name: &str,
+    newline: &str,
+) -> Result<String> {
+    let mut folder_path = String::from("/");
+    for segment in parent_segments.iter().chain([&name]) {
+        folder_path.push_str(segment);
+        folder_path.push('/');
+    }
+    let escaped = folder_path.replace('&', "&amp;");
+    let element = format!("  <Folder Name=\"{escaped}\" />{newline}");
+    if let Some(close) = text.rfind("</Solution>") {
+        let line_start = text[..close].rfind('\n').map_or(0, |index| index + 1);
+        let close_has_own_line = text[line_start..close].trim().is_empty();
+        let insert_at = if close_has_own_line {
+            line_start
+        } else {
+            close
+        };
+        let mut edited = String::with_capacity(text.len() + element.len());
+        edited.push_str(&text[..insert_at]);
+        if !close_has_own_line {
+            edited.push_str(newline);
+        }
+        edited.push_str(&element);
+        edited.push_str(&text[insert_at..]);
+        return Ok(edited);
+    }
+    for empty_root in ["<Solution />", "<Solution/>"] {
+        if let Some(start) = text.rfind(empty_root) {
+            return Ok(format!(
+                "{}<Solution>{newline}{element}</Solution>{}",
+                &text[..start],
+                &text[start + empty_root.len()..]
+            ));
+        }
+    }
+    bail!("The solution file has no </Solution> tag.")
+}
+
+fn add_sln_folder(
+    text: &str,
+    parent_segments: &[&str],
+    name: &str,
+    new_guid: &str,
+    newline: &str,
+) -> Result<String> {
+    let mut folders: Vec<(String, String)> = Vec::new();
+    let mut parents: HashMap<String, String> = HashMap::new();
+    let mut in_nested_projects = false;
+    let mut global_start = None;
+    let mut nested_end = None;
+    let mut global_end = None;
+    let mut offset = 0;
+    for raw_line in text.split_inclusive('\n') {
+        let line = raw_line.trim();
+        if line.starts_with("Project(") {
+            let quoted: Vec<&str> = line.split('"').skip(1).step_by(2).collect();
+            if let [type_guid, folder_name, _, guid, ..] = quoted.as_slice()
+                && type_guid.eq_ignore_ascii_case(SOLUTION_FOLDER_TYPE_GUID)
+            {
+                folders.push((guid.to_ascii_uppercase(), folder_name.to_string()));
+            }
+        } else if line == "Global" {
+            global_start.get_or_insert(offset);
+        } else if line.starts_with("GlobalSection(NestedProjects)") {
+            in_nested_projects = true;
+        } else if line == "EndGlobalSection" {
+            if in_nested_projects {
+                nested_end = Some(offset);
+            }
+            in_nested_projects = false;
+        } else if line == "EndGlobal" {
+            global_end = Some(offset);
+        } else if in_nested_projects && let Some((child, parent)) = line.split_once('=') {
+            parents.insert(
+                child.trim().to_ascii_uppercase(),
+                parent.trim().to_ascii_uppercase(),
+            );
+        }
+        offset += raw_line.len();
+    }
+
+    let mut parent_guid: Option<&str> = None;
+    for segment in parent_segments {
+        let found = folders.iter().find(|(guid, folder_name)| {
+            folder_name == segment && parents.get(guid).map(String::as_str) == parent_guid
+        });
+        let (guid, _) = found.with_context(|| format!("The solution has no folder {segment}."))?;
+        parent_guid = Some(guid);
+    }
+
+    let global_start = global_start.context("The solution file has no Global section.")?;
+    let record = format!(
+        "Project(\"{SOLUTION_FOLDER_TYPE_GUID}\") = \"{name}\", \"{name}\", \"{new_guid}\"{newline}EndProject{newline}"
+    );
+    let mut insertions = vec![(global_start, record)];
+    if let Some(parent_guid) = parent_guid {
+        let row = format!("\t\t{new_guid} = {parent_guid}{newline}");
+        match nested_end {
+            Some(nested_end) => insertions.push((nested_end, row)),
+            None => insertions.push((
+                global_end.context("The solution file has no EndGlobal line.")?,
+                format!(
+                    "\tGlobalSection(NestedProjects) = preSolution{newline}{row}\tEndGlobalSection{newline}"
+                ),
+            )),
+        }
+    }
+    insertions.sort_by_key(|(position, _)| std::cmp::Reverse(*position));
+    let mut edited = text.to_string();
+    for (position, inserted) in insertions {
+        edited.insert_str(position, &inserted);
+    }
+    Ok(edited)
+}
+
 /// The 0-based line of the first line of `text` that holds `entry_path` as a whole quoted value,
 /// once `\` is read as `/`, so that a `.slnx` attribute and a `.sln` row both match and
 /// `Ghost/Ghost.csproj` does not match a line for `MyGhost/Ghost.csproj`. `None` when no line does.
@@ -509,6 +673,75 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn add_solution_folder_writes_both_formats_at_the_root_and_nested() {
+        const GUID: &str = "{11111111-2222-3333-4444-555555555555}";
+        for (path, text) in [
+            ("Sample.slnx", GENERATED_MIGRATED_SLNX),
+            ("Sample.sln", GENERATED_SLN),
+        ] {
+            let edited = add_solution_folder(path, text, None, "Docs", GUID).unwrap();
+            let solution = Solution::parse(path, &edited).unwrap();
+            assert!(folder(&solution.items, "Docs").items.is_empty(), "{path}");
+            assert_eq!(
+                solution.projects().len(),
+                Solution::parse(path, text).unwrap().projects().len()
+            );
+
+            let edited = add_solution_folder(path, text, Some("Src/Nested"), "Deep", GUID).unwrap();
+            let solution = Solution::parse(path, &edited).unwrap();
+            let nested = folder(&folder(&solution.items, "Src").items, "Nested");
+            assert!(folder(&nested.items, "Deep").items.is_empty(), "{path}");
+
+            let duplicate = add_solution_folder(path, text, None, "src", GUID).unwrap_err();
+            assert_eq!(
+                duplicate.to_string(),
+                "A folder named src already exists here."
+            );
+            assert!(add_solution_folder(path, text, Some("Nope"), "Docs", GUID).is_err());
+            assert!(add_solution_folder(path, text, None, "a/b", GUID).is_err());
+            assert!(add_solution_folder(path, text, None, "  ", GUID).is_err());
+        }
+    }
+
+    #[test]
+    fn add_solution_folder_handles_an_empty_solution_and_a_missing_nested_section() {
+        const GUID: &str = "{11111111-2222-3333-4444-555555555555}";
+        for text in ["<Solution>\n</Solution>\n", "<Solution />\n"] {
+            let edited = add_solution_folder("Empty.slnx", text, None, "Docs", GUID).unwrap();
+            assert_eq!(
+                edited,
+                "<Solution>\n  <Folder Name=\"/Docs/\" />\n</Solution>\n"
+            );
+        }
+
+        let with_folder = add_solution_folder("Sample.sln", GENERATED_SLN, None, "Docs", GUID)
+            .unwrap()
+            .lines()
+            .filter(|line| !line.contains(" = {") || line.starts_with("Project("))
+            .collect::<Vec<_>>()
+            .join("\n")
+            .replace(
+                "\tGlobalSection(NestedProjects) = preSolution\n\tEndGlobalSection\n",
+                "",
+            );
+        assert!(!with_folder.contains("NestedProjects"));
+        let edited = add_solution_folder(
+            "Sample.sln",
+            &with_folder,
+            Some("Docs"),
+            "Deep",
+            "{99999999-2222-3333-4444-555555555555}",
+        )
+        .unwrap();
+        let solution = Solution::parse("Sample.sln", &edited).unwrap();
+        assert!(
+            folder(&folder(&solution.items, "Docs").items, "Deep")
+                .items
+                .is_empty()
+        );
     }
 
     fn folder_names(items: &[SolutionItem]) -> Vec<&str> {
