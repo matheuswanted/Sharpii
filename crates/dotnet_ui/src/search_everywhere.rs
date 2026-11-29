@@ -561,55 +561,64 @@ impl SearchEverywhereDelegate {
             .collect()
     }
 
-    // Note if you make changes to this, also change `project_symbols::ProjectSymbolsDelegate::filter`.
+    /// Ranks the symbols of the last answer against `query`. Types and the other symbols are
+    /// ranked and limited apart: a language server answers a short query with thousands of
+    /// members, and one shared limit would leave the Types tab with the few types that outrank
+    /// every method and property.
     fn filter_symbols(&mut self, query: &str, cx: &mut Context<Picker<Self>>) {
         let project = self.project.read(cx);
-        let (visible, external): (Vec<_>, Vec<_>) = self
-            .symbols
-            .iter()
-            .enumerate()
-            .map(|(id, symbol)| StringMatchCandidate::new(id, symbol.label.filter_text()))
-            .partition(|candidate| {
-                matches!(
-                    &self.symbols[candidate.id].path,
-                    lsp_store::SymbolLocation::InProject(path)
-                        if project.entry_for_path(path, cx).is_some_and(|entry| !entry.is_ignored)
-                )
-            });
-        let mut visible_matches = cx.foreground_executor().block_on(fuzzy::match_strings(
-            &visible,
-            query,
-            false,
-            true,
-            SYMBOL_LIMIT,
-            &Default::default(),
-            cx.background_executor().clone(),
-        ));
-        let mut external_matches = cx.foreground_executor().block_on(fuzzy::match_strings(
-            &external,
-            query,
-            false,
-            true,
-            SYMBOL_LIMIT - visible_matches.len().min(SYMBOL_LIMIT),
-            &Default::default(),
-            cx.background_executor().clone(),
-        ));
         let symbols = &self.symbols;
-        let by_score = |left: &StringMatch, right: &StringMatch| {
-            right.score.total_cmp(&left.score).then_with(|| {
-                symbols[left.candidate_id]
-                    .label
-                    .filter_text()
-                    .cmp(symbols[right.candidate_id].label.filter_text())
-            })
+        let is_visible = |id: usize| {
+            matches!(
+                &symbols[id].path,
+                lsp_store::SymbolLocation::InProject(path)
+                    if project.entry_for_path(path, cx).is_some_and(|entry| !entry.is_ignored)
+            )
         };
-        visible_matches.sort_unstable_by(by_score);
-        external_matches.sort_unstable_by(by_score);
+        let mut ranked: Vec<(bool, StringMatch)> = Vec::new();
+        for wanted_type in [true, false] {
+            let (visible, external): (Vec<_>, Vec<_>) = symbols
+                .iter()
+                .enumerate()
+                .filter(|(_, symbol)| is_type(symbol) == wanted_type)
+                .map(|(id, symbol)| StringMatchCandidate::new(id, symbol.label.filter_text()))
+                .partition(|candidate| is_visible(candidate.id));
+            let visible_matches = cx.foreground_executor().block_on(fuzzy::match_strings(
+                &visible,
+                query,
+                false,
+                true,
+                SYMBOL_LIMIT,
+                &Default::default(),
+                cx.background_executor().clone(),
+            ));
+            let external_matches = cx.foreground_executor().block_on(fuzzy::match_strings(
+                &external,
+                query,
+                false,
+                true,
+                SYMBOL_LIMIT - visible_matches.len().min(SYMBOL_LIMIT),
+                &Default::default(),
+                cx.background_executor().clone(),
+            ));
+            ranked.extend(visible_matches.into_iter().map(|found| (false, found)));
+            ranked.extend(external_matches.into_iter().map(|found| (true, found)));
+        }
+        ranked.sort_unstable_by(|(left_external, left), (right_external, right)| {
+            left_external
+                .cmp(right_external)
+                .then_with(|| right.score.total_cmp(&left.score))
+                .then_with(|| {
+                    symbols[left.candidate_id]
+                        .label
+                        .filter_text()
+                        .cmp(symbols[right.candidate_id].label.filter_text())
+                })
+        });
 
-        self.symbol_matches = visible_matches
+        self.symbol_matches = ranked
             .into_iter()
-            .chain(external_matches)
-            .map(|found| {
+            .map(|(_, found)| {
                 let symbol = symbols[found.candidate_id].clone();
                 let filter_start = symbol.label.filter_range.start;
                 let positions = found

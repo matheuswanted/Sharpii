@@ -897,3 +897,33 @@ async fn the_action_does_nothing_while_another_dialog_is_open(cx: &mut TestAppCo
         );
     });
 }
+
+#[gpui::test]
+async fn types_are_not_crowded_out_by_the_members_that_outrank_them(cx: &mut TestAppContext) {
+    let (mut harness, cx) = setup(cx, standard_tree(), Some(provides_symbols())).await;
+    let server = harness.server.take().expect("a server");
+    let vendors = path!("/root/Api/VendorsController.cs");
+    let mut symbols = fixture_symbols();
+    symbols.push(("VendorInviteService", lsp::SymbolKind::CLASS, vendors, 60));
+    // A short exact name outranks the longer type names; the server answers with far more of
+    // them than the list keeps.
+    symbols.extend((0..150).map(|line| ("Vendor", lsp::SymbolKind::PROPERTY, vendors, 100 + line)));
+    answer_symbols(&server, symbols, None);
+    let picker = open(&harness.workspace, cx);
+
+    switch_to(&picker, Tab::Types, cx);
+    type_query(&picker, "vendor", cx);
+    let mut found = rows(&picker, cx);
+    found.sort();
+    assert_eq!(
+        found,
+        vec!["symbol VendorInviteService", "symbol VendorsController"]
+    );
+
+    switch_to(&picker, Tab::All, cx);
+    let all = rows(&picker, cx);
+    assert!(
+        all.contains(&"symbol VendorInviteService".to_string()),
+        "{all:?}"
+    );
+}
