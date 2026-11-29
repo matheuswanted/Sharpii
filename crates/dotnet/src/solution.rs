@@ -134,7 +134,9 @@ impl Solution {
 }
 
 /// The text of the solution file at `path` with the empty solution folder `name` added under the
-/// solution folder `parent` (names joined with `/`; `None` is the root of the solution).
+/// solution folder `parent` (names joined with `/`; `None` is the root of the solution). The
+/// folder goes before the first sibling folder whose name sorts after it, else after the last
+/// sibling folder, so that folders the file keeps in order and ahead of its projects stay so.
 /// `new_guid` (`{…}` form) identifies the folder in a `.sln` file and is unused for `.slnx`.
 pub fn add_solution_folder(
     path: &str,
@@ -342,6 +344,17 @@ fn add_slnx_folder(
     }
     let escaped = folder_path.replace('&', "&amp;");
     let element = format!("  <Folder Name=\"{escaped}\" />{newline}");
+    if let Some(next) = slnx_element_after_folder(text, &folder_path)? {
+        let line_start = text[..next].rfind('\n').map_or(0, |index| index + 1);
+        if text[line_start..next].trim().is_empty() {
+            let mut edited = String::with_capacity(text.len() + element.len());
+            edited.push_str(&text[..line_start]);
+            edited.push_str(&text[line_start..next]);
+            edited.push_str(element.trim_start());
+            edited.push_str(&text[line_start..]);
+            return Ok(edited);
+        }
+    }
     if let Some(close) = text.rfind("</Solution>") {
         let line_start = text[..close].rfind('\n').map_or(0, |index| index + 1);
         let close_has_own_line = text[line_start..close].trim().is_empty();
@@ -371,6 +384,64 @@ fn add_slnx_folder(
     bail!("The solution file has no </Solution> tag.")
 }
 
+/// Where the first child of `<Solution>` starts that belongs after a folder named `folder_path`:
+/// a folder whose name sorts after it, or the first project or file.
+fn slnx_element_after_folder(text: &str, folder_path: &str) -> Result<Option<usize>> {
+    let body = strip_bom(text);
+    let offset = text.len() - body.len();
+    let wanted = folder_path.to_lowercase();
+    let mut reader = Reader::from_str(body);
+    let mut depth = 0usize;
+    loop {
+        let event_start = offset + reader.buffer_position() as usize;
+        let event = reader
+            .read_event()
+            .context("solution file is not valid XML")?;
+        let (start, opens) = match &event {
+            Event::Eof => return Ok(None),
+            Event::Start(start) => (Some(start), true),
+            Event::Empty(start) => (Some(start), false),
+            Event::End(_) => {
+                depth = depth.saturating_sub(1);
+                continue;
+            }
+            _ => continue,
+        };
+        if depth == 1
+            && let Some(start) = start
+        {
+            let belongs_after = match local_name(start).as_str() {
+                "Folder" => {
+                    let attributes = attribute_map(start)?;
+                    attribute(&attributes, "Name").is_some_and(|name| {
+                        let mut name = name.to_lowercase();
+                        if !name.ends_with('/') {
+                            name.push('/');
+                        }
+                        name > wanted
+                    })
+                }
+                "Project" | "File" => true,
+                _ => false,
+            };
+            if belongs_after {
+                return Ok(Some(event_start));
+            }
+        }
+        if opens {
+            depth += 1;
+        }
+    }
+}
+
+struct SlnRecordSpan {
+    start: usize,
+    end: usize,
+    guid: String,
+    name: String,
+    is_folder: bool,
+}
+
 fn add_sln_folder(
     text: &str,
     parent_segments: &[&str],
@@ -379,6 +450,7 @@ fn add_sln_folder(
     newline: &str,
 ) -> Result<String> {
     let mut folders: Vec<(String, String)> = Vec::new();
+    let mut records: Vec<SlnRecordSpan> = Vec::new();
     let mut parents: HashMap<String, String> = HashMap::new();
     let mut in_nested_projects = false;
     let mut global_start = None;
@@ -389,10 +461,22 @@ fn add_sln_folder(
         let line = raw_line.trim();
         if line.starts_with("Project(") {
             let quoted: Vec<&str> = line.split('"').skip(1).step_by(2).collect();
-            if let [type_guid, folder_name, _, guid, ..] = quoted.as_slice()
-                && type_guid.eq_ignore_ascii_case(SOLUTION_FOLDER_TYPE_GUID)
-            {
-                folders.push((guid.to_ascii_uppercase(), folder_name.to_string()));
+            if let [type_guid, record_name, _, guid, ..] = quoted.as_slice() {
+                let is_folder = type_guid.eq_ignore_ascii_case(SOLUTION_FOLDER_TYPE_GUID);
+                if is_folder {
+                    folders.push((guid.to_ascii_uppercase(), record_name.to_string()));
+                }
+                records.push(SlnRecordSpan {
+                    start: offset,
+                    end: offset,
+                    guid: guid.to_ascii_uppercase(),
+                    name: record_name.to_string(),
+                    is_folder,
+                });
+            }
+        } else if line == "EndProject" {
+            if let Some(record) = records.last_mut() {
+                record.end = offset + raw_line.len();
             }
         } else if line == "Global" {
             global_start.get_or_insert(offset);
@@ -427,7 +511,24 @@ fn add_sln_folder(
     let record = format!(
         "Project(\"{SOLUTION_FOLDER_TYPE_GUID}\") = \"{name}\", \"{name}\", \"{new_guid}\"{newline}EndProject{newline}"
     );
-    let mut insertions = vec![(global_start, record)];
+    let siblings: Vec<&SlnRecordSpan> = records
+        .iter()
+        .filter(|record| parents.get(&record.guid).map(String::as_str) == parent_guid)
+        .collect();
+    let lowercase_name = name.to_lowercase();
+    let record_position = siblings
+        .iter()
+        .find(|sibling| sibling.is_folder && sibling.name.to_lowercase() > lowercase_name)
+        .map(|sibling| sibling.start)
+        .or_else(|| {
+            siblings
+                .iter()
+                .rfind(|sibling| sibling.is_folder)
+                .map(|sibling| sibling.end)
+        })
+        .or_else(|| siblings.first().map(|sibling| sibling.start))
+        .unwrap_or(global_start);
+    let mut insertions = vec![(record_position, record)];
     if let Some(parent_guid) = parent_guid {
         let row = format!("\t\t{new_guid} = {parent_guid}{newline}");
         match nested_end {
@@ -836,6 +937,33 @@ mod tests {
             let edited = add_solution_folder(path, text, None, "Docs", GUID).unwrap();
             let solution = Solution::parse(path, &edited).unwrap();
             assert!(folder(&solution.items, "Docs").items.is_empty(), "{path}");
+            assert_eq!(
+                folder_names(&solution.items),
+                ["Docs", "Src", "Tests"],
+                "{path}: before the first folder that sorts after it"
+            );
+            let edited = add_solution_folder(path, text, None, "Zeta", GUID).unwrap();
+            let solution = Solution::parse(path, &edited).unwrap();
+            assert_eq!(
+                solution
+                    .items
+                    .iter()
+                    .map(|item| match item {
+                        SolutionItem::Folder(folder) => folder.name.as_str(),
+                        SolutionItem::Project(project) => project.name.as_str(),
+                        SolutionItem::File(file) => file.path.as_str(),
+                    })
+                    .collect::<Vec<_>>(),
+                ["Src", "Tests", "Zeta", "Tool"],
+                "{path}: after the last folder, before the projects"
+            );
+            let edited = add_solution_folder(path, text, Some("Src"), "Alpha", GUID).unwrap();
+            let solution = Solution::parse(path, &edited).unwrap();
+            assert_eq!(
+                folder_names(&folder(&solution.items, "Src").items),
+                ["Alpha", "Nested"],
+                "{path}"
+            );
             assert_eq!(
                 solution.projects().len(),
                 Solution::parse(path, text).unwrap().projects().len()

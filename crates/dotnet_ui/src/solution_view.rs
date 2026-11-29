@@ -2606,11 +2606,11 @@ mod tests {
                 "      Program.cs",
                 "  Solution Items",
                 "    README.md",
-                "  Gone (missing)",
                 "  Lib",
                 "    Core",
                 "      A.cs",
                 "    Greeter.cs",
+                "  Gone (missing)",
             ]
         );
         assert_eq!(
@@ -2625,13 +2625,13 @@ mod tests {
                 "      Program.cs",
                 "  Solution Items",
                 "    README.md",
-                "  Gone (missing)",
                 "  Lib",
                 "    Core",
                 "      A.cs",
                 "    Greeter.cs",
                 "    Hidden.cs (muted)",
                 "    Lib.csproj (muted)",
+                "  Gone (missing)",
             ]
         );
         for entries in [&entries, &all_entries] {
@@ -2880,7 +2880,7 @@ mod tests {
         let lib: Vec<String> = describe(&entries, &layouts)
             .into_iter()
             .skip_while(|line| line != "  Lib")
-            .take(5)
+            .take(6)
             .collect();
         assert_eq!(
             lib,
@@ -2890,6 +2890,7 @@ mod tests {
                 "    Greeter.cs",
                 "    Hidden.cs",
                 "    Lib.csproj",
+                "  Gone (missing)",
             ]
         );
 
@@ -2941,8 +2942,8 @@ mod tests {
                 "    App",
                 "  Solution Items",
                 "    README.md",
-                "  Gone (missing)",
                 "  Lib",
+                "  Gone (missing)",
             ]
         );
         assert!(later.default_expanded().is_empty());
@@ -2952,8 +2953,8 @@ mod tests {
                 "Sample  g6",
                 "  Apps",
                 "  Solution Items",
-                "  Gone (missing)",
-                "  Lib"
+                "  Lib",
+                "  Gone (missing)"
             ]
         );
         assert_eq!(
