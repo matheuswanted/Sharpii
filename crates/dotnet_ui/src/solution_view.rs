@@ -1865,6 +1865,29 @@ fn open_in_editor(
         .log_err();
 }
 
+/// The `.sln` or `.slnx` file of a root row that shows a solution.
+pub fn root_solution_file(row: &RowInfo) -> Option<&Path> {
+    match (&row.role, &row.target) {
+        (RowRole::Root { .. }, Some(BuildTarget::Solution(solution_file)))
+            if solution_file
+                .extension()
+                .is_some_and(|extension| extension == "sln" || extension == "slnx") =>
+        {
+            Some(solution_file)
+        }
+        _ => None,
+    }
+}
+
+pub fn open_solution_file(
+    workspace: &WeakEntity<Workspace>,
+    solution_file: PathBuf,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    open_in_editor(workspace, solution_file, window, cx);
+}
+
 /// Opens `solution_file` with the cursor on the line that names `entry_path`; the file just opens
 /// when no line does.
 fn open_solution_at_entry(
@@ -1962,13 +1985,10 @@ pub fn extend_row_menu(
     match (&row.role, &row.target) {
         (RowRole::Root { .. }, Some(target @ BuildTarget::Solution(solution_file))) => {
             let menu = build_menu_group(menu, target).separator();
-            let is_solution_file = solution_file
-                .extension()
-                .is_some_and(|extension| extension == "sln" || extension == "slnx");
-            if !is_solution_file {
+            if root_solution_file(row).is_none() {
                 return menu;
             }
-            let add_solution = solution_file.clone();
+            let folder_solution = solution_file.clone();
             menu.action(
                 "New Project…",
                 Box::new(crate::new_project::NewProject {
@@ -1976,10 +1996,10 @@ pub fn extend_row_menu(
                     solution_folder: None,
                 }),
             )
-            .entry("Add Existing Project…", None, move |window, cx| {
-                crate::solution_edit::add_existing_project(
+            .entry("New Solution Folder…", None, move |window, cx| {
+                crate::solution_edit::new_solution_folder(
                     workspace.clone(),
-                    add_solution.clone(),
+                    folder_solution.clone(),
                     None,
                     window,
                     cx,
@@ -2004,7 +2024,7 @@ pub fn extend_row_menu(
                 target_root_path(row.target.as_ref()),
             );
             let project_file_for_open = project_file.clone();
-            let workspace_for_open = workspace.clone();
+            let workspace_for_open = workspace;
             let menu = menu
                 .entry("Open Project File", None, move |window, cx| {
                     open_in_editor(
@@ -2021,41 +2041,10 @@ pub fn extend_row_menu(
                         package: None,
                     }),
                 );
-            remove_from_solution_entry(menu, row, project_file, workspace).separator()
+            menu.separator()
         }
         _ => menu,
     }
-}
-
-/// "Remove from Solution" for a project row that knows its solution file; the menu is returned
-/// unchanged otherwise.
-fn remove_from_solution_entry(
-    menu: ContextMenu,
-    row: &RowInfo,
-    project_file: &Path,
-    workspace: WeakEntity<Workspace>,
-) -> ContextMenu {
-    let Some(entry) = row.entry.as_ref() else {
-        return menu;
-    };
-    let solution_file = entry.solution_file.clone();
-    let project_file = project_file.to_path_buf();
-    let missing = row.state == RowState::Missing;
-    let name = row
-        .label
-        .as_ref()
-        .map_or_else(|| file_stem(&entry.path), |label| label.to_string());
-    menu.entry("Remove from Solution", None, move |window, cx| {
-        crate::solution_edit::remove_from_solution(
-            workspace.clone(),
-            solution_file.clone(),
-            project_file.clone(),
-            name.clone(),
-            missing,
-            window,
-            cx,
-        )
-    })
 }
 
 /// Whether `virtual_row_menu` adds any entry for the row: a solution folder with no project below
@@ -2080,8 +2069,7 @@ pub fn has_virtual_row_menu(row: &RowInfo) -> bool {
 /// The whole menu of a row that has no worktree entry. A solution folder: the build group, then
 /// Run Tests when a test project is below it, then New Project. A project that is only a row (its directory has no
 /// entry): the build group, the test entries, Open Project File, Reveal in Finder and Copy Path. A
-/// missing project or solution item: Copy Path and Open Solution File at This Entry, and for a
-/// project also Remove from Solution.
+/// missing project or solution item: Copy Path and Open Solution File at This Entry.
 pub fn virtual_row_menu(
     menu: ContextMenu,
     row: &RowInfo,
@@ -2089,8 +2077,7 @@ pub fn virtual_row_menu(
 ) -> ContextMenu {
     if row.state == RowState::Missing {
         let mut menu = menu;
-        let missing = missing_path(row);
-        if let Some(path) = missing.clone() {
+        if let Some(path) = missing_path(row) {
             menu = menu.entry("Copy Path", None, move |_, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(
                     path.to_string_lossy().into_owned(),
@@ -2098,7 +2085,6 @@ pub fn virtual_row_menu(
             });
         }
         if let Some(entry) = row.entry.clone() {
-            let workspace = workspace.clone();
             menu = menu.entry(
                 "Open Solution File at This Entry",
                 None,
@@ -2112,11 +2098,6 @@ pub fn virtual_row_menu(
                     )
                 },
             );
-        }
-        if matches!(row.role, RowRole::Project { .. })
-            && let Some(project_file) = missing
-        {
-            menu = remove_from_solution_entry(menu, row, &project_file, workspace);
         }
         return menu;
     }
@@ -2152,10 +2133,10 @@ pub fn virtual_row_menu(
                         }),
                     )
                     .entry(
-                        "Add Existing Project…",
+                        "New Solution Folder…",
                         None,
                         move |window, cx| {
-                            crate::solution_edit::add_existing_project(
+                            crate::solution_edit::new_solution_folder(
                                 workspace.clone(),
                                 solution_file.clone(),
                                 Some(folder.clone()),
@@ -2188,7 +2169,7 @@ pub fn virtual_row_menu(
             let open = project_file.clone();
             let reveal = project_file.clone();
             let copy = project_file.clone();
-            let workspace_for_open = workspace.clone();
+            let workspace_for_open = workspace;
             let menu = menu
                 .action(
                     "Manage NuGet Packages…",
@@ -2200,8 +2181,7 @@ pub fn virtual_row_menu(
                 .entry("Open Project File", None, move |window, cx| {
                     open_in_editor(&workspace_for_open, open.clone(), window, cx)
                 });
-            remove_from_solution_entry(menu, row, project_file, workspace)
-                .separator()
+            menu.separator()
                 .entry(
                     ui::utils::reveal_in_file_manager_label(false),
                     None,

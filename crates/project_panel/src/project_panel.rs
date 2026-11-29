@@ -1250,6 +1250,19 @@ impl ProjectPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.deploy_context_menu_for(placement, entry_id, true, window, cx);
+    }
+
+    // dotnet-fork: `on_row` is false for a right-click on the empty area below the rows, which
+    // upstream treats as the last root: the solution entries of that root are left out there.
+    fn deploy_context_menu_for(
+        &mut self,
+        placement: ContextMenuPlacement,
+        entry_id: ProjectEntryId,
+        on_row: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // dotnet-fork:
         if self.state.solution.is_virtual(entry_id) {
             return self.deploy_virtual_context_menu(placement, entry_id, window, cx);
@@ -1293,7 +1306,7 @@ impl ProjectPanel {
                 // dotnet-fork:
                 || is_project_directory;
             // dotnet-fork:
-            let solution_menu = (is_root || is_project_directory)
+            let solution_menu = (on_row && (is_root || is_project_directory))
                 .then(|| self.state.solution.root_toggle(worktree_id))
                 .flatten()
                 .and_then(|toggle| toggle.choice.filter(|_| toggle.error.is_none()))
@@ -1318,7 +1331,16 @@ impl ProjectPanel {
 
             let has_pasteable_content = self.has_pasteable_content(cx);
             // dotnet-fork:
-            let solution_row = self.state.solution.row(entry_id).cloned();
+            let solution_row = self
+                .state
+                .solution
+                .row(entry_id)
+                .filter(|_| on_row)
+                .cloned();
+            // dotnet-fork:
+            let is_solution_row = solution_row
+                .as_ref()
+                .is_some_and(|row| dotnet_ui::root_solution_file(row).is_some());
             // dotnet-fork:
             let workspace = self.workspace.clone();
             let new_type_target_dir =
@@ -1333,13 +1355,6 @@ impl ProjectPanel {
                             .unwrap_or_else(|| worktree.abs_path().to_path_buf())
                     }
                 });
-            let namespace_sync_target_path = (is_local
-                && dotnet_ui::has_dotnet_root(project, cx)
-                && (is_dir
-                    || entry.path.extension().is_some_and(|ext| {
-                        ext.eq_ignore_ascii_case("cs") || ext.eq_ignore_ascii_case("csproj")
-                    })))
-            .then(|| worktree.absolutize(&entry.path));
             let context_menu = ContextMenu::build(window, cx, |menu, _, _| {
                 let menu = menu.context(self.focus_handle.clone());
                 // dotnet-fork:
@@ -1368,10 +1383,16 @@ impl ProjectPanel {
                     } else {
                         // dotnet-fork:
                         let new_type_workspace = workspace.clone();
-                        let namespace_sync_workspace = workspace.clone();
-                        menu.action("New File", Box::new(NewFile))
-                            .action("New Folder", Box::new(NewDirectory))
-                            .when_some(new_type_target_dir.clone(), |menu, target_directory| {
+                        menu.when(!is_solution_row, |menu| {
+                            menu.action("New File", Box::new(NewFile))
+                                .action("New Folder", Box::new(NewDirectory))
+                        })
+                        .when(!on_row, |menu| {
+                            menu.action("New Solution…", Box::new(dotnet_ui::NewSolution))
+                        })
+                        .when_some(
+                            new_type_target_dir.clone().filter(|_| !is_solution_row),
+                            |menu, target_directory| {
                                 menu.entry("New C# Type…", None, move |window, cx| {
                                     new_type_workspace
                                         .update(cx, |workspace, cx| {
@@ -1384,132 +1405,120 @@ impl ProjectPanel {
                                         })
                                         .log_err();
                                 })
-                            })
-                            .when_some(namespace_sync_target_path.clone(), |menu, target_path| {
-                                menu.entry("Adjust Namespaces…", None, move |window, cx| {
-                                    dotnet_ui::adjust_namespaces_for_path(
-                                        namespace_sync_workspace.clone(),
-                                        target_path.clone(),
-                                        window,
-                                        cx,
-                                    );
-                                })
-                            })
-                            .separator()
-                            .when(is_local, |menu| {
-                                menu.action(
-                                    ui::utils::reveal_in_file_manager_label(is_remote),
-                                    Box::new(RevealInFileManager),
-                                )
-                            })
-                            .when(is_local, |menu| {
-                                menu.action("Open in Default App", Box::new(OpenWithSystem))
-                            })
-                            .action("Open in Terminal", Box::new(OpenInTerminal))
-                            .when(is_markdown, |menu| {
-                                menu.action("Open Markdown Preview", Box::new(OpenMarkdownPreview))
-                            })
-                            .when(is_svg, |menu| {
-                                menu.action("Open SVG Preview", Box::new(OpenSvgPreview))
-                            })
-                            .when(is_dir, |menu| {
-                                menu.separator()
-                                    .action("Find in Folder…", Box::new(NewSearchInDirectory))
-                            })
-                            .when(is_unfoldable, |menu| {
-                                menu.action("Unfold Directory", Box::new(UnfoldDirectory))
-                            })
-                            .when(is_foldable, |menu| {
-                                menu.action("Fold Directory", Box::new(FoldDirectory))
-                            })
-                            .when(should_show_compare, |menu| {
-                                menu.separator()
-                                    .action("Compare Marked Files", Box::new(CompareMarkedFiles))
-                            })
-                            .separator()
-                            // dotnet-fork:
-                            .when(!is_project_directory, |menu| {
-                                menu.action("Cut", Box::new(Cut))
-                                    .action("Copy", Box::new(Copy))
-                                    .action("Duplicate", Box::new(Duplicate))
-                            })
-                            .action_disabled_when(!has_pasteable_content, "Paste", Box::new(Paste))
-                            .when(!is_collab, |menu| {
-                                let can_undo = self.undo_manager.can_undo();
-                                let can_redo = self.undo_manager.can_redo();
-
-                                menu.action_disabled_when(!can_undo, "Undo", Box::new(Undo))
-                                    .action_disabled_when(!can_redo, "Redo", Box::new(Redo))
-                            })
-                            .when(is_remote, |menu| {
-                                menu.separator()
-                                    .action("Download...", Box::new(DownloadFromRemote))
-                            })
-                            .separator()
-                            .action("Copy Path", Box::new(zed_actions::workspace::CopyPath))
-                            .action(
-                                "Copy Relative Path",
-                                Box::new(zed_actions::workspace::CopyRelativePath),
+                            },
+                        )
+                        .when(!is_solution_row, |menu| menu.separator())
+                        .when(is_local, |menu| {
+                            menu.action(
+                                ui::utils::reveal_in_file_manager_label(is_remote),
+                                Box::new(RevealInFileManager),
                             )
-                            .when(has_git_repo, |menu| {
-                                menu.separator()
-                                    .when(!is_dir && self.has_git_changes(entry_id), |menu| {
-                                        menu.action(
-                                            "Restore File",
-                                            Box::new(git::RestoreFile { skip_prompt: false }),
-                                        )
-                                    })
-                                    .action("Add to .gitignore", Box::new(git::AddToGitignore))
-                                    .action(
-                                        "Add to .git/info/exclude",
-                                        Box::new(git::AddToGitInfoExclude),
+                        })
+                        .when(is_local, |menu| {
+                            menu.action("Open in Default App", Box::new(OpenWithSystem))
+                        })
+                        .action("Open in Terminal", Box::new(OpenInTerminal))
+                        .when(is_markdown, |menu| {
+                            menu.action("Open Markdown Preview", Box::new(OpenMarkdownPreview))
+                        })
+                        .when(is_svg, |menu| {
+                            menu.action("Open SVG Preview", Box::new(OpenSvgPreview))
+                        })
+                        .when(is_dir, |menu| {
+                            menu.separator()
+                                .action("Find in Folder…", Box::new(NewSearchInDirectory))
+                        })
+                        .when(is_unfoldable, |menu| {
+                            menu.action("Unfold Directory", Box::new(UnfoldDirectory))
+                        })
+                        .when(is_foldable, |menu| {
+                            menu.action("Fold Directory", Box::new(FoldDirectory))
+                        })
+                        .when(should_show_compare, |menu| {
+                            menu.separator()
+                                .action("Compare Marked Files", Box::new(CompareMarkedFiles))
+                        })
+                        .separator()
+                        // dotnet-fork:
+                        .when(!is_project_directory, |menu| {
+                            menu.action("Cut", Box::new(Cut))
+                                .action("Copy", Box::new(Copy))
+                                .action("Duplicate", Box::new(Duplicate))
+                        })
+                        .action_disabled_when(!has_pasteable_content, "Paste", Box::new(Paste))
+                        .when(!is_collab, |menu| {
+                            let can_undo = self.undo_manager.can_undo();
+                            let can_redo = self.undo_manager.can_redo();
+
+                            menu.action_disabled_when(!can_undo, "Undo", Box::new(Undo))
+                                .action_disabled_when(!can_redo, "Redo", Box::new(Redo))
+                        })
+                        .when(is_remote, |menu| {
+                            menu.separator()
+                                .action("Download...", Box::new(DownloadFromRemote))
+                        })
+                        .separator()
+                        .action("Copy Path", Box::new(zed_actions::workspace::CopyPath))
+                        .action(
+                            "Copy Relative Path",
+                            Box::new(zed_actions::workspace::CopyRelativePath),
+                        )
+                        .when(has_git_repo, |menu| {
+                            menu.separator()
+                                .when(!is_dir && self.has_git_changes(entry_id), |menu| {
+                                    menu.action(
+                                        "Restore File",
+                                        Box::new(git::RestoreFile { skip_prompt: false }),
                                     )
-                                    .when(has_history, |menu| {
-                                        menu.action("View History", Box::new(git::FileHistory))
-                                    })
-                                    .when(!is_dir, |menu| {
-                                        menu.action(
-                                            "Open File Permalink",
-                                            git::OpenFilePermalink.boxed_clone(),
-                                        )
-                                        .action(
-                                            "Copy File Permalink",
-                                            git::CopyFilePermalink.boxed_clone(),
-                                        )
-                                    })
-                            })
-                            .when(!should_hide_rename, |menu| {
-                                menu.separator().action("Rename", Box::new(Rename))
-                            })
-                            // dotnet-fork:
-                            .when(!is_root && !is_collab && !is_project_directory, |menu| {
-                                menu.action("Trash", Box::new(Trash { skip_prompt: false }))
-                            })
-                            // dotnet-fork:
-                            .when(!is_root && !is_project_directory, |menu| {
-                                menu.action("Delete", Box::new(Delete { skip_prompt: false }))
-                            })
-                            .when(!is_collab && is_root, |menu| {
-                                menu.separator()
-                                    .action(
-                                        "Add Folders to Project…",
-                                        Box::new(workspace::AddFolderToProject),
+                                })
+                                .action("Add to .gitignore", Box::new(git::AddToGitignore))
+                                .action(
+                                    "Add to .git/info/exclude",
+                                    Box::new(git::AddToGitInfoExclude),
+                                )
+                                .when(has_history, |menu| {
+                                    menu.action("View History", Box::new(git::FileHistory))
+                                })
+                                .when(!is_dir, |menu| {
+                                    menu.action(
+                                        "Open File Permalink",
+                                        git::OpenFilePermalink.boxed_clone(),
                                     )
-                                    .action("Remove from Project", Box::new(RemoveFromProject))
-                            })
-                            .when(is_dir && !is_root, |menu| {
-                                menu.separator()
-                                    .action("Expand All", Box::new(ExpandSelectedEntryAndChildren))
                                     .action(
-                                        "Collapse All",
-                                        Box::new(CollapseSelectedEntryAndChildren),
+                                        "Copy File Permalink",
+                                        git::CopyFilePermalink.boxed_clone(),
                                     )
-                            })
-                            .when(is_dir && is_root, |menu| {
-                                menu.separator()
-                                    .action("Expand All", Box::new(ExpandAllEntries))
-                                    .action("Collapse All", Box::new(CollapseAllEntries))
-                            })
+                                })
+                        })
+                        .when(!should_hide_rename, |menu| {
+                            menu.separator().action("Rename", Box::new(Rename))
+                        })
+                        // dotnet-fork:
+                        .when(!is_root && !is_collab && !is_project_directory, |menu| {
+                            menu.action("Trash", Box::new(Trash { skip_prompt: false }))
+                        })
+                        // dotnet-fork:
+                        .when(!is_root && !is_project_directory, |menu| {
+                            menu.action("Delete", Box::new(Delete { skip_prompt: false }))
+                        })
+                        .when(!is_collab && is_root, |menu| {
+                            menu.separator()
+                                .action(
+                                    "Add Folders to Project…",
+                                    Box::new(workspace::AddFolderToProject),
+                                )
+                                .action("Remove from Project", Box::new(RemoveFromProject))
+                        })
+                        .when(is_dir && !is_root, |menu| {
+                            menu.separator()
+                                .action("Expand All", Box::new(ExpandSelectedEntryAndChildren))
+                                .action("Collapse All", Box::new(CollapseSelectedEntryAndChildren))
+                        })
+                        .when(is_dir && is_root, |menu| {
+                            menu.separator()
+                                .action("Expand All", Box::new(ExpandAllEntries))
+                                .action("Collapse All", Box::new(CollapseAllEntries))
+                        })
                     }
                 })
             });
@@ -7313,6 +7322,13 @@ impl ProjectPanel {
             _ => None,
         };
         // dotnet-fork:
+        let solution_file = details
+            .solution
+            .as_ref()
+            .filter(|_| !is_sticky)
+            .and_then(dotnet_ui::root_solution_file)
+            .map(Path::to_path_buf);
+        // dotnet-fork:
         let dependency_leaf = match details.solution.as_ref().map(|row| &row.role) {
             Some(RowRole::Dependency(
                 row @ (DependencyRow::Package { .. } | DependencyRow::ProjectReference { .. }),
@@ -7695,6 +7711,26 @@ impl ProjectPanel {
                                     cx.notify();
                                 });
                             });
+                            return;
+                        }
+                        // dotnet-fork: a click on the solution row opens the solution file and a
+                        // double click folds the tree.
+                        if let Some(solution_file) =
+                            solution_file.clone().filter(|_| !event.modifiers().alt)
+                        {
+                            project_panel.selection = Some(selection);
+                            project_panel.marked_entries.push(selection);
+                            if event.click_count() > 1 {
+                                project_panel.toggle_expanded(entry_id, window, cx);
+                                return;
+                            }
+                            dotnet_ui::open_solution_file(
+                                &project_panel.workspace,
+                                solution_file,
+                                window,
+                                cx,
+                            );
+                            cx.notify();
                             return;
                         }
                         // dotnet-fork:
@@ -9451,9 +9487,11 @@ impl Render for ProjectPanel {
                                         // When deploying the context menu anywhere below the last project entry,
                                         // act as if the user clicked the root of the last worktree.
                                         if let Some(entry_id) = this.state.last_worktree_root_id {
-                                            this.deploy_context_menu(
+                                            // dotnet-fork:
+                                            this.deploy_context_menu_for(
                                                 ContextMenuPlacement::AtMouse(event.position),
                                                 entry_id,
+                                                false,
                                                 window,
                                                 cx,
                                             );
