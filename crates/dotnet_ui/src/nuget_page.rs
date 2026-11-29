@@ -80,6 +80,7 @@ const TRANSITIVE_HEADING: &str = "Transitive (vulnerable only)";
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(250);
 const MAX_SHOWN_VERSIONS: usize = 100;
 const RELOAD_DEBOUNCE: Duration = Duration::from_millis(300);
+const STALE_RESTORE_POLL: Duration = Duration::from_secs(2);
 /// Package lookups on nuget.org that run at once.
 const LOOKUPS: usize = 8;
 /// `dotnet package search` processes that run at once, for packages nuget.org does not have.
@@ -646,6 +647,7 @@ pub(crate) struct NuGetPage {
     files_fingerprint: String,
     files_task: Option<Task<()>>,
     reload_debounce: Option<Task<()>>,
+    stale_restore_poll: Option<Task<()>>,
     /// A package to select as soon as the list has it.
     pending_select: Option<String>,
     pub(crate) stages: [CheckState; 3],
@@ -802,6 +804,7 @@ impl NuGetPage {
                 files_fingerprint: String::new(),
                 files_task: None,
                 reload_debounce: None,
+                stale_restore_poll: None,
                 pending_select: package,
                 stages: [
                     CheckState::Pending,
@@ -967,6 +970,41 @@ impl NuGetPage {
             }
         }
         relevant.then_some(assets)
+    }
+
+    /// While the restore of a project is missing or stale, looks at the time of its assets file
+    /// every few seconds and reads the files again when it changes. The file is in an ignored
+    /// folder, so the worktree reports nothing when a restore outside the page writes it.
+    fn poll_stale_restores(&mut self, cx: &mut Context<Self>) {
+        let files: Vec<PathBuf> = self
+            .loaded
+            .projects
+            .iter()
+            .filter(|project| {
+                matches!(
+                    self.restore_state(project),
+                    RestoreState::Missing | RestoreState::Stale
+                )
+            })
+            .filter_map(|project| project.path.parent())
+            .map(|directory| directory.join("obj").join("project.assets.json"))
+            .collect();
+        if files.is_empty() {
+            self.stale_restore_poll = None;
+            return;
+        }
+        let fs = self.fs.clone();
+        self.stale_restore_poll = Some(cx.spawn(async move |this, cx| {
+            let seen = nuget_client::modified_times(fs.as_ref(), &files).await;
+            loop {
+                cx.background_executor().timer(STALE_RESTORE_POLL).await;
+                if nuget_client::modified_times(fs.as_ref(), &files).await != seen {
+                    this.update(cx, |this, cx| this.schedule_reload(true, cx))
+                        .log_err();
+                    return;
+                }
+            }
+        }));
     }
 
     fn schedule_reload(&mut self, force: bool, cx: &mut Context<Self>) {
@@ -3277,6 +3315,7 @@ async fn run_vulnerability_stage(
     let known = this.update(cx, |this, cx| {
         this.knowledge.assets = assets.into_iter().collect();
         this.rebuild(cx);
+        this.poll_stale_restores(cx);
         let wanted = this.vulnerability_ids();
         let known = this
             .knowledge

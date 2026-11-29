@@ -514,6 +514,17 @@ pub(crate) async fn read_assets(
     assets
 }
 
+pub(crate) async fn modified_times(
+    fs: &dyn Fs,
+    paths: &[PathBuf],
+) -> Vec<Option<std::time::SystemTime>> {
+    let mut times = Vec::with_capacity(paths.len());
+    for path in paths {
+        times.push(modified_time(fs, path).await);
+    }
+    times
+}
+
 async fn modified_time(fs: &dyn Fs, path: &Path) -> Option<std::time::SystemTime> {
     let metadata = fs.metadata(path).await.ok().flatten()?;
     Some(metadata.mtime.timestamp_for_user())
