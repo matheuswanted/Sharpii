@@ -9,12 +9,12 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, anyhow};
-use dotnet::{SolutionFormat, template_cache_path};
+use dotnet::{SolutionFormat, TemplateCategory, template_cache_path};
 use fs::{FakeFs, Fs as _};
 use futures::{StreamExt as _, channel::oneshot};
 use gpui::{
-    App, AppContext as _, Context, Entity, Focusable as _, KeyBinding, TestAppContext,
-    VisualTestContext, Window,
+    App, AppContext as _, Bounds, Context, Entity, Focusable as _, KeyBinding, TestAppContext,
+    VisualTestContext, Window, point, px, size,
 };
 use language::{FakeLspAdapter, Language, LanguageConfig, LanguageMatcher};
 use pretty_assertions::assert_eq;
@@ -26,8 +26,8 @@ use crate::{
     build_problems::output_for_workspace,
     build_problems_tests::recorded_toast,
     new_project::{
-        Entry, LanguageFilter, Mode, NewProject, NewProjectMessage, NewProjectModal,
-        NewProjectProgress, NewProjectResult, NewSolution, collapsed_preview,
+        Entry, Mode, NewProject, NewProjectMessage, NewProjectModal, NewProjectProgress,
+        NewProjectResult, NewSolution, clamp_size, collapsed_preview, dragged_size,
     },
     restore::{RestorableProjects, RestoreProjects, RestoreResult},
     test_runner::{DotnetInvocation, ProcessEvent, ProcessLauncher, RunningProcess, TestLauncher},
@@ -428,12 +428,14 @@ fn search(modal: &Entity<NewProjectModal>, text: &str, cx: &mut VisualTestContex
 
 fn choose_template(modal: &Entity<NewProjectModal>, short_name: &str, cx: &mut VisualTestContext) {
     edit(modal, cx, |modal, window, cx| {
-        let entry = modal.entry_for(short_name);
+        let group = modal.group_for(short_name);
         assert!(
-            entry.is_some(),
+            group.is_some(),
             "no template with the short name {short_name}"
         );
-        modal.select_entry(entry, window, cx);
+        if let Some(group) = group {
+            modal.choose_group(group, window, cx);
+        }
     });
 }
 
@@ -457,8 +459,18 @@ fn strings(values: &[&str]) -> Vec<String> {
     values.iter().map(ToString::to_string).collect()
 }
 
+/// The rows of the left pane.
 fn names(modal: &Entity<NewProjectModal>, cx: &mut VisualTestContext) -> Vec<String> {
     modal.read_with(cx, |modal, _| modal.entry_names())
+}
+
+/// The templates of the Template list that can be selected.
+fn templates(modal: &Entity<NewProjectModal>, cx: &mut VisualTestContext) -> Vec<String> {
+    modal.read_with(cx, |modal, _| modal.template_names())
+}
+
+fn viewport(cx: &mut VisualTestContext) -> gpui::Size<gpui::Pixels> {
+    cx.update(|window, _| window.viewport_size())
 }
 
 fn solution_row() -> NewProject {
@@ -469,7 +481,7 @@ fn solution_row() -> NewProject {
 }
 
 #[gpui::test]
-async fn the_template_list_loads_from_the_cache_and_filters_by_query_and_language(
+async fn the_categories_load_from_the_cache_and_the_template_list_follows_category_language_and_query(
     cx: &mut TestAppContext,
 ) {
     let (harness, cx) = setup(
@@ -500,39 +512,262 @@ async fn the_template_list_loads_from_the_cache_and_filters_by_query_and_languag
     );
     assert_eq!(
         names(&modal, cx),
-        strings(&[
-            "ASP.NET Core Web API",
-            "Class Library",
-            "xUnit Test Project"
-        ]),
-        "C# project templates only: no items, no solution"
+        strings(&["Class Library", "Web", "Unit Test"]),
+        "categories only, in screen order, none without a template; no items, no solution"
     );
-    modal.update_in(cx, |modal, window, cx| {
-        modal.choose_language_filter(LanguageFilter::FSharp, window, cx);
+    assert_eq!(
+        modal.read_with(cx, |modal, _| modal.selected),
+        Some(Entry::Category(TemplateCategory::Web)),
+        "the category of the first C# template of the list"
+    );
+    assert_eq!(templates(&modal, cx), strings(&["ASP.NET Core Web API"]));
+    assert_eq!(
+        modal.read_with(cx, |modal, _| modal.language_choices.clone()),
+        strings(&["C#", "F#"])
+    );
+
+    edit(&modal, cx, |modal, window, cx| {
+        modal.choose_language("F#".to_string(), window, cx);
+        modal.select_entry(
+            Some(Entry::Category(TemplateCategory::ClassLibrary)),
+            window,
+            cx,
+        );
+    });
+    assert_eq!(templates(&modal, cx), strings(&["Class Library"]));
+    assert_eq!(
+        modal.read_with(cx, |modal, _| modal.language.clone()),
+        Some("F#".to_string()),
+        "the language stays while the next category has it"
+    );
+    edit(&modal, cx, |modal, window, cx| {
+        modal.select_entry(
+            Some(Entry::Category(TemplateCategory::UnitTest)),
+            window,
+            cx,
+        );
     });
     assert_eq!(
-        names(&modal, cx),
-        strings(&["ASP.NET Core Web API", "Class Library"])
+        modal.read_with(cx, |modal, _| modal.language_choices.clone()),
+        strings(&["C#"]),
+        "only the languages of the selected category"
     );
-    modal.update_in(cx, |modal, window, cx| {
-        modal.choose_language_filter(LanguageFilter::VisualBasic, window, cx);
-    });
-    assert_eq!(names(&modal, cx), Vec::<String>::new());
-    modal.update_in(cx, |modal, window, cx| {
-        modal.choose_language_filter(LanguageFilter::All, window, cx);
-    });
-    assert_eq!(names(&modal, cx).len(), 3);
+    assert_eq!(
+        modal.read_with(cx, |modal, _| modal.language.clone()),
+        Some("C#".to_string())
+    );
+    assert_eq!(templates(&modal, cx), strings(&["xUnit Test Project"]));
 
     search(&modal, "xunit", cx);
-    assert_eq!(names(&modal, cx), strings(&["xUnit Test Project"]));
+    assert_eq!(names(&modal, cx), strings(&["Unit Test"]));
+    assert_eq!(templates(&modal, cx), strings(&["xUnit Test Project"]));
     search(&modal, "class lib", cx);
     assert_eq!(names(&modal, cx), strings(&["Class Library"]));
+    assert_eq!(templates(&modal, cx), strings(&["Class Library"]));
     search(&modal, "", cx);
+    assert_eq!(
+        names(&modal, cx),
+        strings(&["Class Library", "Web", "Unit Test"]),
+        "clearing the search brings every category back"
+    );
     choose_template(&modal, "classlib", cx);
     assert_eq!(
         modal.read_with(cx, |modal, _| modal.frameworks()),
         strings(&["net11.0", "netstandard2.1", "netstandard2.0", "net10.0"]),
         "newest first"
+    );
+}
+
+#[gpui::test]
+async fn searching_filters_the_templates_of_every_category(cx: &mut TestAppContext) {
+    let (harness, cx) = setup(
+        cx,
+        Options {
+            cache: true,
+            ..Options::default()
+        },
+    )
+    .await;
+    let modal = harness
+        .open(NewProject::default(), cx)
+        .expect("the dialog opens");
+    choose_template(&modal, "classlib", cx);
+
+    // "web" is in the name and tags of the web API and in the tags of the xUnit template.
+    search(&modal, "web", cx);
+
+    assert_eq!(names(&modal, cx), strings(&["Web", "Unit Test"]));
+    assert_eq!(
+        modal.read_with(cx, |modal, _| modal.selected),
+        Some(Entry::Category(TemplateCategory::Web)),
+        "the first category with a match is selected"
+    );
+    assert_eq!(templates(&modal, cx), strings(&["ASP.NET Core Web API"]));
+    edit(&modal, cx, |modal, window, cx| {
+        modal.select_entry(
+            Some(Entry::Category(TemplateCategory::UnitTest)),
+            window,
+            cx,
+        );
+    });
+    assert_eq!(templates(&modal, cx), strings(&["xUnit Test Project"]));
+
+    search(&modal, "no such template", cx);
+    assert_eq!(names(&modal, cx), Vec::<String>::new());
+    assert_eq!(templates(&modal, cx), Vec::<String>::new());
+    assert_eq!(modal.read_with(cx, |modal, _| modal.selected), None);
+
+    search(&modal, "", cx);
+    assert_eq!(
+        names(&modal, cx),
+        strings(&["Class Library", "Web", "Unit Test"])
+    );
+}
+
+#[gpui::test]
+async fn the_language_toggle_filters_the_template_list_and_picks_that_languages_template(
+    cx: &mut TestAppContext,
+) {
+    let (harness, cx) = setup(
+        cx,
+        Options {
+            cache: true,
+            ..Options::default()
+        },
+    )
+    .await;
+    let modal = harness.open(solution_row(), cx).expect("the dialog opens");
+    // The excerpt has one template per category; together they differ in language.
+    edit(&modal, cx, |modal, window, cx| {
+        modal.put_all_templates_in(TemplateCategory::Console, window, cx);
+    });
+    choose_template(&modal, "webapi", cx);
+    set_name(&modal, "Api", cx);
+    assert_eq!(
+        modal.read_with(cx, |modal, _| modal.language_choices.clone()),
+        strings(&["C#", "F#"])
+    );
+    assert_eq!(
+        templates(&modal, cx),
+        strings(&[
+            "ASP.NET Core Web API",
+            "Class Library",
+            "xUnit Test Project"
+        ])
+    );
+
+    edit(&modal, cx, |modal, window, cx| {
+        modal.choose_language("F#".to_string(), window, cx);
+    });
+
+    assert_eq!(
+        templates(&modal, cx),
+        strings(&["ASP.NET Core Web API", "Class Library"]),
+        "xUnit has no F# template"
+    );
+    assert_eq!(
+        modal.read_with(cx, |modal, _| modal.selected_template_name()),
+        Some("ASP.NET Core Web API".to_string())
+    );
+    let template = modal.read_with(cx, |modal, _| modal.template.clone().expect("a template"));
+    assert_eq!(template.identity, "Microsoft.Web.WebApi.FSharp.11.0");
+    let plan = modal
+        .read_with(cx, |modal, cx| modal.plan(cx))
+        .expect("a plan");
+    let arguments = plan.project.expect("a project step").arguments;
+    assert!(
+        arguments.windows(2).any(|pair| pair == ["-lang", "F#"]),
+        "{arguments:?}"
+    );
+
+    edit(&modal, cx, |modal, window, cx| {
+        modal.choose_language("C#".to_string(), window, cx);
+    });
+    assert_eq!(templates(&modal, cx).len(), 3);
+    let plan = modal
+        .read_with(cx, |modal, cx| modal.plan(cx))
+        .expect("a plan");
+    assert!(
+        !plan
+            .project
+            .expect("a project step")
+            .arguments
+            .contains(&"-lang".to_string()),
+        "C# is the default language of the template"
+    );
+}
+
+#[gpui::test]
+async fn a_template_without_the_chosen_framework_is_listed_apart_and_cannot_be_selected(
+    cx: &mut TestAppContext,
+) {
+    let (harness, cx) = setup(
+        cx,
+        Options {
+            cache: true,
+            ..Options::default()
+        },
+    )
+    .await;
+    let modal = harness.open(solution_row(), cx).expect("the dialog opens");
+    edit(&modal, cx, |modal, window, cx| {
+        modal.put_all_templates_in(TemplateCategory::Console, window, cx);
+    });
+    choose_template(&modal, "webapi", cx);
+    assert_eq!(
+        modal.read_with(cx, |modal, _| modal.frameworks()),
+        strings(&[
+            "net11.0",
+            "net9.0",
+            "netstandard2.1",
+            "netstandard2.0",
+            "net10.0"
+        ]),
+        "the frameworks of every template of the category"
+    );
+    assert_eq!(
+        modal.read_with(cx, |modal, _| modal.unsupported_template_names()),
+        Vec::<String>::new(),
+        "net11.0 is offered by all three"
+    );
+
+    // Only the 9.0 web API template offers net9.0.
+    edit(&modal, cx, |modal, window, cx| {
+        modal.choose_framework("net9.0".to_string(), window, cx);
+    });
+
+    assert_eq!(templates(&modal, cx), strings(&["ASP.NET Core Web API"]));
+    assert_eq!(
+        modal.read_with(cx, |modal, _| modal.unsupported_template_names()),
+        strings(&["Class Library", "xUnit Test Project"])
+    );
+    assert!(
+        cx.debug_bounds("new-project-template-list").is_some(),
+        "the list is drawn"
+    );
+    let unsupported = modal
+        .read_with(cx, |modal, _| modal.group_for("classlib"))
+        .expect("the class library is in the fixture");
+    edit(&modal, cx, |modal, window, cx| {
+        modal.select_template(unsupported, window, cx);
+    });
+    assert_eq!(
+        modal.read_with(cx, |modal, _| modal.selected_template_name()),
+        Some("ASP.NET Core Web API".to_string()),
+        "an unsupported row cannot be selected"
+    );
+    let template = modal.read_with(cx, |modal, _| modal.template.clone().expect("a template"));
+    assert_eq!(template.identity, "Microsoft.Web.WebApi.CSharp.9.0");
+
+    // The framework that only the class library offers moves the selection to it.
+    edit(&modal, cx, |modal, window, cx| {
+        modal.choose_framework("netstandard2.0".to_string(), window, cx);
+    });
+    assert_eq!(templates(&modal, cx), strings(&["Class Library"]));
+    assert_eq!(
+        modal.read_with(cx, |modal, _| modal.selected_template_name()),
+        Some("Class Library".to_string()),
+        "the selection moves to a template that is still supported"
     );
 }
 
@@ -568,6 +803,11 @@ async fn an_unreadable_cache_falls_back_to_dotnet_new_list_without_options(
         names(&modal, cx)
     );
     choose_template(&modal, "classlib", cx);
+    assert!(
+        templates(&modal, cx).contains(&"Class Library".to_string()),
+        "the categories come from the tags of the table: {:?}",
+        templates(&modal, cx)
+    );
     set_name(&modal, "Lib2", cx);
     modal.read_with(cx, |modal, _| {
         assert!(modal.form.shown.is_empty() && modal.form.advanced.is_empty());
@@ -1665,7 +1905,7 @@ fn tab_order(
 }
 
 #[gpui::test]
-async fn tab_cycles_search_name_location_options_advanced_restore_cancel_create(
+async fn tab_cycles_search_categories_name_location_template_options_advanced_restore_cancel_create(
     cx: &mut TestAppContext,
 ) {
     let (harness, cx) = setup(
@@ -1679,19 +1919,26 @@ async fn tab_cycles_search_name_location_options_advanced_restore_cancel_create(
     let modal = harness.open(solution_row(), cx).expect("the dialog opens");
     choose_template(&modal, "webapi", cx);
     cx.run_until_parked();
-    let (search, name, location, advanced, restore) = modal.read_with(cx, |modal, cx| {
-        (
-            modal.search.focus_handle(cx),
-            modal.name.focus_handle(cx),
-            modal.location.focus_handle(cx),
-            modal
-                .focus_handle_named("new-project-advanced")
-                .expect("the advanced header is rendered"),
-            modal
-                .focus_handle_named("new-project-restore")
-                .expect("the restore checkbox is rendered"),
-        )
-    });
+    let (search, categories, name, location, templates, advanced, restore) =
+        modal.read_with(cx, |modal, cx| {
+            (
+                modal.search.focus_handle(cx),
+                modal
+                    .focus_handle_named("new-project-categories")
+                    .expect("the category list is rendered"),
+                modal.name.focus_handle(cx),
+                modal.location.focus_handle(cx),
+                modal
+                    .focus_handle_named("new-project-templates")
+                    .expect("the template list is rendered"),
+                modal
+                    .focus_handle_named("new-project-advanced")
+                    .expect("the advanced header is rendered"),
+                modal
+                    .focus_handle_named("new-project-restore")
+                    .expect("the restore checkbox is rendered"),
+            )
+        });
     assert_eq!(
         focused_id(cx),
         Some(search.clone()),
@@ -1700,18 +1947,30 @@ async fn tab_cycles_search_name_location_options_advanced_restore_cancel_create(
 
     let order = tab_order(cx, search.clone(), "tab");
 
-    assert_eq!(order[0], name, "Tab in the search box goes to Name");
-    assert_eq!(order[1], location);
+    assert_eq!(
+        order[0], categories,
+        "Tab in the search box goes to the categories"
+    );
+    assert_eq!(order[1], name, "then the project name");
+    assert_eq!(order[2], location);
     let position = |id: &gpui::FocusHandle| {
         order
             .iter()
             .position(|candidate| candidate == id)
             .expect("a stop")
     };
-    let (advanced_at, restore_at) = (position(&advanced), position(&restore));
+    let (templates_at, advanced_at, restore_at) = (
+        position(&templates),
+        position(&advanced),
+        position(&restore),
+    );
     assert!(
-        advanced_at >= 4,
-        "Language, Framework and the shown options sit between Location and Advanced: {advanced_at}"
+        templates_at >= 5,
+        "the target framework and the two language buttons sit between the directory and the template list: {templates_at}"
+    );
+    assert!(
+        advanced_at > templates_at,
+        "the options come after the template list"
     );
     assert_eq!(
         restore_at,
@@ -1730,8 +1989,8 @@ async fn tab_cycles_search_name_location_options_advanced_restore_cancel_create(
         );
     }
     assert_eq!(
-        modal.read_with(cx, |modal, _| modal.selected),
-        modal.read_with(cx, |modal, _| modal.entry_for("webapi")),
+        modal.read_with(cx, |modal, _| modal.selected_template_name()),
+        Some("ASP.NET Core Web API".to_string()),
         "Tab did not move the template selection"
     );
 
@@ -1759,7 +2018,38 @@ async fn tab_cycles_search_name_location_options_advanced_restore_cancel_create(
 }
 
 #[gpui::test]
-async fn up_and_down_move_the_selection_from_the_search_box_and_tab_does_not(
+async fn new_solution_tabs_from_the_solution_name_to_the_project_name_to_the_directory(
+    cx: &mut TestAppContext,
+) {
+    let (harness, cx) = setup(cx, solution_mode_options(Vec::new())).await;
+    let modal = harness.open(NewSolution, cx).expect("the dialog opens");
+    choose_template(&modal, "classlib", cx);
+    cx.run_until_parked();
+    let (search, solution_name, name, location) = modal.read_with(cx, |modal, cx| {
+        (
+            modal.search.focus_handle(cx),
+            modal.solution_name.focus_handle(cx),
+            modal.name.focus_handle(cx),
+            modal.location.focus_handle(cx),
+        )
+    });
+
+    let order = tab_order(cx, search, "tab");
+
+    let position = |id: &gpui::FocusHandle| {
+        order
+            .iter()
+            .position(|candidate| candidate == id)
+            .expect("a stop")
+    };
+    assert!(
+        position(&solution_name) < position(&name) && position(&name) < position(&location),
+        "solution name (and its format), project name, then the directory"
+    );
+}
+
+#[gpui::test]
+async fn up_and_down_move_the_category_from_the_search_box_and_tab_does_not(
     cx: &mut TestAppContext,
 ) {
     let (harness, cx) = setup(
@@ -1773,21 +2063,73 @@ async fn up_and_down_move_the_selection_from_the_search_box_and_tab_does_not(
     let modal = harness.open(solution_row(), cx).expect("the dialog opens");
     let selected = |cx: &mut VisualTestContext| modal.read_with(cx, |modal, _| modal.selected);
     let entries = modal.read_with(cx, |modal, _| modal.entries.clone());
-    assert!(entries.len() >= 2);
-    let first = Some(entries[0]);
-    assert_eq!(selected(cx), first);
+    let start = entries
+        .iter()
+        .position(|entry| Some(*entry) == selected(cx))
+        .expect("a category is selected");
+    assert!(start >= 1 && start + 1 < entries.len());
+    let first = Some(entries[start]);
 
     cx.simulate_keystrokes("down");
-    assert_eq!(selected(cx), Some(entries[1]));
+    assert_eq!(selected(cx), Some(entries[start + 1]));
     cx.simulate_keystrokes("up");
     assert_eq!(selected(cx), first);
     cx.simulate_keystrokes("tab");
     assert_eq!(selected(cx), first, "Tab only moves focus");
+    cx.simulate_keystrokes("tab");
     cx.simulate_keystrokes("down");
     assert_eq!(
         selected(cx),
         first,
-        "Down in the Name field does not change the template"
+        "Down in the Name field does not change the category"
+    );
+}
+
+#[gpui::test]
+async fn up_and_down_move_within_the_focused_list(cx: &mut TestAppContext) {
+    let (harness, cx) = setup(
+        cx,
+        Options {
+            cache: true,
+            ..Options::default()
+        },
+    )
+    .await;
+    let modal = harness.open(solution_row(), cx).expect("the dialog opens");
+    edit(&modal, cx, |modal, window, cx| {
+        modal.put_all_templates_in(TemplateCategory::Console, window, cx);
+    });
+    let focus = |key: &str, cx: &mut VisualTestContext| {
+        let handle = modal
+            .read_with(cx, |modal, _| modal.focus_handle_named(key))
+            .expect("the list is rendered");
+        cx.update(|window, cx| window.focus(&handle, cx));
+        cx.run_until_parked();
+    };
+    let selected_name =
+        |cx: &mut VisualTestContext| modal.read_with(cx, |modal, _| modal.selected_template_name());
+    assert_eq!(selected_name(cx), Some("ASP.NET Core Web API".to_string()));
+
+    focus("new-project-templates", cx);
+    cx.simulate_keystrokes("down");
+    assert_eq!(selected_name(cx), Some("Class Library".to_string()));
+    cx.simulate_keystrokes("down");
+    cx.simulate_keystrokes("down");
+    assert_eq!(
+        selected_name(cx),
+        Some("xUnit Test Project".to_string()),
+        "Down stops at the last template"
+    );
+    cx.simulate_keystrokes("up");
+    assert_eq!(selected_name(cx), Some("Class Library".to_string()));
+
+    focus("new-project-categories", cx);
+    let category = modal.read_with(cx, |modal, _| modal.selected);
+    cx.simulate_keystrokes("down");
+    assert_eq!(
+        modal.read_with(cx, |modal, _| modal.selected),
+        category,
+        "the category list has the single category left"
     );
 }
 
@@ -1865,69 +2207,14 @@ async fn escape_closes_the_modal_when_no_dropdown_is_open(cx: &mut TestAppContex
     choose_template(&modal, "webapi", cx);
     let menu = modal
         .read_with(cx, |modal, _| {
-            modal.menu_handle_named("new-project-language")
+            modal.menu_handle_named("new-project-framework")
         })
-        .expect("the Language dropdown is rendered");
+        .expect("the Target framework dropdown is rendered");
     assert!(!menu.is_deployed());
 
     cx.simulate_keystrokes("escape");
 
     assert!(harness.modal(cx).is_none());
-}
-
-#[gpui::test]
-async fn the_language_filter_sets_the_language_of_the_form_and_the_command(
-    cx: &mut TestAppContext,
-) {
-    let (harness, cx) = setup(
-        cx,
-        Options {
-            cache: true,
-            ..Options::default()
-        },
-    )
-    .await;
-    let modal = harness.open(solution_row(), cx).expect("the dialog opens");
-    choose_template(&modal, "classlib", cx);
-    set_name(&modal, "Lib2", cx);
-    assert_eq!(
-        modal.read_with(cx, |modal, _| modal.language.clone()),
-        Some("C#".to_string())
-    );
-
-    edit(&modal, cx, |modal, window, cx| {
-        modal.choose_language_filter(LanguageFilter::FSharp, window, cx);
-    });
-
-    assert_eq!(
-        modal.read_with(cx, |modal, _| modal.language.clone()),
-        Some("F#".to_string()),
-        "the Language field follows the filter"
-    );
-    let plan = modal
-        .read_with(cx, |modal, cx| modal.plan(cx))
-        .expect("a plan");
-    let arguments = plan.project.expect("a project step").arguments;
-    assert!(
-        arguments.windows(2).any(|pair| pair == ["-lang", "F#"]),
-        "{arguments:?}"
-    );
-
-    edit(&modal, cx, |modal, window, cx| {
-        modal.choose_language_filter(LanguageFilter::All, window, cx);
-    });
-    assert_eq!(
-        modal.read_with(cx, |modal, _| modal.language.clone()),
-        Some("F#".to_string()),
-        "All languages leaves the language alone"
-    );
-    edit(&modal, cx, |modal, window, cx| {
-        modal.choose_language_filter(LanguageFilter::CSharp, window, cx);
-    });
-    assert_eq!(
-        modal.read_with(cx, |modal, _| modal.language.clone()),
-        Some("C#".to_string())
-    );
 }
 
 #[gpui::test]
@@ -2066,8 +2353,16 @@ fn scroll_form(modal: &Entity<NewProjectModal>, delta_y: f32, cx: &mut VisualTes
     cx.run_until_parked();
 }
 
+/// The form scrolls only when the dialog is small: the smallest it can be makes it certain.
+fn shrink_to_the_minimum(modal: &Entity<NewProjectModal>, cx: &mut VisualTestContext) {
+    let viewport = viewport(cx);
+    edit(modal, cx, |modal, _, cx| {
+        modal.resize_to(size(px(0.), px(0.)), viewport, cx);
+    });
+}
+
 #[gpui::test]
-async fn selecting_another_template_scrolls_the_form_back_to_the_top(cx: &mut TestAppContext) {
+async fn selecting_another_category_scrolls_the_form_back_to_the_top(cx: &mut TestAppContext) {
     let (harness, cx) = setup(
         cx,
         Options {
@@ -2077,10 +2372,11 @@ async fn selecting_another_template_scrolls_the_form_back_to_the_top(cx: &mut Te
     )
     .await;
     let modal = harness.open(solution_row(), cx).expect("the dialog opens");
+    shrink_to_the_minimum(&modal, cx);
     choose_template(&modal, "webapi", cx);
     assert!(
         modal.read_with(cx, |modal, _| modal.form_scroll.max_offset().y) > gpui::px(0.),
-        "the webapi form is taller than the dialog"
+        "the webapi form is taller than the smallest dialog"
     );
 
     scroll_form(&modal, -120., cx);
@@ -2109,6 +2405,7 @@ async fn tab_scrolls_the_focused_control_into_view(cx: &mut TestAppContext) {
     )
     .await;
     let modal = harness.open(solution_row(), cx).expect("the dialog opens");
+    shrink_to_the_minimum(&modal, cx);
     choose_template(&modal, "webapi", cx);
     let overflow = modal.read_with(cx, |modal, _| modal.form_scroll.max_offset().y);
     assert!(overflow > gpui::px(0.), "the form scrolls: {overflow:?}");
@@ -2141,7 +2438,9 @@ async fn tab_scrolls_the_focused_control_into_view(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn the_restore_checkbox_sits_in_the_footer_below_the_form(cx: &mut TestAppContext) {
+async fn the_restore_checkbox_and_the_preview_scroll_with_the_form_above_the_footer(
+    cx: &mut TestAppContext,
+) {
     let (harness, cx) = setup(
         cx,
         Options {
@@ -2151,16 +2450,180 @@ async fn the_restore_checkbox_sits_in_the_footer_below_the_form(cx: &mut TestApp
     )
     .await;
     let modal = harness.open(solution_row(), cx).expect("the dialog opens");
-    choose_template(&modal, "classlib", cx);
+    shrink_to_the_minimum(&modal, cx);
+    choose_template(&modal, "webapi", cx);
+
+    scroll_form(&modal, -10_000., cx);
 
     let restore = cx
-        .debug_bounds("new-project-footer-restore")
-        .expect("the footer draws the restore checkbox");
+        .debug_bounds("new-project-restore-row")
+        .expect("the form draws the restore checkbox");
     let form = modal.read_with(cx, |modal, _| modal.form_scroll.bounds());
-
     assert!(
-        restore.top() >= form.bottom(),
-        "restore {restore:?} is below the scrolling form {form:?}"
+        restore.top() >= form.top() && restore.bottom() <= form.bottom(),
+        "restore {restore:?} is inside the scrolling form {form:?}, not in the footer"
+    );
+}
+
+#[gpui::test]
+async fn empty_solution_hides_the_framework_language_template_and_options(cx: &mut TestAppContext) {
+    let (harness, cx) = setup(cx, solution_mode_options(Vec::new())).await;
+    let modal = harness.open(NewSolution, cx).expect("the dialog opens");
+
+    assert_eq!(
+        modal.read_with(cx, |modal, _| modal.selected),
+        Some(Entry::EmptySolution),
+        "New Solution starts on Empty Solution"
+    );
+    modal.read_with(cx, |modal, _| {
+        assert!(modal.template_rows.is_empty());
+        assert!(modal.language_choices.is_empty());
+        assert!(modal.framework_choices.is_empty());
+        assert_eq!(modal.language, None);
+        assert_eq!(modal.framework, None);
+        assert_eq!(modal.template, None);
+        assert!(modal.form.shown.is_empty() && modal.form.advanced.is_empty());
+        assert!(modal.menu_handle_named("new-project-framework").is_none());
+    });
+    assert!(cx.debug_bounds("new-project-template-list").is_none());
+    assert!(cx.debug_bounds("new-project-restore-row").is_none());
+
+    choose_template(&modal, "classlib", cx);
+    assert!(cx.debug_bounds("new-project-template-list").is_some());
+    assert!(cx.debug_bounds("new-project-restore-row").is_some());
+
+    choose_empty_solution(&modal, cx);
+    assert!(cx.debug_bounds("new-project-template-list").is_none());
+    assert!(cx.debug_bounds("new-project-restore-row").is_none());
+    modal.read_with(cx, |modal, _| {
+        assert!(modal.template_rows.is_empty());
+        assert_eq!(modal.template, None);
+    });
+}
+
+#[gpui::test]
+async fn the_dialog_opens_large_and_resizing_is_held_between_the_minimum_and_the_window(
+    cx: &mut TestAppContext,
+) {
+    let (harness, cx) = setup(
+        cx,
+        Options {
+            cache: true,
+            ..Options::default()
+        },
+    )
+    .await;
+    let modal = harness.open(solution_row(), cx).expect("the dialog opens");
+    let window = size(px(1600.), px(1000.));
+
+    assert_eq!(
+        modal.read_with(cx, |modal, _| modal.current_size(window)),
+        size(px(1100.), px(800.)),
+        "at most 1100 by 800"
+    );
+    let small_window = size(px(900.), px(700.));
+    assert_eq!(
+        modal.read_with(cx, |modal, _| modal.current_size(small_window)),
+        size(px(820.), px(620.)),
+        "80 px less than the window"
+    );
+
+    edit(&modal, cx, |modal, _, cx| {
+        modal.resize_to(size(px(100.), px(100.)), window, cx);
+    });
+    assert_eq!(
+        modal.read_with(cx, |modal, _| modal.current_size(window)),
+        size(px(760.), px(520.)),
+        "not below the minimum"
+    );
+    edit(&modal, cx, |modal, _, cx| {
+        modal.resize_to(size(px(5000.), px(5000.)), window, cx);
+    });
+    assert_eq!(
+        modal.read_with(cx, |modal, _| modal.current_size(window)),
+        size(px(1600.), px(920.)),
+        "not above the window; the top of the dialog is 80 px below the top of the window"
+    );
+    edit(&modal, cx, |modal, _, cx| {
+        modal.resize_to(size(px(900.), px(600.)), window, cx);
+    });
+    assert_eq!(
+        modal.read_with(cx, |modal, _| modal.current_size(window)),
+        size(px(900.), px(600.))
+    );
+    assert_eq!(
+        modal.read_with(cx, |modal, _| modal.current_size(small_window)),
+        size(px(900.), px(600.)),
+        "a window that shrinks pulls the dialog in"
+    );
+    assert_eq!(
+        modal.read_with(cx, |modal, _| modal.current_size(size(px(700.), px(500.)))),
+        size(px(700.), px(420.)),
+        "the window wins over the minimum"
+    );
+}
+
+#[gpui::test]
+async fn the_next_dialog_opens_with_the_size_of_the_last_one(cx: &mut TestAppContext) {
+    let (harness, cx) = setup(
+        cx,
+        Options {
+            cache: true,
+            ..Options::default()
+        },
+    )
+    .await;
+    let modal = harness.open(solution_row(), cx).expect("the dialog opens");
+    let window = viewport(cx);
+    edit(&modal, cx, |modal, _, cx| {
+        modal.resize_to(size(px(800.), px(560.)), window, cx);
+    });
+    cx.simulate_keystrokes("escape");
+    assert!(harness.modal(cx).is_none());
+
+    let reopened = harness.open(solution_row(), cx).expect("the dialog opens");
+
+    assert_eq!(
+        reopened.read_with(cx, |modal, _| modal.current_size(window)),
+        size(px(800.), px(560.))
+    );
+}
+
+#[test]
+fn the_requested_size_is_held_between_the_minimum_and_the_window() {
+    let window = size(px(1200.), px(900.));
+    assert_eq!(
+        clamp_size(size(px(1000.), px(700.)), window),
+        size(px(1000.), px(700.))
+    );
+    assert_eq!(
+        clamp_size(size(px(10.), px(10.)), window),
+        size(px(760.), px(520.))
+    );
+    assert_eq!(
+        clamp_size(size(px(9000.), px(9000.)), window),
+        size(px(1200.), px(820.))
+    );
+    assert_eq!(
+        clamp_size(size(px(1000.), px(700.)), size(px(600.), px(400.))),
+        size(px(600.), px(320.)),
+        "a window smaller than the minimum wins"
+    );
+}
+
+#[test]
+fn dragging_the_corner_grows_the_dialog_around_its_centre_and_down_from_its_top() {
+    // A dialog 600 wide whose top-left is (200, 80): its centre is at x = 500.
+    let bounds = Bounds::new(point(px(200.), px(80.)), size(px(600.), px(400.)));
+
+    assert_eq!(
+        dragged_size(point(px(900.), px(580.)), bounds),
+        size(px(800.), px(500.)),
+        "the right edge follows the pointer: twice the distance from the centre"
+    );
+    assert_eq!(
+        dragged_size(point(px(500.), px(80.)), bounds),
+        size(px(0.), px(0.))
     );
 }
 

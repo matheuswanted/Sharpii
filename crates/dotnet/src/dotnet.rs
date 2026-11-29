@@ -99,8 +99,8 @@ pub use scaffold::{
     render_csharp_file, sanitize_namespace_segment,
 };
 pub use solution::{
-    Solution, SolutionFile, SolutionFolder, SolutionItem, SolutionProject, entry_line,
-    find_solution_files,
+    Solution, SolutionFile, SolutionFolder, SolutionItem, SolutionProject, add_solution_folder,
+    entry_line, find_solution_files,
 };
 pub use solution_tree::{
     DependencyNode, DependencyPackage, ProjectDependencies, ProjectFilesMode, RowKey, RowState,
@@ -110,12 +110,13 @@ pub use solution_tree::{
 pub use templates::{
     NameError, NewArguments, ParameterChoice, ParameterForm, ParameterKind, SolutionAddOutcome,
     SolutionFormat, SolutionPlacement, SolutionRemoveOutcome, Template, TemplateCacheError,
-    TemplateCatalog, TemplateGroup, TemplateKind, TemplateParameter, classify_sln_add,
-    classify_sln_remove, command_path, display_path, group_templates, new_arguments,
-    new_gitignore_arguments, new_solution_arguments, parameter_label, parse_dry_run_conflicts,
-    parse_dry_run_created_paths, parse_template_cache, parse_template_table, pick_template,
-    project_file_extension, restore_arguments, sln_add_arguments, sln_remove_arguments,
-    solution_template, split_parameters, template_cache_path, validate_name,
+    TemplateCatalog, TemplateCategory, TemplateGroup, TemplateKind, TemplateParameter,
+    classify_sln_add, classify_sln_remove, command_path, display_path, group_templates,
+    new_arguments, new_gitignore_arguments, new_solution_arguments, parameter_label,
+    parse_dry_run_conflicts, parse_dry_run_created_paths, parse_template_cache,
+    parse_template_table, pick_template, project_file_extension, restore_arguments,
+    sln_add_arguments, sln_remove_arguments, solution_template, sort_languages, split_parameters,
+    template_cache_path, template_category, validate_name,
 };
 pub use test_discovery::{
     AttributeUse, MergedTest, SourceFile, SourceTest, SourceTests, TEST_ATTRIBUTES, TestLocation,
