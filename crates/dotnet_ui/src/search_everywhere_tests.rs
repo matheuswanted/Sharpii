@@ -863,3 +863,37 @@ fn every_default_keymap_binds_shift_shift_to_the_action(_cx: &mut TestAppContext
         );
     }
 }
+
+#[gpui::test]
+async fn the_action_does_nothing_while_another_dialog_is_open(cx: &mut TestAppContext) {
+    use crate::solution_edit::{NewSolutionFolderModal, new_solution_folder};
+
+    let (harness, cx) = setup(cx, standard_tree(), None).await;
+    let weak_workspace = harness.workspace.downgrade();
+    cx.update(|window, cx| {
+        new_solution_folder(
+            weak_workspace,
+            std::path::PathBuf::from("/root/Demo.slnx"),
+            None,
+            window,
+            cx,
+        )
+    });
+    cx.run_until_parked();
+
+    cx.dispatch_action(SearchEverywhere);
+    cx.run_until_parked();
+
+    harness.workspace.update(cx, |workspace, cx| {
+        assert!(
+            workspace
+                .active_modal::<NewSolutionFolderModal>(cx)
+                .is_some()
+        );
+        assert!(
+            workspace
+                .active_modal::<SearchEverywhereModal>(cx)
+                .is_none()
+        );
+    });
+}

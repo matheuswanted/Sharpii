@@ -60,6 +60,14 @@ pub fn init(cx: &mut App) {
     cx.observe_new(|workspace: &mut Workspace, _, _cx| {
         let held_index: Rc<RefCell<Option<Entity<EndpointIndex>>>> = Rc::new(RefCell::new(None));
         workspace.register_action(move |workspace, _: &SearchEverywhere, window, cx| {
+            // Another dialog keeps what was typed into it: a double Shift there opens nothing.
+            if workspace.has_active_modal(window, cx)
+                && workspace
+                    .active_modal::<SearchEverywhereModal>(cx)
+                    .is_none()
+            {
+                return;
+            }
             let project = workspace.project().clone();
             let index = has_dotnet_root(project.read(cx), cx).then(|| {
                 held_index
