@@ -484,18 +484,23 @@ impl RoslynHost {
         cx: &mut App,
     ) -> Task<Result<()>> {
         let host = Self::get_or_create(project, cx);
-        let opening = project.update(cx, |project, cx| project.open_buffer_with_lsp(path, cx));
-        cx.spawn(async move |cx| hold_opened(opening, host, cx).await)
+        let opening = project.update(cx, |project, cx| project.open_buffer(path, cx));
+        let project = project.clone();
+        cx.spawn(async move |cx| hold_opened(opening, project, host, cx).await)
     }
 }
 
 async fn hold_opened(
-    opening: Task<Result<(Entity<Buffer>, OpenLspBufferHandle)>>,
+    opening: Task<Result<Entity<Buffer>>>,
+    project: Entity<Project>,
     host: Entity<RoslynHost>,
     cx: &mut AsyncApp,
 ) -> Result<()> {
-    let held = opening.await?;
-    host.update(cx, |host, _| host.held = Some(held));
+    let buffer = opening.await?;
+    let handle = project.update(cx, |project, cx| {
+        project.register_buffer_with_language_servers(&buffer, cx)
+    });
+    host.update(cx, |host, _| host.held = Some((buffer, handle)));
     Ok(())
 }
 
