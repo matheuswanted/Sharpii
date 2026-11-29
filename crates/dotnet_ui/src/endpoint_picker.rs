@@ -2,11 +2,11 @@ use std::{cell::RefCell, collections::HashSet, rc::Rc, sync::Arc};
 
 use dotnet::{EndpointQuery, browse, match_urls};
 use gpui::{
-    App, Context, DismissEvent, Entity, SharedString, Subscription, Task, TaskExt as _, WeakEntity,
-    Window, actions, rems,
+    App, BackgroundExecutor, Context, DismissEvent, Entity, SharedString, Subscription, Task,
+    TaskExt as _, WeakEntity, Window, actions, rems,
 };
 use picker::{Picker, PickerDelegate};
-use project::Project;
+use project::{Project, WorktreeId};
 use text::PointUtf16;
 use ui::{HighlightedLabel, ListItem, ListItemSpacing, prelude::*};
 use util::ResultExt as _;
@@ -76,6 +76,7 @@ pub(crate) struct EndpointPickerDelegate {
     project_subscription: Option<Subscription>,
 }
 
+#[derive(Clone)]
 pub(crate) struct EndpointMatch {
     /// Index into `snapshot.endpoints`.
     pub(crate) endpoint: usize,
@@ -131,14 +132,10 @@ impl PickerDelegate for EndpointPickerDelegate {
     }
 
     fn no_matches_text(&self, _window: &mut Window, cx: &mut App) -> Option<SharedString> {
-        Some(match self.index.read(cx).status() {
-            IndexStatus::NotDotnet => "No .NET code found in this project.".into(),
-            IndexStatus::Indexing => "Indexing endpoints...".into(),
-            IndexStatus::Ready if self.snapshot.endpoints.is_empty() => {
-                "No endpoints found.".into()
-            }
-            IndexStatus::Ready => "No matching endpoints.".into(),
-        })
+        Some(endpoint_empty_text(
+            self.index.read(cx).status(),
+            &self.snapshot,
+        ))
     }
 
     fn update_matches(
@@ -148,99 +145,19 @@ impl PickerDelegate for EndpointPickerDelegate {
         cx: &mut Context<Picker<Self>>,
     ) -> Task<()> {
         let snapshot = self.index.read(cx).snapshot();
-        let active_worktree_id = active_dotnet_worktree(self.project.read(cx), cx)
-            .map(|worktree| worktree.read(cx).id());
-        let in_active_worktree = move |snap: &EndpointSnapshot, endpoint_index: usize| {
-            active_worktree_id.is_none_or(|id| {
-                snap.origins
-                    .get(endpoint_index)
-                    .is_some_and(|origin| origin.worktree_id == id)
-            })
-        };
+        let active_worktree_id = active_worktree_filter(self.project.read(cx), cx);
         let parsed = EndpointQuery::parse(&query);
         if parsed.browses() {
-            let matches = browse(&parsed, &snapshot.endpoints)
-                .into_iter()
-                .filter(|&endpoint| in_active_worktree(&snapshot, endpoint))
-                .map(|endpoint| EndpointMatch {
-                    endpoint,
-                    positions: Vec::new(),
-                })
-                .collect();
+            self.matches = browse_endpoints(&parsed, &snapshot, active_worktree_id);
             self.snapshot = snapshot;
-            self.matches = matches;
             self.selected_index = 0;
             return Task::ready(());
         }
 
         let executor = cx.background_executor().clone();
         cx.spawn_in(window, async move |this, cx| {
-            let urls = executor
-                .spawn({
-                    let snapshot = snapshot.clone();
-                    let parsed = parsed.clone();
-                    async move { match_urls(&parsed, &snapshot.endpoints) }
-                })
-                .await;
-            // The result cap is the candidate count: the verb filter runs after the cap, so a
-            // smaller cap could drop every row of the wanted verb.
-            let fuzzy_matches = if parsed.text().is_empty() {
-                Vec::new()
-            } else {
-                fuzzy::match_strings(
-                    &snapshot.candidates,
-                    parsed.text(),
-                    false,
-                    true,
-                    snapshot.candidates.len(),
-                    &Default::default(),
-                    executor.clone(),
-                )
-                .await
-            };
-
-            let urls: Vec<_> = urls
-                .into_iter()
-                .filter(|found| in_active_worktree(&snapshot, found.index))
-                .collect();
-            let already_listed: HashSet<usize> = urls.iter().map(|found| found.index).collect();
-            let mut fuzzy_matches: Vec<_> = fuzzy_matches
-                .into_iter()
-                .filter(|found| {
-                    !already_listed.contains(&found.candidate_id)
-                        && in_active_worktree(&snapshot, found.candidate_id)
-                        && snapshot
-                            .endpoints
-                            .get(found.candidate_id)
-                            .is_some_and(|indexed| parsed.allows(&indexed.endpoint))
-                })
-                .collect();
-            fuzzy_matches.sort_by(|left, right| {
-                let key = |found: &fuzzy::StringMatch| {
-                    snapshot.endpoints.get(found.candidate_id).map(|indexed| {
-                        (
-                            indexed.endpoint.route_template.to_ascii_lowercase(),
-                            indexed.verb_rank(),
-                        )
-                    })
-                };
-                right
-                    .score
-                    .total_cmp(&left.score)
-                    .then_with(|| key(left).cmp(&key(right)))
-            });
-
-            let matches: Vec<EndpointMatch> = urls
-                .into_iter()
-                .map(|found| EndpointMatch {
-                    endpoint: found.index,
-                    positions: Vec::new(),
-                })
-                .chain(fuzzy_matches.into_iter().map(|found| EndpointMatch {
-                    endpoint: found.candidate_id,
-                    positions: found.positions,
-                }))
-                .collect();
+            let matches =
+                search_endpoints(parsed, snapshot.clone(), active_worktree_id, executor).await;
             this.update_in(cx, |this, _, cx| {
                 let delegate = &mut this.delegate;
                 delegate.snapshot = snapshot;
@@ -256,23 +173,14 @@ impl PickerDelegate for EndpointPickerDelegate {
         let Some(found) = self.matches.get(self.selected_index) else {
             return;
         };
-        let (Some(indexed), Some(origin)) = (
-            self.snapshot.endpoints.get(found.endpoint),
-            self.snapshot.origins.get(found.endpoint),
-        ) else {
-            return;
-        };
-        let Some(worktree) = self
-            .project
-            .read(cx)
-            .worktree_for_id(origin.worktree_id, cx)
-        else {
-            return;
-        };
-        let absolute = worktree.read(cx).abs_path().join(&indexed.file);
-        let position = PointUtf16::new(indexed.endpoint.line.saturating_sub(1), 0);
-        open_location(self.workspace.clone(), absolute, Some(position), window, cx)
-            .detach_and_log_err(cx);
+        open_endpoint(
+            &self.workspace,
+            &self.project,
+            &self.snapshot,
+            found,
+            window,
+            cx,
+        );
         cx.emit(DismissEvent);
     }
 
@@ -285,70 +193,230 @@ impl PickerDelegate for EndpointPickerDelegate {
         _window: &mut Window,
         _cx: &mut Context<Picker<Self>>,
     ) -> Option<Self::ListItem> {
-        let found = self.matches.get(ix)?;
-        let indexed = self.snapshot.endpoints.get(found.endpoint)?;
-        let origin = self.snapshot.origins.get(found.endpoint)?;
-        let endpoint = &indexed.endpoint;
-
-        let route = if endpoint.unresolved {
-            let label = if endpoint.route_template.is_empty() {
-                "route not resolved".to_string()
-            } else {
-                format!("…/{} (prefix unresolved)", endpoint.route_template)
-            };
-            Label::new(label).color(Color::Muted).into_any_element()
-        } else {
-            HighlightedLabel::new(
-                format!("/{}", endpoint.route_template),
-                found.positions.clone(),
-            )
-            .into_any_element()
-        };
-
-        let handler = if !endpoint.controller.is_empty() {
-            format!("{}.{}", endpoint.controller, endpoint.action)
-        } else if !endpoint.action.is_empty() {
-            endpoint.action.clone()
-        } else {
-            indexed
-                .file
-                .rsplit('/')
-                .next()
-                .unwrap_or(&indexed.file)
-                .to_string()
-        };
-        let details = if origin.project.is_empty() {
-            handler
-        } else {
-            format!("{handler}  -  {}", origin.project)
-        };
-
-        Some(
-            ListItem::new(ix)
-                .inset(true)
-                .spacing(ListItemSpacing::Sparse)
-                .toggle_state(selected)
-                .child(
-                    v_flex()
-                        .child(
-                            h_flex()
-                                .child(
-                                    div().w(rems(4.)).child(
-                                        Label::new(endpoint.verb.clone())
-                                            .size(LabelSize::Small)
-                                            .color(Color::Accent),
-                                    ),
-                                )
-                                .child(route),
-                        )
-                        .child(
-                            h_flex().child(div().w(rems(4.))).child(
-                                Label::new(details)
-                                    .size(LabelSize::Small)
-                                    .color(Color::Muted),
-                            ),
-                        ),
-                ),
-        )
+        endpoint_row(ix, selected, self.matches.get(ix)?, &self.snapshot)
     }
+}
+
+/// The worktree whose endpoints are listed: the active .NET folder, or every folder when none is.
+pub(crate) fn active_worktree_filter(project: &Project, cx: &App) -> Option<WorktreeId> {
+    active_dotnet_worktree(project, cx).map(|worktree| worktree.read(cx).id())
+}
+
+fn in_worktree(snapshot: &EndpointSnapshot, endpoint: usize, worktree: Option<WorktreeId>) -> bool {
+    worktree.is_none_or(|id| {
+        snapshot
+            .origins
+            .get(endpoint)
+            .is_some_and(|origin| origin.worktree_id == id)
+    })
+}
+
+/// Every endpoint a query without text lists (all of them, or those of one verb).
+pub(crate) fn browse_endpoints(
+    parsed: &EndpointQuery,
+    snapshot: &EndpointSnapshot,
+    worktree: Option<WorktreeId>,
+) -> Vec<EndpointMatch> {
+    browse(parsed, &snapshot.endpoints)
+        .into_iter()
+        .filter(|&endpoint| in_worktree(snapshot, endpoint, worktree))
+        .map(|endpoint| EndpointMatch {
+            endpoint,
+            positions: Vec::new(),
+        })
+        .collect()
+}
+
+/// URL matches first, then fuzzy matches on the route template.
+pub(crate) async fn search_endpoints(
+    parsed: EndpointQuery,
+    snapshot: Arc<EndpointSnapshot>,
+    worktree: Option<WorktreeId>,
+    executor: BackgroundExecutor,
+) -> Vec<EndpointMatch> {
+    let urls = executor
+        .spawn({
+            let snapshot = snapshot.clone();
+            let parsed = parsed.clone();
+            async move { match_urls(&parsed, &snapshot.endpoints) }
+        })
+        .await;
+    // The result cap is the candidate count: the verb filter runs after the cap, so a
+    // smaller cap could drop every row of the wanted verb.
+    let fuzzy_matches = if parsed.text().is_empty() {
+        Vec::new()
+    } else {
+        fuzzy::match_strings(
+            &snapshot.candidates,
+            parsed.text(),
+            false,
+            true,
+            snapshot.candidates.len(),
+            &Default::default(),
+            executor,
+        )
+        .await
+    };
+
+    let urls: Vec<_> = urls
+        .into_iter()
+        .filter(|found| in_worktree(&snapshot, found.index, worktree))
+        .collect();
+    let already_listed: HashSet<usize> = urls.iter().map(|found| found.index).collect();
+    let mut fuzzy_matches: Vec<_> = fuzzy_matches
+        .into_iter()
+        .filter(|found| {
+            !already_listed.contains(&found.candidate_id)
+                && in_worktree(&snapshot, found.candidate_id, worktree)
+                && snapshot
+                    .endpoints
+                    .get(found.candidate_id)
+                    .is_some_and(|indexed| parsed.allows(&indexed.endpoint))
+        })
+        .collect();
+    fuzzy_matches.sort_by(|left, right| {
+        let key = |found: &fuzzy::StringMatch| {
+            snapshot.endpoints.get(found.candidate_id).map(|indexed| {
+                (
+                    indexed.endpoint.route_template.to_ascii_lowercase(),
+                    indexed.verb_rank(),
+                )
+            })
+        };
+        right
+            .score
+            .total_cmp(&left.score)
+            .then_with(|| key(left).cmp(&key(right)))
+    });
+
+    urls.into_iter()
+        .map(|found| EndpointMatch {
+            endpoint: found.index,
+            positions: Vec::new(),
+        })
+        .chain(fuzzy_matches.into_iter().map(|found| EndpointMatch {
+            endpoint: found.candidate_id,
+            positions: found.positions,
+        }))
+        .collect()
+}
+
+pub(crate) fn endpoint_empty_text(
+    status: IndexStatus,
+    snapshot: &EndpointSnapshot,
+) -> SharedString {
+    match status {
+        IndexStatus::NotDotnet => "No .NET code found in this project.".into(),
+        IndexStatus::Indexing => "Indexing endpoints...".into(),
+        IndexStatus::Ready if snapshot.endpoints.is_empty() => "No endpoints found.".into(),
+        IndexStatus::Ready => "No matching endpoints.".into(),
+    }
+}
+
+/// Opens the file of `found` at the line of its action.
+pub(crate) fn open_endpoint<D: PickerDelegate>(
+    workspace: &WeakEntity<Workspace>,
+    project: &Entity<Project>,
+    snapshot: &EndpointSnapshot,
+    found: &EndpointMatch,
+    window: &mut Window,
+    cx: &mut Context<Picker<D>>,
+) {
+    let (Some(indexed), Some(origin)) = (
+        snapshot.endpoints.get(found.endpoint),
+        snapshot.origins.get(found.endpoint),
+    ) else {
+        return;
+    };
+    let Some(worktree) = project.read(cx).worktree_for_id(origin.worktree_id, cx) else {
+        return;
+    };
+    let absolute = worktree.read(cx).abs_path().join(&indexed.file);
+    let position = PointUtf16::new(indexed.endpoint.line.saturating_sub(1), 0);
+    open_location(workspace.clone(), absolute, Some(position), window, cx).detach_and_log_err(cx);
+}
+
+/// The file an endpoint is defined in, for previews.
+pub(crate) fn endpoint_path(
+    project: &Entity<Project>,
+    snapshot: &EndpointSnapshot,
+    found: &EndpointMatch,
+    cx: &App,
+) -> Option<std::path::PathBuf> {
+    let indexed = snapshot.endpoints.get(found.endpoint)?;
+    let origin = snapshot.origins.get(found.endpoint)?;
+    let worktree = project.read(cx).worktree_for_id(origin.worktree_id, cx)?;
+    Some(worktree.read(cx).abs_path().join(&indexed.file))
+}
+
+pub(crate) fn endpoint_row(
+    ix: usize,
+    selected: bool,
+    found: &EndpointMatch,
+    snapshot: &EndpointSnapshot,
+) -> Option<ListItem> {
+    let indexed = snapshot.endpoints.get(found.endpoint)?;
+    let origin = snapshot.origins.get(found.endpoint)?;
+    let endpoint = &indexed.endpoint;
+
+    let route = if endpoint.unresolved {
+        let label = if endpoint.route_template.is_empty() {
+            "route not resolved".to_string()
+        } else {
+            format!("…/{} (prefix unresolved)", endpoint.route_template)
+        };
+        Label::new(label).color(Color::Muted).into_any_element()
+    } else {
+        HighlightedLabel::new(
+            format!("/{}", endpoint.route_template),
+            found.positions.clone(),
+        )
+        .into_any_element()
+    };
+
+    let handler = if !endpoint.controller.is_empty() {
+        format!("{}.{}", endpoint.controller, endpoint.action)
+    } else if !endpoint.action.is_empty() {
+        endpoint.action.clone()
+    } else {
+        indexed
+            .file
+            .rsplit('/')
+            .next()
+            .unwrap_or(&indexed.file)
+            .to_string()
+    };
+    let details = if origin.project.is_empty() {
+        handler
+    } else {
+        format!("{handler}  -  {}", origin.project)
+    };
+
+    Some(
+        ListItem::new(ix)
+            .inset(true)
+            .spacing(ListItemSpacing::Sparse)
+            .toggle_state(selected)
+            .child(
+                v_flex()
+                    .child(
+                        h_flex()
+                            .child(
+                                div().w(rems(4.)).child(
+                                    Label::new(endpoint.verb.clone())
+                                        .size(LabelSize::Small)
+                                        .color(Color::Accent),
+                                ),
+                            )
+                            .child(route),
+                    )
+                    .child(
+                        h_flex().child(div().w(rems(4.))).child(
+                            Label::new(details)
+                                .size(LabelSize::Small)
+                                .color(Color::Muted),
+                        ),
+                    ),
+            ),
+    )
 }
