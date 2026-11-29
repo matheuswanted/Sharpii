@@ -30,6 +30,9 @@ mod restore;
 #[cfg(test)]
 mod restore_tests;
 mod result_pane;
+mod search_everywhere;
+#[cfg(test)]
+mod search_everywhere_tests;
 mod snippets;
 mod solution_edit;
 #[cfg(test)]
@@ -54,6 +57,7 @@ pub fn init(cx: &mut App) {
     test_panel::init(cx);
     endpoint_links::init(cx);
     endpoint_picker::init(cx);
+    search_everywhere::init(cx);
     build_problems::init(cx);
     build_problems_panel::init(cx);
     migrations::init(cx);
