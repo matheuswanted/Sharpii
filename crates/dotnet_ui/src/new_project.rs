@@ -8,27 +8,27 @@ use anyhow::{Context as _, Result, anyhow};
 use collections::HashMap;
 use dotnet::{
     NewArguments, ParameterForm, ParameterKind, SolutionAddOutcome, SolutionFormat,
-    SolutionPlacement, Template, TemplateGroup, TemplateKind, TemplateParameter, classify_sln_add,
-    command_line, command_path, display_path, effective_solution, group_templates, new_arguments,
-    new_gitignore_arguments, new_solution_arguments, parameter_label, parse_template_cache,
-    parse_template_table, pick_template, project_file_extension, restore_arguments,
-    sln_add_arguments, split_parameters, template_cache_path, validate_name,
+    SolutionPlacement, Template, TemplateCategory, TemplateGroup, TemplateKind, TemplateParameter,
+    classify_sln_add, command_line, command_path, display_path, effective_solution,
+    group_templates, new_arguments, new_gitignore_arguments, new_solution_arguments,
+    parameter_label, parse_template_cache, parse_template_table, pick_template,
+    project_file_extension, restore_arguments, sln_add_arguments, sort_languages, split_parameters,
+    template_cache_path, template_category, validate_name,
 };
 use fs::Fs;
 use futures::{StreamExt as _, channel::mpsc::UnboundedSender, future::Shared};
 use gpui::{
-    Action as _, App, AppContext as _, AsyncWindowContext, Context, DismissEvent, Div, Entity,
-    EventEmitter, FocusHandle, Focusable, IntoElement, KeystrokeEvent, PromptLevel, ScrollHandle,
-    SharedString, Stateful, Subscription, Task, UniformListScrollHandle, WeakEntity, Window,
-    actions, px, rems, transparent_black, uniform_list,
+    Action as _, App, AppContext as _, AsyncWindowContext, Bounds, Context, DismissEvent, Div,
+    DragMoveEvent, Entity, EventEmitter, FocusHandle, Focusable, Global, IntoElement,
+    KeystrokeEvent, MouseButton, Pixels, Point, PromptLevel, ScrollHandle, SharedString, Size,
+    Stateful, Subscription, Task, WeakEntity, Window, actions, px, rems, size, transparent_black,
 };
 use project::Project;
 use serde::Deserialize;
 use ui::{
     Button, ButtonSize, ButtonStyle, Checkbox, ContextMenu, ContextMenuEntry, Disclosure,
-    DocumentationSide, DropdownMenu, DropdownStyle, IconButton, IconPosition, ListItem,
-    ListItemSpacing, PopoverMenuHandle, ScrollAxes, Scrollbars, Tooltip, WithScrollbar as _,
-    prelude::*,
+    DocumentationSide, DropdownMenu, DropdownStyle, IconButton, IconPosition, PopoverMenuHandle,
+    ScrollAxes, Scrollbars, Tooltip, WithScrollbar as _, prelude::*,
 };
 use ui_input::{ErasedEditorEvent, InputField};
 use util::ResultExt as _;
@@ -81,18 +81,25 @@ const SHORT_DESCRIPTION: usize = 80;
 const BUTTON_CANCEL: &str = "new-project-cancel";
 const BUTTON_CREATE: &str = "new-project-create";
 
-/// Tab order, top to bottom as drawn. The solution fields come before the project name in New
-/// Solution mode, which draws them in that order.
+const BUTTON_CATEGORIES: &str = "new-project-categories";
+const BUTTON_TEMPLATES: &str = "new-project-templates";
+
+/// Tab order, top to bottom as drawn: the search box, the category list, the form, the footer.
+/// New Solution draws the solution name (with the format to its right), the project name, the
+/// directory and the two checkboxes; New Project draws the project name and the directory.
 const TAB_SEARCH: isize = 1;
-const TAB_FIRST_FIELD: isize = 2;
-const TAB_LOCATION: isize = 3;
+const TAB_CATEGORIES: isize = 2;
+const TAB_FIRST_FIELD: isize = 3;
 const TAB_FORMAT: isize = 4;
-const TAB_SAME_DIRECTORY: isize = 5;
-const TAB_GIT: isize = 6;
-const TAB_SOLUTION_PROJECT_NAME: isize = 7;
-const TAB_LANGUAGE: isize = 10;
-const TAB_FRAMEWORK: isize = 11;
-const TAB_PARAMETERS: isize = 20;
+const TAB_SOLUTION_PROJECT_NAME: isize = 5;
+const TAB_LOCATION: isize = 6;
+const TAB_SAME_DIRECTORY: isize = 7;
+const TAB_GIT: isize = 8;
+const TAB_FRAMEWORK: isize = 10;
+/// One stop per language button, from here up to `TAB_TEMPLATES`.
+const TAB_LANGUAGE: isize = 20;
+const TAB_TEMPLATES: isize = 30;
+const TAB_PARAMETERS: isize = 100;
 const TAB_RESTORE: isize = 1000;
 const TAB_CANCEL: isize = 1001;
 const TAB_CREATE: isize = 1002;
@@ -117,6 +124,65 @@ fn parameter_tab_index(form: &ParameterForm, name: &str) -> isize {
 
 fn advanced_tab_index(form: &ParameterForm) -> isize {
     TAB_PARAMETERS + form.shown.len() as isize
+}
+
+const MODAL_MAX_WIDTH: f32 = 1100.;
+const MODAL_MAX_HEIGHT: f32 = 800.;
+/// Left to the window edge and below the modal layer's top offset.
+const MODAL_MARGIN: f32 = 80.;
+const MODAL_MIN_WIDTH: f32 = 760.;
+const MODAL_MIN_HEIGHT: f32 = 520.;
+/// `ModalLayer` puts the top of a modal 5rem (`top_20`) below the top of the window.
+const MODAL_TOP: f32 = 80.;
+const SIDEBAR_WIDTH: f32 = 250.;
+const LABEL_WIDTH: f32 = 150.;
+const TEMPLATE_ROW_HEIGHT: f32 = 28.;
+const TEMPLATE_ROWS_SHOWN: f32 = 8.;
+const UNSUPPORTED_HEADER: &str = "Not supported for the selected target framework";
+
+/// The size the dialog had when it was last resized, for the next one to open with.
+struct NewProjectSize(Size<Pixels>);
+
+impl Global for NewProjectSize {}
+
+/// The size a dialog opens with: large, but with a margin inside the window.
+fn default_size(viewport: Size<Pixels>) -> Size<Pixels> {
+    size(
+        px(MODAL_MAX_WIDTH).min(viewport.width - px(MODAL_MARGIN)),
+        px(MODAL_MAX_HEIGHT).min(viewport.height - px(MODAL_MARGIN)),
+    )
+}
+
+/// `requested` held between the minimum size and the window. The window wins when it is smaller
+/// than the minimum. The height is measured from the top of the modal, not of the window.
+pub(crate) fn clamp_size(requested: Size<Pixels>, viewport: Size<Pixels>) -> Size<Pixels> {
+    let widest = viewport.width.max(px(0.));
+    let tallest = (viewport.height - px(MODAL_TOP)).max(px(0.));
+    size(
+        requested.width.max(px(MODAL_MIN_WIDTH)).min(widest),
+        requested.height.max(px(MODAL_MIN_HEIGHT)).min(tallest),
+    )
+}
+
+/// The drag value of the grip in the bottom-right corner.
+struct ResizeGrip;
+
+/// What the pointer asks for while the grip is dragged. `ModalLayer` centres the dialog and
+/// fixes its top, so the right edge is half the width from the centre and the bottom is the
+/// height from the top.
+pub(crate) fn dragged_size(pointer: Point<Pixels>, bounds: Bounds<Pixels>) -> Size<Pixels> {
+    size(
+        (pointer.x - bounds.center().x) * 2.,
+        pointer.y - bounds.top(),
+    )
+}
+
+struct DragGhost;
+
+impl Render for DragGhost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        gpui::Empty
+    }
 }
 
 pub fn init(cx: &mut App) {
@@ -302,6 +368,8 @@ pub(crate) struct Loaded {
     pub(crate) templates: Vec<Template>,
     /// Project templates only.
     pub(crate) groups: Vec<TemplateGroup>,
+    /// The category of each group, in the order of `groups`.
+    pub(crate) categories: Vec<TemplateCategory>,
     /// `false` when the cache could not be read and the list comes from `dotnet new list`.
     pub(crate) options_available: bool,
     /// The folder on disk that corresponds to the solution folder the dialog was opened on.
@@ -386,11 +454,13 @@ async fn read_cache(
     Ok(parse_template_cache(&text)?)
 }
 
-fn project_groups(groups: Vec<TemplateGroup>) -> Vec<TemplateGroup> {
-    groups
+fn project_groups(groups: Vec<TemplateGroup>) -> (Vec<TemplateGroup>, Vec<TemplateCategory>) {
+    let groups: Vec<TemplateGroup> = groups
         .into_iter()
         .filter(|group| group.kind == TemplateKind::Project)
-        .collect()
+        .collect();
+    let categories = groups.iter().map(template_category).collect();
+    (groups, categories)
 }
 
 /// The SDK version in force for `directory` (`dotnet --version` honours `global.json`), the
@@ -433,10 +503,11 @@ async fn load_templates(
     };
     let cache_error = match cache {
         Ok(catalog) => {
-            let groups = project_groups(group_templates(&catalog.templates));
+            let (groups, categories) = project_groups(group_templates(&catalog.templates));
             return Ok(Loaded {
                 templates: catalog.templates,
                 groups,
+                categories,
                 options_available: true,
                 folder_directory,
             });
@@ -455,7 +526,7 @@ async fn load_templates(
     )
     .await
     .map_err(|error| format!("`{list_command}` could not run: {error:#}"))?;
-    let groups = project_groups(parse_template_table(&listing.lines.join("\n")));
+    let (groups, categories) = project_groups(parse_template_table(&listing.lines.join("\n")));
     if listing.exit_code != Some(0) || groups.is_empty() {
         let detail = last_line(&listing.lines).unwrap_or("no output");
         return Err(format!(
@@ -465,6 +536,7 @@ async fn load_templates(
     Ok(Loaded {
         templates: Vec::new(),
         groups,
+        categories,
         options_available: false,
         folder_directory,
     })
@@ -475,50 +547,36 @@ async fn load_templates(
 // ---------------------------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum LanguageFilter {
-    CSharp,
-    FSharp,
-    VisualBasic,
-    All,
-}
-
-impl LanguageFilter {
-    const ALL: [Self; 4] = [Self::CSharp, Self::FSharp, Self::VisualBasic, Self::All];
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::CSharp => "C#",
-            Self::FSharp => "F#",
-            Self::VisualBasic => "VB",
-            Self::All => "All languages",
-        }
-    }
-
-    fn language(self) -> Option<&'static str> {
-        match self {
-            Self::CSharp => Some("C#"),
-            Self::FSharp => Some("F#"),
-            Self::VisualBasic => Some("VB"),
-            Self::All => None,
-        }
-    }
-
-    fn accepts(self, group: &TemplateGroup) -> bool {
-        self.language().is_none_or(|language| {
-            group
-                .languages
-                .iter()
-                .any(|candidate| candidate == language)
-        })
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Entry {
     /// New Solution only: a solution with no project.
     EmptySolution,
+    /// A category of the left pane. Only categories with a template to show are listed.
+    Category(TemplateCategory),
+}
+
+/// One row of the Template list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TemplateRow {
     /// An index into `Loaded::groups`.
-    Group(usize),
+    pub(crate) group: usize,
+    /// `false` when the template does not offer the chosen target framework.
+    pub(crate) supported: bool,
+}
+
+/// What is selected when nothing is: Empty Solution when it is listed, else the category of the
+/// first C# template of the list, else the first category.
+fn default_entry(loaded: &Loaded, entries: &[Entry]) -> Option<Entry> {
+    if entries.first() == Some(&Entry::EmptySolution) {
+        return entries.first().copied();
+    }
+    loaded
+        .groups
+        .iter()
+        .zip(&loaded.categories)
+        .find(|(group, _)| group.languages.iter().any(|language| language == "C#"))
+        .map(|(_, category)| Entry::Category(*category))
+        .filter(|entry| entries.contains(entry))
+        .or_else(|| entries.first().copied())
 }
 
 fn group_matches(group: &TemplateGroup, query: &str) -> bool {
@@ -544,12 +602,23 @@ pub(crate) struct NewProjectModal {
     pub(crate) name: Entity<InputField>,
     pub(crate) solution_name: Entity<InputField>,
     pub(crate) location: Entity<InputField>,
-    pub(crate) language_filter: LanguageFilter,
+    /// The rows of the left pane, in order.
     pub(crate) entries: Vec<Entry>,
     pub(crate) selected: Option<Entry>,
-    scroll_handle: UniformListScrollHandle,
+    /// The Template list of the selected category: supported templates first, then the ones the
+    /// chosen target framework rules out.
+    pub(crate) template_rows: Vec<TemplateRow>,
+    /// An index into `Loaded::groups`; always a supported row of `template_rows`.
+    pub(crate) selected_template: Option<usize>,
+    /// The languages among the templates of the selected category, C# first.
+    pub(crate) language_choices: Vec<String>,
+    pub(crate) framework_choices: Vec<String>,
+    category_scroll: ScrollHandle,
+    template_scroll: ScrollHandle,
     pub(crate) language: Option<String>,
     pub(crate) framework: Option<String>,
+    /// `None` until the dialog is resized or a previous one was: then the default size.
+    size: Option<Size<Pixels>>,
     pub(crate) template: Option<Template>,
     pub(crate) form: ParameterForm,
     /// What the user chose for bool and choice parameters, by symbol name.
@@ -609,17 +678,11 @@ impl NewProjectModal {
         });
         let solution_name = cx.new(|cx| {
             InputField::new(window, cx, "Solution name")
-                .label("Solution name")
                 .tab_stop(true)
                 .tab_index(TAB_FIRST_FIELD)
         });
         let name = cx.new(|cx| {
             InputField::new(window, cx, "Project name")
-                .label(if mode == Mode::Solution {
-                    "Project name"
-                } else {
-                    "Name"
-                })
                 .tab_stop(true)
                 .tab_index(if mode == Mode::Solution {
                     TAB_SOLUTION_PROJECT_NAME
@@ -630,7 +693,6 @@ impl NewProjectModal {
         let initial_location = location.to_string_lossy().into_owned();
         let location_field = cx.new(|cx| {
             InputField::new(window, cx, "Location")
-                .label("Location")
                 .tab_stop(true)
                 .tab_index(TAB_LOCATION)
         });
@@ -671,12 +733,17 @@ impl NewProjectModal {
             name,
             solution_name,
             location: location_field,
-            language_filter: LanguageFilter::CSharp,
             entries: Vec::new(),
             selected: None,
-            scroll_handle: UniformListScrollHandle::new(),
+            template_rows: Vec::new(),
+            selected_template: None,
+            language_choices: Vec::new(),
+            framework_choices: Vec::new(),
+            category_scroll: ScrollHandle::new(),
+            template_scroll: ScrollHandle::new(),
             language: None,
             framework: None,
+            size: cx.try_global::<NewProjectSize>().map(|saved| saved.0),
             template: None,
             form: ParameterForm {
                 shown: Vec::new(),
@@ -759,10 +826,11 @@ impl NewProjectModal {
         }
     }
 
+    /// The template group chosen in the Template list; `None` for Empty Solution.
     fn selected_group(&self) -> Option<(Arc<Loaded>, usize)> {
         let loaded = self.loaded_templates()?.clone();
         match self.selected? {
-            Entry::Group(index) => Some((loaded, index)),
+            Entry::Category(_) => Some((loaded, self.selected_template?)),
             Entry::EmptySolution => None,
         }
     }
@@ -819,8 +887,8 @@ impl NewProjectModal {
         }));
     }
 
-    /// Rebuilds the visible list from the query and the language filter, keeping the selection
-    /// when it is still listed.
+    /// Rebuilds the category list from the query, keeping the selected category when it is still
+    /// listed. A query selects the first category with a match instead.
     pub(crate) fn refresh_entries(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(loaded) = self.loaded_templates().cloned() else {
             return;
@@ -830,17 +898,29 @@ impl NewProjectModal {
         if self.mode == Mode::Solution && group_matches_text("Empty solution", &query) {
             entries.push(Entry::EmptySolution);
         }
-        for (index, group) in loaded.groups.iter().enumerate() {
-            if self.language_filter.accepts(group) && group_matches(group, &query) {
-                entries.push(Entry::Group(index));
+        for category in TemplateCategory::ALL {
+            let has_match = loaded
+                .groups
+                .iter()
+                .zip(&loaded.categories)
+                .any(|(group, candidate)| *candidate == category && group_matches(group, &query));
+            if has_match {
+                entries.push(Entry::Category(category));
             }
         }
-        let keep = self.selected.filter(|selected| entries.contains(selected));
-        let next = keep.or_else(|| entries.first().copied());
+        let searching = !query.trim().is_empty();
+        let first_category = entries
+            .iter()
+            .copied()
+            .find(|entry| matches!(entry, Entry::Category(_)));
+        let keep = self
+            .selected
+            .filter(|selected| !searching && entries.contains(selected));
+        let next = keep
+            .or(searching.then_some(first_category).flatten())
+            .or_else(|| default_entry(&loaded, &entries));
         self.entries = entries;
-        if next != self.selected || self.template.is_none() {
-            self.select_entry(next, window, cx);
-        }
+        self.select_entry(next, window, cx);
         cx.notify();
     }
 
@@ -857,34 +937,150 @@ impl NewProjectModal {
         if let Some(position) =
             entry.and_then(|entry| self.entries.iter().position(|e| *e == entry))
         {
-            self.scroll_handle
-                .scroll_to_item(position, gpui::ScrollStrategy::Nearest);
+            self.category_scroll.scroll_to_item(position);
         }
-        if let Some((loaded, index)) = self.selected_group()
-            && let Some(group) = loaded.groups.get(index)
-        {
-            self.language = self
-                .language_filter
-                .language()
-                .filter(|language| {
-                    group
-                        .languages
-                        .iter()
-                        .any(|candidate| candidate == language)
-                })
-                .map(str::to_string)
-                .or_else(|| group.default_language.clone());
-            if !self
-                .framework
-                .as_ref()
-                .is_some_and(|framework| group.frameworks.contains(framework))
-            {
-                self.framework = group.frameworks.first().cloned();
-            }
-        } else {
+        self.rebuild_templates(window, cx);
+    }
+
+    /// Rebuilds everything below the selected category: the language and framework choices, the
+    /// Template list and the template selected in it. The language, framework and template the
+    /// user chose stay while they are still on offer.
+    fn rebuild_templates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(loaded), Some(Entry::Category(category))) =
+            (self.loaded_templates().cloned(), self.selected)
+        else {
+            self.language_choices.clear();
+            self.framework_choices.clear();
+            self.template_rows.clear();
+            self.selected_template = None;
             self.language = None;
             self.framework = None;
+            self.pick_template(window, cx);
+            return;
+        };
+        let query = self.search.read(cx).text(cx);
+        let in_category: Vec<usize> = loaded
+            .groups
+            .iter()
+            .zip(&loaded.categories)
+            .enumerate()
+            .filter(|(_, (group, candidate))| {
+                **candidate == category && group_matches(group, &query)
+            })
+            .map(|(index, _)| index)
+            .collect();
+
+        let mut languages: Vec<String> = Vec::new();
+        for group in in_category
+            .iter()
+            .filter_map(|index| loaded.groups.get(*index))
+        {
+            for language in &group.languages {
+                if !languages.contains(language) {
+                    languages.push(language.clone());
+                }
+            }
         }
+        sort_languages(&mut languages);
+        if !self
+            .language
+            .as_ref()
+            .is_some_and(|language| languages.contains(language))
+        {
+            self.language = languages.first().cloned();
+        }
+        let offers_language = |group: &TemplateGroup| {
+            group.languages.is_empty()
+                || self
+                    .language
+                    .as_ref()
+                    .is_none_or(|language| group.languages.contains(language))
+        };
+        let listed: Vec<usize> = in_category
+            .into_iter()
+            .filter(|index| loaded.groups.get(*index).is_some_and(offers_language))
+            .collect();
+
+        let mut frameworks: Vec<String> = Vec::new();
+        for group in listed.iter().filter_map(|index| loaded.groups.get(*index)) {
+            for framework in &group.frameworks {
+                if !frameworks.contains(framework) {
+                    frameworks.push(framework.clone());
+                }
+            }
+        }
+        if !self
+            .framework
+            .as_ref()
+            .is_some_and(|framework| frameworks.contains(framework))
+        {
+            self.framework = frameworks.first().cloned();
+        }
+
+        let (supported, unsupported): (Vec<usize>, Vec<usize>) =
+            listed.into_iter().partition(|index| {
+                loaded.groups.get(*index).is_some_and(|group| {
+                    group.frameworks.is_empty()
+                        || pick_template(
+                            &loaded.templates,
+                            group,
+                            self.language.as_deref(),
+                            self.framework.as_deref(),
+                        )
+                        .is_some()
+                })
+            });
+        let first_supported = supported.first().copied();
+        self.template_rows = supported
+            .into_iter()
+            .map(|group| TemplateRow {
+                group,
+                supported: true,
+            })
+            .chain(unsupported.into_iter().map(|group| TemplateRow {
+                group,
+                supported: false,
+            }))
+            .collect();
+        self.language_choices = languages;
+        self.framework_choices = frameworks;
+        let keep = self.selected_template.filter(|selected| {
+            self.template_rows
+                .iter()
+                .any(|row| row.supported && row.group == *selected)
+        });
+        self.selected_template = keep.or(first_supported);
+        self.scroll_to_selected_template();
+        self.pick_template(window, cx);
+    }
+
+    fn scroll_to_selected_template(&self) {
+        if let Some(position) = self
+            .template_rows
+            .iter()
+            .position(|row| Some(row.group) == self.selected_template)
+        {
+            self.template_scroll.scroll_to_item(position);
+        }
+    }
+
+    /// Chooses a template of the Template list. A row the target framework rules out is left
+    /// alone.
+    pub(crate) fn select_template(
+        &mut self,
+        group: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self
+            .template_rows
+            .iter()
+            .any(|row| row.supported && row.group == group)
+        {
+            return;
+        }
+        self.selected_template = Some(group);
+        self.scroll_to_selected_template();
         self.pick_template(window, cx);
     }
 
@@ -937,7 +1133,6 @@ impl NewProjectModal {
             .cloned()
             .collect();
         for parameter in parameters {
-            let label = parameter_label(&parameter);
             let placeholder = parameter
                 .default_value
                 .clone()
@@ -951,7 +1146,6 @@ impl NewProjectModal {
             let tab_index = parameter_tab_index(&self.form, &parameter.name);
             let input = cx.new(|cx| {
                 InputField::new(window, cx, &placeholder)
-                    .label(label)
                     .tab_stop(true)
                     .tab_index(tab_index)
             });
@@ -1020,7 +1214,7 @@ impl NewProjectModal {
         cx: &mut Context<Self>,
     ) {
         self.framework = Some(framework);
-        self.pick_template(window, cx);
+        self.rebuild_templates(window, cx);
     }
 
     pub(crate) fn choose_language(
@@ -1030,35 +1224,10 @@ impl NewProjectModal {
         cx: &mut Context<Self>,
     ) {
         self.language = Some(language);
-        self.pick_template(window, cx);
+        self.rebuild_templates(window, cx);
     }
 
-    pub(crate) fn choose_language_filter(
-        &mut self,
-        filter: LanguageFilter,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.language_filter = filter;
-        self.refresh_entries(window, cx);
-        let Some(language) = filter.language() else {
-            return;
-        };
-        let has_language = self.selected_group().is_some_and(|(loaded, index)| {
-            loaded.groups.get(index).is_some_and(|group| {
-                group
-                    .languages
-                    .iter()
-                    .any(|candidate| candidate == language)
-            })
-        });
-        if has_language && self.language.as_deref() != Some(language) {
-            self.language = Some(language.to_string());
-            self.pick_template(window, cx);
-        }
-    }
-
-    fn move_selection(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+    fn move_entry(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
         if self.entries.is_empty() {
             return;
         }
@@ -1073,6 +1242,62 @@ impl NewProjectModal {
         };
         let entry = self.entries.get(next).copied();
         self.select_entry(entry, window, cx);
+    }
+
+    /// Moves through the supported rows of the Template list.
+    fn move_template(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let supported: Vec<usize> = self
+            .template_rows
+            .iter()
+            .filter(|row| row.supported)
+            .map(|row| row.group)
+            .collect();
+        if supported.is_empty() {
+            return;
+        }
+        let position = self
+            .selected_template
+            .and_then(|selected| supported.iter().position(|group| *group == selected));
+        let next = match position {
+            Some(position) => position
+                .saturating_add_signed(step)
+                .min(supported.len() - 1),
+            None => 0,
+        };
+        if let Some(group) = supported.get(next).copied() {
+            self.select_template(group, window, cx);
+        }
+    }
+
+    /// Sets the size of the dialog to what was asked for, held between the minimum and the
+    /// window, and remembers it for the dialogs that open later.
+    pub(crate) fn resize_to(
+        &mut self,
+        requested: Size<Pixels>,
+        viewport: Size<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let clamped = clamp_size(requested, viewport);
+        self.size = Some(clamped);
+        cx.set_global(NewProjectSize(clamped));
+        cx.notify();
+    }
+
+    pub(crate) fn current_size(&self, viewport: Size<Pixels>) -> Size<Pixels> {
+        clamp_size(
+            self.size.unwrap_or_else(|| default_size(viewport)),
+            viewport,
+        )
+    }
+
+    fn drag_resize(
+        &mut self,
+        event: &DragMoveEvent<ResizeGrip>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let requested = dragged_size(event.event.position, event.bounds);
+        self.resize_to(requested, window.viewport_size(), cx);
     }
 
     // -----------------------------------------------------------------------------------------
@@ -1374,8 +1599,14 @@ impl NewProjectModal {
         }));
     }
 
-    /// Enter creates from a text field. On a button, checkbox or dropdown it is left to that
-    /// control, which treats Enter as a click.
+    fn list_focused(&self, key: &str, window: &Window) -> bool {
+        self.focus_handles
+            .get(key)
+            .is_some_and(|handle| handle.is_focused(window))
+    }
+
+    /// Enter creates from a text field or one of the two lists. On a button, checkbox or dropdown
+    /// it is left to that control, which treats Enter as a click.
     fn confirm(&mut self, _: &menu::Confirm, window: &mut Window, cx: &mut Context<Self>) {
         let in_text_field = [
             &self.search,
@@ -1386,7 +1617,9 @@ impl NewProjectModal {
         .into_iter()
         .chain(self.text_inputs.values())
         .any(|field| field.focus_handle(cx).is_focused(window));
-        if in_text_field {
+        let in_list = self.list_focused(BUTTON_CATEGORIES, window)
+            || self.list_focused(BUTTON_TEMPLATES, window);
+        if in_text_field || in_list {
             self.create(window, cx);
         } else {
             cx.propagate();
@@ -1465,8 +1698,9 @@ impl NewProjectModal {
 
     /// Tab and Down are both `menu::SelectNext` in the keymap, and keymap contexts cannot tell
     /// them apart, so the dialog reads the keystroke before an action is chosen: Tab and
-    /// Shift-Tab move focus, Up and Down move the template selection while the search box is
-    /// focused. Anything inside an open dropdown is left alone.
+    /// Shift-Tab move focus, Up and Down move the selection of the category list while the search
+    /// box or that list is focused, and of the Template list while that is focused. Anything
+    /// inside an open dropdown is left alone.
     fn intercept_keystroke(
         &mut self,
         event: &KeystrokeEvent,
@@ -1485,11 +1719,15 @@ impl NewProjectModal {
         {
             return;
         }
-        let in_search = self.search.focus_handle(cx).is_focused(window);
+        let in_categories = self.search.focus_handle(cx).is_focused(window)
+            || self.list_focused(BUTTON_CATEGORIES, window);
+        let in_templates = self.list_focused(BUTTON_TEMPLATES, window);
         match (event.keystroke.key.as_str(), modifiers.shift) {
             ("tab", shift) => self.move_focus(!shift, window, cx),
-            ("down", false) if in_search => self.move_selection(1, window, cx),
-            ("up", false) if in_search => self.move_selection(-1, window, cx),
+            ("down", false) if in_categories => self.move_entry(1, window, cx),
+            ("up", false) if in_categories => self.move_entry(-1, window, cx),
+            ("down", false) if in_templates => self.move_template(1, window, cx),
+            ("up", false) if in_templates => self.move_template(-1, window, cx),
             _ => return,
         }
         cx.stop_propagation();
@@ -1529,26 +1767,87 @@ impl NewProjectModal {
 
 #[cfg(test)]
 impl NewProjectModal {
+    /// The labels of the left pane, top to bottom.
     pub(crate) fn entry_names(&self) -> Vec<String> {
-        let groups = self.loaded_templates().map(|loaded| loaded.groups.clone());
         self.entries
             .iter()
-            .filter_map(|entry| match entry {
-                Entry::EmptySolution => Some("Empty solution".to_string()),
-                Entry::Group(index) => groups.as_ref()?.get(*index).map(|group| group.name.clone()),
+            .map(|entry| match entry {
+                Entry::EmptySolution => "Empty solution".to_string(),
+                Entry::Category(category) => category.label().to_string(),
             })
             .collect()
     }
 
-    pub(crate) fn entry_for(&self, short_name: &str) -> Option<Entry> {
-        let loaded = self.loaded_templates()?;
-        self.entries.iter().copied().find(|entry| match entry {
-            Entry::EmptySolution => false,
-            Entry::Group(index) => loaded
-                .groups
-                .get(*index)
-                .is_some_and(|group| group.short_names.iter().any(|name| name == short_name)),
-        })
+    fn group_names(&self, supported: bool) -> Vec<String> {
+        let Some(loaded) = self.loaded_templates() else {
+            return Vec::new();
+        };
+        self.template_rows
+            .iter()
+            .filter(|row| row.supported == supported)
+            .filter_map(|row| loaded.groups.get(row.group).map(|group| group.name.clone()))
+            .collect()
+    }
+
+    /// The names in the Template list that can be selected.
+    pub(crate) fn template_names(&self) -> Vec<String> {
+        self.group_names(true)
+    }
+
+    /// The names listed under "Not supported for the selected target framework".
+    pub(crate) fn unsupported_template_names(&self) -> Vec<String> {
+        self.group_names(false)
+    }
+
+    /// The index in `Loaded::groups` of the template with this short name.
+    pub(crate) fn group_for(&self, short_name: &str) -> Option<usize> {
+        self.loaded_templates()?
+            .groups
+            .iter()
+            .position(|group| group.short_names.iter().any(|name| name == short_name))
+    }
+
+    pub(crate) fn category_of(&self, group: usize) -> Option<TemplateCategory> {
+        self.loaded_templates()?.categories.get(group).copied()
+    }
+
+    /// Selects the category of the group and the group, the way a click on each would.
+    pub(crate) fn choose_group(
+        &mut self,
+        group: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(category) = self.category_of(group) {
+            self.select_entry(Some(Entry::Category(category)), window, cx);
+        }
+        self.select_template(group, window, cx);
+    }
+
+    /// Puts every template in one category, so that a category holds templates that differ in
+    /// language and target framework.
+    pub(crate) fn put_all_templates_in(
+        &mut self,
+        category: TemplateCategory,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(loaded) = self.loaded_templates().cloned() else {
+            return;
+        };
+        self.loading = Loading::Ready(Arc::new(Loaded {
+            templates: loaded.templates.clone(),
+            groups: loaded.groups.clone(),
+            categories: vec![category; loaded.groups.len()],
+            options_available: loaded.options_available,
+            folder_directory: loaded.folder_directory.clone(),
+        }));
+        self.refresh_entries(window, cx);
+    }
+
+    pub(crate) fn selected_template_name(&self) -> Option<String> {
+        let (loaded, index) = self.selected_group()?;
+        loaded.groups.get(index).map(|group| group.name.clone())
     }
 
     pub(crate) fn options_available(&self) -> Option<bool> {
@@ -1593,14 +1892,7 @@ impl NewProjectModal {
     }
 
     pub(crate) fn frameworks(&self) -> Vec<String> {
-        self.selected_group()
-            .and_then(|(loaded, index)| {
-                loaded
-                    .groups
-                    .get(index)
-                    .map(|group| group.frameworks.clone())
-            })
-            .unwrap_or_default()
+        self.framework_choices.clone()
     }
 }
 
@@ -2271,8 +2563,28 @@ pub(crate) fn collapsed_preview(lines: Vec<String>) -> Vec<String> {
         .collect()
 }
 
+fn category_icon(category: TemplateCategory) -> IconName {
+    match category {
+        TemplateCategory::Console => IconName::Terminal,
+        TemplateCategory::ClassLibrary => IconName::Book,
+        TemplateCategory::Web => IconName::Public,
+        TemplateCategory::AiExtensions => IconName::Sparkle,
+        TemplateCategory::Services => IconName::Server,
+        TemplateCategory::UnitTest => IconName::CheckDouble,
+        TemplateCategory::Aspire => IconName::Blocks,
+        TemplateCategory::Desktop => IconName::Screen,
+        TemplateCategory::Other => IconName::Ellipsis,
+    }
+}
+
+type FormRow = (Vec<isize>, gpui::AnyElement);
+
 impl NewProjectModal {
-    fn render_list(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn render_categories(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
         match &self.loading {
             Loading::Loading => {
                 return h_flex()
@@ -2306,111 +2618,260 @@ impl NewProjectModal {
                 .child(Label::new("No templates match.").color(Color::Muted))
                 .into_any_element();
         }
-        let track_color = cx.theme().colors().elevated_surface_background;
+        let handle = self.focus_handle_for(BUTTON_CATEGORIES, TAB_CATEGORIES, cx);
+        let colors = cx.theme().colors().clone();
+        let mut rows: Vec<gpui::AnyElement> = Vec::new();
+        let mut section: Option<&'static str> = None;
+        for (position, entry) in self.entries.iter().copied().enumerate() {
+            let (label, icon, entry_section) = match entry {
+                Entry::EmptySolution => ("Empty Solution", IconName::FileTree, None),
+                Entry::Category(category) => (
+                    category.label(),
+                    category_icon(category),
+                    Some(category.section()),
+                ),
+            };
+            if entry_section != section {
+                if let Some(header) = entry_section {
+                    rows.push(
+                        div()
+                            .px_2()
+                            .pt_2()
+                            .pb_1()
+                            .child(
+                                Label::new(header)
+                                    .size(LabelSize::XSmall)
+                                    .color(Color::Muted),
+                            )
+                            .into_any_element(),
+                    );
+                }
+                section = entry_section;
+            }
+            let hover = colors.element_hover;
+            rows.push(
+                h_flex()
+                    .id(("new-project-category", position))
+                    .w_full()
+                    .h(px(TEMPLATE_ROW_HEIGHT))
+                    .flex_none()
+                    .px_2()
+                    .gap_2()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .when(self.selected == Some(entry), |row| {
+                        row.bg(colors.element_selected)
+                    })
+                    .hover(move |style| style.bg(hover))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.select_entry(Some(entry), window, cx);
+                    }))
+                    .child(Icon::new(icon).size(IconSize::Small).color(Color::Muted))
+                    .child(Label::new(label).truncate())
+                    .into_any_element(),
+            );
+        }
         div()
             .relative()
             .flex_1()
             .min_h_0()
             .w_full()
             .child(
-                uniform_list(
-                    "new-project-templates",
-                    self.entries.len(),
-                    cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-                        let Some(loaded) = this.loaded_templates().cloned() else {
-                            return Vec::new();
-                        };
-                        range
-                            .filter_map(|position| {
-                                let entry = *this.entries.get(position)?;
-                                let selected = this.selected == Some(entry);
-                                let (title, subtitle, detail) = match entry {
-                                    Entry::EmptySolution => (
-                                        "Empty solution".to_string(),
-                                        String::new(),
-                                        "No project".to_string(),
-                                    ),
-                                    Entry::Group(index) => {
-                                        let group = loaded.groups.get(index)?;
-                                        (
-                                            group.name.clone(),
-                                            group.short_names.join(", "),
-                                            group.classifications.join(" / "),
-                                        )
-                                    }
-                                };
-                                let full_name = title.clone();
-                                Some(
-                                    ListItem::new(("new-project-template", position))
-                                        .inset(true)
-                                        .spacing(ListItemSpacing::Sparse)
-                                        .toggle_state(selected)
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.select_entry(Some(entry), window, cx);
-                                        }))
-                                        .child(
-                                            v_flex()
-                                                .id(("new-project-template-text", position))
-                                                .w_full()
-                                                .min_w_0()
-                                                .overflow_hidden()
-                                                .tooltip(Tooltip::text(full_name))
-                                                .child(Label::new(title).truncate())
-                                                .child(
-                                                    Label::new(subtitle)
-                                                        .size(LabelSize::XSmall)
-                                                        .color(Color::Muted)
-                                                        .truncate(),
-                                                )
-                                                .child(
-                                                    Label::new(detail)
-                                                        .size(LabelSize::XSmall)
-                                                        .color(Color::Muted)
-                                                        .truncate(),
-                                                ),
-                                        ),
-                                )
-                            })
-                            .collect()
-                    }),
-                )
-                .track_scroll(&self.scroll_handle)
-                .size_full(),
+                div()
+                    .id("new-project-category-list")
+                    .track_focus(&handle)
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.category_scroll)
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(transparent_black())
+                    .focus_visible({
+                        let focus_color = colors.border_focused;
+                        move |style| style.border_color(focus_color)
+                    })
+                    .children(rows),
             )
             .custom_scrollbars(
                 Scrollbars::always_visible(ScrollAxes::Vertical)
-                    .tracked_scroll_handle(&self.scroll_handle)
-                    .with_track_along(ScrollAxes::Vertical, track_color),
+                    .tracked_scroll_handle(&self.category_scroll)
+                    .with_track_along(ScrollAxes::Vertical, colors.elevated_surface_background),
                 window,
                 cx,
             )
             .into_any_element()
     }
 
-    fn language_filter_menu(&self, window: &mut Window, cx: &mut Context<Self>) -> DropdownMenu {
-        let weak = cx.weak_entity();
-        let current = self.language_filter;
-        DropdownMenu::new(
-            "new-project-language-filter",
-            current.label(),
-            ContextMenu::build(window, cx, move |mut menu, _, _| {
-                for filter in LanguageFilter::ALL {
-                    let weak = weak.clone();
-                    menu = menu.item(
-                        ContextMenuEntry::new(filter.label())
-                            .toggleable(IconPosition::End, filter == current)
-                            .handler(move |window, cx| {
-                                weak.update(cx, |this, cx| {
-                                    this.choose_language_filter(filter, window, cx);
-                                })
-                                .ok();
-                            }),
-                    );
+    /// The bordered Template list: the templates that offer the chosen target framework, then
+    /// under a divider the ones that do not, dimmed and not selectable.
+    fn render_template_list(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let Some(loaded) = self.loaded_templates().cloned() else {
+            return div().into_any_element();
+        };
+        let handle = self.focus_handle_for(BUTTON_TEMPLATES, TAB_TEMPLATES, cx);
+        let colors = cx.theme().colors().clone();
+        let mut children: Vec<gpui::AnyElement> = Vec::new();
+        let mut divider_added = false;
+        for (position, row) in self.template_rows.iter().copied().enumerate() {
+            let Some(group) = loaded.groups.get(row.group) else {
+                continue;
+            };
+            if !row.supported && !divider_added {
+                divider_added = true;
+                children.push(
+                    div()
+                        .w_full()
+                        .flex_none()
+                        .mt_1()
+                        .px_2()
+                        .py_1()
+                        .border_t_1()
+                        .border_color(colors.border_variant)
+                        .child(
+                            Label::new(UNSUPPORTED_HEADER)
+                                .size(LabelSize::XSmall)
+                                .color(Color::Muted),
+                        )
+                        .into_any_element(),
+                );
+            }
+            let text_color = if row.supported {
+                Color::Default
+            } else {
+                Color::Disabled
+            };
+            let hover = colors.element_hover;
+            let group_index = row.group;
+            children.push(
+                h_flex()
+                    .id(("new-project-template", position))
+                    .w_full()
+                    .h(px(TEMPLATE_ROW_HEIGHT))
+                    .flex_none()
+                    .px_2()
+                    .gap_2()
+                    .when(self.selected_template == Some(row.group), |row| {
+                        row.bg(colors.element_selected)
+                    })
+                    .when(row.supported, |row| {
+                        row.cursor_pointer()
+                            .hover(move |style| style.bg(hover))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.select_template(group_index, window, cx);
+                            }))
+                    })
+                    .child(Icon::new(IconName::FileCode).size(IconSize::Small).color(
+                        if row.supported {
+                            Color::Muted
+                        } else {
+                            Color::Disabled
+                        },
+                    ))
+                    .child(Label::new(group.name.clone()).color(text_color).truncate())
+                    .into_any_element(),
+            );
+        }
+        if children.is_empty() {
+            children.push(
+                div()
+                    .p_2()
+                    .child(Label::new("No templates match.").color(Color::Muted))
+                    .into_any_element(),
+            );
+        }
+        let focused = handle.contains_focused(window, cx);
+        div()
+            .relative()
+            .w_full()
+            .h(px(TEMPLATE_ROW_HEIGHT * TEMPLATE_ROWS_SHOWN + 2.))
+            .debug_selector(|| "new-project-template-list".into())
+            .rounded_md()
+            .border_1()
+            .border_color(if focused {
+                colors.border_focused
+            } else {
+                colors.border_variant
+            })
+            .child(
+                div()
+                    .id("new-project-template-list")
+                    .track_focus(&handle)
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.template_scroll)
+                    .children(children),
+            )
+            .custom_scrollbars(
+                Scrollbars::always_visible(ScrollAxes::Vertical)
+                    .tracked_scroll_handle(&self.template_scroll)
+                    .with_track_along(ScrollAxes::Vertical, colors.elevated_surface_background),
+                window,
+                cx,
+            )
+            .into_any_element()
+    }
+
+    /// Adjacent buttons, the chosen language filled; one tab stop each.
+    fn language_toggle(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        h_flex()
+            .gap_1()
+            .children(self.language_choices.iter().cloned().enumerate().map(
+                |(position, language)| {
+                    let selected = self.language.as_deref() == Some(language.as_str());
+                    let chosen = language.clone();
+                    Button::new(("new-project-language", position), language)
+                        .style(if selected {
+                            ButtonStyle::Filled
+                        } else {
+                            ButtonStyle::Subtle
+                        })
+                        .toggle_state(selected)
+                        .tab_index(TAB_LANGUAGE + position as isize)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.choose_language(chosen.clone(), window, cx);
+                        }))
+                },
+            ))
+            .into_any_element()
+    }
+
+    /// Where the project (or the solution) will be created, from the fields as they are.
+    fn creation_hint(&self, cx: &App) -> Option<String> {
+        let location = self.location_path(cx).ok()?;
+        let name = self.name.read(cx).text(cx);
+        let solution_name = self.solution_name.read(cx).text(cx);
+        let (subject, directory) = match self.mode {
+            Mode::Project { .. } => {
+                let name = name.trim();
+                (!name.is_empty()).then(|| ("Project", location.join(name)))?
+            }
+            Mode::Solution => {
+                let solution_name = solution_name.trim();
+                if solution_name.is_empty() {
+                    return None;
                 }
-                menu
-            }),
-        )
-        .style(DropdownStyle::Outlined)
+                let solution_directory = location.join(solution_name);
+                if !self.has_project() {
+                    ("Solution", solution_directory)
+                } else if self.same_directory {
+                    ("Project", solution_directory)
+                } else {
+                    let name = name.trim();
+                    if name.is_empty() {
+                        return None;
+                    }
+                    ("Project", solution_directory.join(name))
+                }
+            }
+        };
+        Some(format!(
+            "{subject} will be created in {}",
+            display_path(&directory, None, paths::home_dir())
+        ))
     }
 
     fn choice_menu(
@@ -2477,13 +2938,30 @@ impl NewProjectModal {
             .child(button)
     }
 
+    /// The label in a column of fixed width at the left, the control in the column beside it.
     fn labelled(label: impl Into<SharedString>, control: impl IntoElement) -> gpui::Div {
-        v_flex()
+        h_flex()
             .w_full()
-            .gap_1()
+            .gap_3()
             .items_start()
-            .child(Label::new(label.into()).size(LabelSize::Small))
-            .child(control)
+            .child(
+                h_flex()
+                    .w(px(LABEL_WIDTH))
+                    .h_8()
+                    .flex_none()
+                    .child(Label::new(label.into()).size(LabelSize::Small).truncate()),
+            )
+            .child(div().flex_1().min_w_0().child(control))
+    }
+
+    /// A control in the second column with no label, for checkboxes and hints.
+    fn indented(control: impl IntoElement) -> gpui::Div {
+        h_flex()
+            .w_full()
+            .gap_3()
+            .items_start()
+            .child(div().w(px(LABEL_WIDTH)).flex_none())
+            .child(div().flex_1().min_w_0().child(control))
     }
 
     /// The tab stop that `render` wraps around a control that is not focusable by itself.
@@ -2582,7 +3060,7 @@ impl NewProjectModal {
                     .or(parameter.default_value.as_ref())
                     .is_some_and(|value| value.eq_ignore_ascii_case("true"));
                 let toggled = name.clone();
-                self.checkbox_row(
+                let row = self.checkbox_row(
                     format!("new-project-parameter-{name}"),
                     tab_index,
                     current,
@@ -2593,7 +3071,8 @@ impl NewProjectModal {
                         this.set_value(&toggled, value, cx);
                     },
                     cx,
-                )
+                );
+                Self::indented(row).into_any_element()
             }
             ParameterKind::Choice => {
                 let selected = self
@@ -2620,102 +3099,129 @@ impl NewProjectModal {
                     .map(|(_, shown, _)| shown.clone())
                     .unwrap_or_default();
                 let parameter_name = name.clone();
-                let menu = self.choice_menu(
-                    format!("new-project-parameter-{name}"),
-                    current.into(),
-                    choices,
-                    selected,
-                    move |this, value, _, cx| this.set_value(&parameter_name, &value, cx),
-                    tab_index,
-                    window,
-                    cx,
-                );
+                let menu = self
+                    .choice_menu(
+                        format!("new-project-parameter-{name}"),
+                        current.into(),
+                        choices,
+                        selected,
+                        move |this, value, _, cx| this.set_value(&parameter_name, &value, cx),
+                        tab_index,
+                        window,
+                        cx,
+                    )
+                    .full_width(true);
                 let short = (!description.is_empty()
                     && description.chars().count() < SHORT_DESCRIPTION)
                     .then(|| description.clone());
-                v_flex()
+                let control =
+                    v_flex()
+                        .w_full()
+                        .gap_1()
+                        .child(menu)
+                        .when_some(short, |this, short| {
+                            this.child(
+                                Label::new(short)
+                                    .size(LabelSize::XSmall)
+                                    .color(Color::Muted),
+                            )
+                        });
+                div()
                     .id(SharedString::from(format!("new-project-choice-{name}")))
                     .w_full()
-                    .gap_1()
                     .when(!description.is_empty(), |this| {
                         this.tooltip(Tooltip::text(description.clone()))
                     })
-                    .child(Self::labelled(label, menu))
-                    .when_some(short, |this, short| {
-                        this.child(
-                            Label::new(short)
-                                .size(LabelSize::XSmall)
-                                .color(Color::Muted),
-                        )
-                    })
+                    .child(Self::labelled(label, control))
                     .into_any_element()
             }
             ParameterKind::Text | ParameterKind::Integer => match self.text_inputs.get(&name) {
-                Some(input) => input.clone().into_any_element(),
+                Some(input) => Self::labelled(label, input.clone()).into_any_element(),
                 None => div().into_any_element(),
             },
         }
     }
 
-    fn render_template_form(
+    /// The rows for the target framework, the language and the template list.
+    fn render_target_rows(
         &mut self,
+        rows: &mut Vec<FormRow>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Vec<(isize, gpui::AnyElement)> {
-        let mut elements = Vec::new();
-        let Some((loaded, index)) = self.selected_group() else {
-            return elements;
-        };
-        let Some(group) = loaded.groups.get(index) else {
-            return elements;
-        };
-        if group.languages.len() > 1 {
-            let choices = group
-                .languages
-                .iter()
-                .map(|language| (language.clone(), language.clone(), String::new()))
-                .collect();
-            let menu = self.choice_menu(
-                "new-project-language",
-                self.language.clone().unwrap_or_default().into(),
-                choices,
-                self.language.clone(),
-                |this, language, window, cx| this.choose_language(language, window, cx),
-                TAB_LANGUAGE,
-                window,
-                cx,
-            );
-            elements.push((
-                TAB_LANGUAGE,
-                Self::labelled("Language", menu).into_any_element(),
-            ));
-        }
-        if !group.frameworks.is_empty() {
-            let choices = group
-                .frameworks
+    ) {
+        if !self.framework_choices.is_empty() {
+            let choices = self
+                .framework_choices
                 .iter()
                 .map(|framework| (framework.clone(), framework.clone(), String::new()))
                 .collect();
-            let menu = self.choice_menu(
-                "new-project-framework",
-                self.framework.clone().unwrap_or_default().into(),
-                choices,
-                self.framework.clone(),
-                |this, framework, window, cx| this.choose_framework(framework, window, cx),
-                TAB_FRAMEWORK,
-                window,
-                cx,
-            );
-            elements.push((
-                TAB_FRAMEWORK,
-                Self::labelled("Framework", menu).into_any_element(),
+            let menu = self
+                .choice_menu(
+                    "new-project-framework",
+                    self.framework.clone().unwrap_or_default().into(),
+                    choices,
+                    self.framework.clone(),
+                    |this, framework, window, cx| this.choose_framework(framework, window, cx),
+                    TAB_FRAMEWORK,
+                    window,
+                    cx,
+                )
+                .full_width(true);
+            rows.push((
+                vec![TAB_FRAMEWORK],
+                Self::labelled("Target framework", menu).into_any_element(),
             ));
         }
+        if !self.language_choices.is_empty() {
+            let tab_indexes = (0..self.language_choices.len())
+                .map(|position| TAB_LANGUAGE + position as isize)
+                .collect();
+            rows.push((
+                tab_indexes,
+                Self::labelled("Language", self.language_toggle(cx)).into_any_element(),
+            ));
+        }
+        let description = self
+            .selected_group()
+            .and_then(|(loaded, index)| {
+                loaded
+                    .groups
+                    .get(index)
+                    .map(|group| group.description.clone())
+            })
+            .filter(|description| !description.is_empty());
+        let list = self.render_template_list(window, cx);
+        let control =
+            v_flex()
+                .w_full()
+                .gap_2()
+                .child(list)
+                .when_some(description, |this, description| {
+                    this.child(
+                        Label::new(description)
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    )
+                });
+        rows.push((
+            vec![TAB_TEMPLATES],
+            Self::labelled("Template", control).into_any_element(),
+        ));
+    }
+
+    /// The options of the selected template: the shown ones, then the Advanced header and, when
+    /// it is open, the advanced ones.
+    fn render_option_rows(
+        &mut self,
+        rows: &mut Vec<FormRow>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let shown = self.form.shown.clone();
         for parameter in &shown {
             let tab_index = parameter_tab_index(&self.form, &parameter.name);
             let element = self.render_parameter(parameter, tab_index, window, cx);
-            elements.push((tab_index, element));
+            rows.push((vec![tab_index], element));
         }
         if !self.form.advanced.is_empty() {
             let advanced = self.form.advanced.clone();
@@ -2739,56 +3245,57 @@ impl NewProjectModal {
                                 .size(LabelSize::Small)
                                 .color(Color::Muted),
                         ),
-                )
-                .into_any_element();
-            elements.push((tab_index, advanced_row));
+                );
+            rows.push((
+                vec![tab_index],
+                Self::indented(advanced_row).into_any_element(),
+            ));
             if open {
                 for parameter in &advanced {
                     let tab_index = parameter_tab_index(&self.form, &parameter.name);
                     let element = self.render_parameter(parameter, tab_index, window, cx);
-                    elements.push((tab_index, element));
+                    rows.push((vec![tab_index], element));
                 }
             }
         }
-        elements
+    }
+
+    /// The solution directory (or project directory) field with its browse button.
+    fn directory_row(&self, cx: &mut Context<Self>) -> FormRow {
+        let label = if self.mode == Mode::Solution {
+            "Solution directory"
+        } else {
+            "Project directory"
+        };
+        let control = h_flex()
+            .w_full()
+            .gap_1()
+            .items_start()
+            .child(div().flex_1().min_w_0().child(self.location.clone()))
+            .child(
+                IconButton::new("new-project-browse", IconName::Folder)
+                    .icon_size(IconSize::Small)
+                    .size(ButtonSize::Large)
+                    .style(ButtonStyle::Subtle)
+                    .tooltip(Tooltip::text("Choose folder…"))
+                    .on_click(cx.listener(|this, _, window, cx| this.browse(window, cx))),
+            );
+        (
+            vec![TAB_LOCATION],
+            Self::labelled(label, control).into_any_element(),
+        )
     }
 
     /// The scrolling form: its direct children are the rows `reveal_focused` scrolls to, so the
-    /// position of each control's row is recorded with its tab index.
+    /// tab indexes of the controls of each row are recorded with its position.
     fn render_form(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let mut rows: Vec<(Option<isize>, gpui::AnyElement)> = Vec::new();
-        let title = match (&self.mode, self.selected) {
-            (_, Some(Entry::EmptySolution)) => Some(("Empty solution".to_string(), String::new())),
-            (_, Some(Entry::Group(index))) => self
-                .loaded_templates()
-                .and_then(|loaded| loaded.groups.get(index))
-                .map(|group| (group.name.clone(), group.description.clone())),
-            _ => None,
-        };
-        if let Some((name, description)) = title {
-            rows.push((
-                None,
-                v_flex()
-                    .w_full()
-                    .min_w_0()
-                    .gap_0p5()
-                    .child(Label::new(name).size(LabelSize::Large))
-                    .when(!description.is_empty(), |this| {
-                        this.child(
-                            Label::new(description)
-                                .size(LabelSize::Small)
-                                .color(Color::Muted),
-                        )
-                    })
-                    .into_any_element(),
-            ));
-        }
+        let mut rows: Vec<FormRow> = Vec::new();
         if self
             .loaded_templates()
             .is_some_and(|loaded| !loaded.options_available)
         {
             rows.push((
-                None,
+                Vec::new(),
                 Label::new(
                     "Template options are unavailable: the template cache could not be read.",
                 )
@@ -2797,40 +3304,11 @@ impl NewProjectModal {
                 .into_any_element(),
             ));
         }
+        let has_project = self.has_project();
         if self.mode == Mode::Solution {
-            rows.push((
-                Some(TAB_FIRST_FIELD),
-                self.solution_name.clone().into_any_element(),
-            ));
-        }
-        let location = |this: &Self, cx: &mut Context<Self>| {
-            h_flex()
-                .w_full()
-                .gap_1()
-                .items_start()
-                .child(div().flex_1().min_w_0().child(this.location.clone()))
-                .when(this.mode == Mode::Solution, |row| {
-                    row.child(
-                        div().mt(rems(1.5)).child(
-                            IconButton::new("new-project-browse", IconName::Folder)
-                                .icon_size(IconSize::Small)
-                                .size(ButtonSize::Large)
-                                .style(ButtonStyle::Subtle)
-                                .tooltip(Tooltip::text("Choose folder…"))
-                                .on_click(
-                                    cx.listener(|this, _, window, cx| this.browse(window, cx)),
-                                ),
-                        ),
-                    )
-                })
-                .into_any_element()
-        };
-        if self.mode == Mode::Solution {
-            rows.push((Some(TAB_LOCATION), location(self, cx)));
-            let current = SharedString::from(self.format.as_str());
-            let menu = self.choice_menu(
+            let format_menu = self.choice_menu(
                 "new-project-format",
-                current,
+                SharedString::from(self.format.as_str()),
                 [SolutionFormat::Slnx, SolutionFormat::Sln]
                     .map(|format| {
                         (
@@ -2853,11 +3331,41 @@ impl NewProjectModal {
                 window,
                 cx,
             );
+            let solution_row = h_flex()
+                .w_full()
+                .gap_2()
+                .items_start()
+                .child(div().flex_1().min_w_0().child(self.solution_name.clone()))
+                .child(format_menu);
             rows.push((
-                Some(TAB_FORMAT),
-                Self::labelled("Format", menu).into_any_element(),
+                vec![TAB_FIRST_FIELD, TAB_FORMAT],
+                Self::labelled("Solution name", solution_row).into_any_element(),
             ));
-            if self.has_project() {
+            if has_project {
+                rows.push((
+                    vec![TAB_SOLUTION_PROJECT_NAME],
+                    Self::labelled("Project name", self.name.clone()).into_any_element(),
+                ));
+            }
+            rows.push(self.directory_row(cx));
+        } else if has_project {
+            rows.push((
+                vec![TAB_FIRST_FIELD],
+                Self::labelled("Project name", self.name.clone()).into_any_element(),
+            ));
+            rows.push(self.directory_row(cx));
+        }
+        if self.mode == Mode::Solution || has_project {
+            if let Some(hint) = self.creation_hint(cx) {
+                rows.push((
+                    Vec::new(),
+                    Self::indented(Label::new(hint).size(LabelSize::XSmall).color(Color::Muted))
+                        .into_any_element(),
+                ));
+            }
+        }
+        if self.mode == Mode::Solution {
+            if has_project {
                 let row = self.checkbox_row(
                     "new-project-same-directory",
                     TAB_SAME_DIRECTORY,
@@ -2870,7 +3378,10 @@ impl NewProjectModal {
                     },
                     cx,
                 );
-                rows.push((Some(TAB_SAME_DIRECTORY), row));
+                rows.push((
+                    vec![TAB_SAME_DIRECTORY],
+                    Self::indented(row).into_any_element(),
+                ));
             }
             let row = self.checkbox_row(
                 "new-project-git",
@@ -2884,27 +3395,42 @@ impl NewProjectModal {
                 },
                 cx,
             );
-            rows.push((Some(TAB_GIT), row));
+            rows.push((vec![TAB_GIT], Self::indented(row).into_any_element()));
         }
-        if self.has_project() {
-            let name_tab_index = if self.mode == Mode::Solution {
-                TAB_SOLUTION_PROJECT_NAME
-            } else {
-                TAB_FIRST_FIELD
-            };
-            rows.push((Some(name_tab_index), self.name.clone().into_any_element()));
-            if self.mode != Mode::Solution {
-                rows.push((Some(TAB_LOCATION), location(self, cx)));
-            }
-            for (tab_index, element) in self.render_template_form(window, cx) {
-                rows.push((Some(tab_index), element));
-            }
+        if has_project {
+            self.render_target_rows(&mut rows, window, cx);
+            self.render_option_rows(&mut rows, window, cx);
+            let row = self.checkbox_row(
+                "new-project-restore",
+                TAB_RESTORE,
+                self.restore,
+                "Restore packages after creating",
+                None,
+                |this, _, cx| {
+                    this.restore = !this.restore;
+                    cx.notify();
+                },
+                cx,
+            );
+            rows.push((
+                vec![TAB_RESTORE],
+                Self::indented(row)
+                    .debug_selector(|| "new-project-restore-row".into())
+                    .into_any_element(),
+            ));
         }
+        let preview = self.preview(cx);
+        rows.push((
+            Vec::new(),
+            Self::indented(self.render_preview(preview, cx)).into_any_element(),
+        ));
         self.form_tab_children = rows
             .iter()
             .enumerate()
-            .filter_map(|(position, (tab_index, _))| {
-                tab_index.map(|tab_index| (tab_index, position))
+            .flat_map(|(position, (tab_indexes, _))| {
+                tab_indexes
+                    .iter()
+                    .map(move |tab_index| (*tab_index, position))
             })
             .collect();
         v_flex()
@@ -2964,13 +3490,8 @@ impl Render for NewProjectModal {
             ),
             Mode::Solution => "New Solution".to_string(),
         };
-        let viewport = window.viewport_size();
-        let max_width = (viewport.width - px(48.)).max(px(320.));
-        let max_height = (viewport.height - px(120.)).max(px(240.));
-        let preview = self.preview(cx);
-        let preview = self.render_preview(preview, cx);
-        let list = self.render_list(window, cx);
-        let filter = self.language_filter_menu(window, cx);
+        let modal_size = self.current_size(window.viewport_size());
+        let categories = self.render_categories(window, cx);
         let form = self.render_form(window, cx);
         let can_create = self.can_create();
         let cancel_focus = self.focus_handle_for(BUTTON_CANCEL, TAB_CANCEL, cx);
@@ -2981,20 +3502,6 @@ impl Render for NewProjectModal {
         let cancel_focused = cancel_focus.is_focused(window);
         let create_focused = create_focus.is_focused(window);
         let focus_color = colors.border_focused;
-        let restore_row = self.has_project().then(|| {
-            self.checkbox_row(
-                "new-project-restore",
-                TAB_RESTORE,
-                self.restore,
-                "Restore packages after creating",
-                None,
-                |this, _, cx| {
-                    this.restore = !this.restore;
-                    cx.notify();
-                },
-                cx,
-            )
-        });
 
         v_flex()
             .id("new-project-modal")
@@ -3008,12 +3515,12 @@ impl Render for NewProjectModal {
             }))
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::select_previous))
+            .on_drag_move(cx.listener(Self::drag_resize))
             .elevation_3(cx)
+            .relative()
             .overflow_hidden()
-            .w(rems(40.))
-            .h(rems(32.))
-            .max_w(max_width)
-            .max_h(max_height)
+            .w(modal_size.width)
+            .h(modal_size.height)
             .child(
                 h_flex()
                     .flex_none()
@@ -3029,7 +3536,7 @@ impl Render for NewProjectModal {
                     .min_h_0()
                     .child(
                         v_flex()
-                            .w(rems(15.))
+                            .w(px(SIDEBAR_WIDTH))
                             .flex_none()
                             .h_full()
                             .min_h_0()
@@ -3038,8 +3545,7 @@ impl Render for NewProjectModal {
                             .border_r_1()
                             .border_color(colors.border_variant)
                             .child(self.search.clone())
-                            .child(div().flex_none().child(filter))
-                            .child(list),
+                            .child(categories),
                     )
                     .child(
                         div()
@@ -3062,58 +3568,66 @@ impl Render for NewProjectModal {
                     ),
             )
             .child(
-                v_flex()
+                h_flex()
                     .flex_none()
                     .px_3()
                     .py_2()
                     .gap_2()
+                    .justify_between()
                     .border_t_1()
                     .border_color(colors.border_variant)
-                    .child(preview)
-                    .when_some(footer_message, |this, message| {
-                        this.child(
-                            Label::new(message)
-                                .size(LabelSize::Small)
-                                .color(Color::Error)
-                                .line_clamp(2),
-                        )
-                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .children(footer_message.map(|message| {
+                                Label::new(message)
+                                    .size(LabelSize::Small)
+                                    .color(Color::Error)
+                                    .line_clamp(2)
+                            })),
+                    )
                     .child(
                         h_flex()
-                            .justify_between()
+                            .flex_none()
                             .gap_2()
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .debug_selector(|| "new-project-footer-restore".into())
-                                    .children(restore_row),
-                            )
-                            .child(
-                                h_flex()
-                                    .flex_none()
-                                    .gap_2()
-                                    .child(Self::focus_ring(
-                                        cancel_focused,
-                                        Button::new(BUTTON_CANCEL, "Cancel")
-                                            .style(ButtonStyle::Subtle)
-                                            .track_focus(&cancel_focus)
-                                            .on_click(cx.listener(|_, _, _, cx| {
-                                                cx.emit(DismissEvent);
-                                            })),
-                                        focus_color,
-                                    ))
-                                    .child(Self::focus_ring(
-                                        create_focused,
-                                        Button::new(BUTTON_CREATE, "Create")
-                                            .style(ButtonStyle::Filled)
-                                            .track_focus(&create_focus)
-                                            .disabled(!can_create)
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.create(window, cx);
-                                            })),
-                                        focus_color,
-                                    )),
-                            ),
+                            .child(Self::focus_ring(
+                                cancel_focused,
+                                Button::new(BUTTON_CANCEL, "Cancel")
+                                    .style(ButtonStyle::Subtle)
+                                    .track_focus(&cancel_focus)
+                                    .on_click(cx.listener(|_, _, _, cx| {
+                                        cx.emit(DismissEvent);
+                                    })),
+                                focus_color,
+                            ))
+                            .child(Self::focus_ring(
+                                create_focused,
+                                Button::new(BUTTON_CREATE, "Create")
+                                    .style(ButtonStyle::Filled)
+                                    .track_focus(&create_focus)
+                                    .disabled(!can_create)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.create(window, cx);
+                                    })),
+                                focus_color,
+                            )),
+                    ),
+            )
+            .child(
+                div()
+                    .id("new-project-resize-grip")
+                    .absolute()
+                    .right_0()
+                    .bottom_0()
+                    .size_4()
+                    .cursor_nwse_resize()
+                    .on_drag(ResizeGrip, |_, _, _, cx| cx.new(|_| DragGhost))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        Icon::new(IconName::ArrowDownRight)
+                            .size(IconSize::XSmall)
+                            .color(Color::Muted),
                     ),
             )
     }

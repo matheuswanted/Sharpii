@@ -451,7 +451,8 @@ pub fn group_templates(templates: &[Template]) -> Vec<TemplateGroup> {
     groups
 }
 
-fn sort_languages(languages: &mut [String]) {
+/// C#, F#, VB first, then the rest alphabetically.
+pub fn sort_languages(languages: &mut [String]) {
     languages.sort_by_key(|language| {
         let rank = match language.as_str() {
             "C#" => 0,
@@ -510,6 +511,132 @@ pub fn solution_template(templates: &[Template]) -> Option<&Template> {
                 .iter()
                 .any(|short_name| short_name == "sln")
     })
+}
+
+// ---------------------------------------------------------------------------------------------
+// Categories
+// ---------------------------------------------------------------------------------------------
+
+/// What the left pane of the dialog lists. The order of `ALL` is the order on screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TemplateCategory {
+    Console,
+    ClassLibrary,
+    Web,
+    AiExtensions,
+    Services,
+    UnitTest,
+    Aspire,
+    Desktop,
+    /// Every group that no rule matches, so that no template is unreachable.
+    Other,
+}
+
+impl TemplateCategory {
+    pub const ALL: [Self; 9] = [
+        Self::Console,
+        Self::ClassLibrary,
+        Self::Web,
+        Self::AiExtensions,
+        Self::Services,
+        Self::UnitTest,
+        Self::Aspire,
+        Self::Desktop,
+        Self::Other,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Console => "Console",
+            Self::ClassLibrary => "Class Library",
+            Self::Web => "Web",
+            Self::AiExtensions => "AI Extensions",
+            Self::Services => "Services",
+            Self::UnitTest => "Unit Test",
+            Self::Aspire => "Aspire",
+            Self::Desktop => "Desktop",
+            Self::Other => "Other templates",
+        }
+    }
+
+    /// The header the category is listed under.
+    pub fn section(self) -> &'static str {
+        match self {
+            Self::Console
+            | Self::ClassLibrary
+            | Self::Web
+            | Self::AiExtensions
+            | Self::Services
+            | Self::UnitTest => ".NET",
+            Self::Aspire | Self::Desktop | Self::Other => "Other",
+        }
+    }
+}
+
+enum CategoryRule {
+    /// One of the classifications equals this, ignoring case.
+    Classification(&'static str),
+    /// One of the short names equals this.
+    ShortName(&'static str),
+}
+
+/// Checked in order, the first match wins. The order matters: Aspire test projects are Aspire, not
+/// Unit Test; a Razor class library carries both `Web` and `Library` and is Web; the Worker
+/// Service carries `Web` too and is told apart by its short name.
+const CATEGORY_RULES: [(CategoryRule, TemplateCategory); 10] = [
+    (
+        CategoryRule::Classification(".NET Aspire"),
+        TemplateCategory::Aspire,
+    ),
+    (
+        CategoryRule::Classification("Test"),
+        TemplateCategory::UnitTest,
+    ),
+    (
+        CategoryRule::Classification("AI"),
+        TemplateCategory::AiExtensions,
+    ),
+    (
+        CategoryRule::ShortName("worker"),
+        TemplateCategory::Services,
+    ),
+    (
+        CategoryRule::Classification("WPF"),
+        TemplateCategory::Desktop,
+    ),
+    (
+        CategoryRule::Classification("WinForms"),
+        TemplateCategory::Desktop,
+    ),
+    (CategoryRule::Classification("Web"), TemplateCategory::Web),
+    (
+        CategoryRule::Classification("Blazor"),
+        TemplateCategory::Web,
+    ),
+    (
+        CategoryRule::Classification("Library"),
+        TemplateCategory::ClassLibrary,
+    ),
+    (
+        CategoryRule::Classification("Console"),
+        TemplateCategory::Console,
+    ),
+];
+
+pub fn template_category(group: &TemplateGroup) -> TemplateCategory {
+    CATEGORY_RULES
+        .iter()
+        .find(|(rule, _)| match rule {
+            CategoryRule::Classification(wanted) => group
+                .classifications
+                .iter()
+                .any(|classification| classification.eq_ignore_ascii_case(wanted)),
+            CategoryRule::ShortName(wanted) => group
+                .short_names
+                .iter()
+                .any(|short_name| short_name == wanted),
+        })
+        .map_or(TemplateCategory::Other, |(_, category)| *category)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2399,5 +2526,166 @@ mod tests {
         assert_eq!(project_file_extension(Some("VB")), "vbproj");
         assert_eq!(project_file_extension(Some("C#")), "csproj");
         assert_eq!(project_file_extension(None), "csproj");
+    }
+
+    #[test]
+    fn the_excerpt_groups_land_in_their_categories() {
+        let catalog = catalog();
+        let groups = group_templates(&catalog.templates);
+        let category = |group_identity| template_category(group(&groups, group_identity));
+
+        assert_eq!(category("Microsoft.Web.WebApi"), TemplateCategory::Web);
+        assert_eq!(
+            category("Microsoft.Common.Library"),
+            TemplateCategory::ClassLibrary
+        );
+        assert_eq!(category("Microsoft.Test.xUnit"), TemplateCategory::UnitTest);
+        assert_eq!(
+            category("Microsoft.Standard.QuickStarts.EditorConfigFile"),
+            TemplateCategory::Other,
+            "a group no rule matches is not lost"
+        );
+    }
+
+    #[test]
+    fn the_category_rules_place_the_templates_of_the_installed_sdks() {
+        // source: short names and classifications of the project templates in the SDK 11.0.100,
+        // 10.0.400 and 9.0.203 caches on this machine (`~/.templateengine/dotnetcli`)
+        let cases: [(&str, &[&str], TemplateCategory); 22] = [
+            ("console", &["Common", "Console"], TemplateCategory::Console),
+            (
+                "classlib",
+                &["Common", "Library"],
+                TemplateCategory::ClassLibrary,
+            ),
+            ("web", &["Web", "Empty"], TemplateCategory::Web),
+            (
+                "webapi",
+                &["Web", "Web API", "API", "Service"],
+                TemplateCategory::Web,
+            ),
+            (
+                "grpc",
+                &["Web", "gRPC", "API", "Service"],
+                TemplateCategory::Web,
+            ),
+            (
+                "blazor",
+                &["Web", "Blazor", "WebAssembly"],
+                TemplateCategory::Web,
+            ),
+            (
+                "blazorwebworker",
+                &["Web", "Blazor", "WebAssembly", "Worker", "Library"],
+                TemplateCategory::Web,
+            ),
+            (
+                "blazorwasm-servicedefaults",
+                &["Blazor", "WebAssembly", "Library", "OpenTelemetry"],
+                TemplateCategory::Web,
+            ),
+            (
+                "razorclasslib",
+                &["Web", "Razor", "Library"],
+                TemplateCategory::Web,
+            ),
+            (
+                "mcpserver",
+                &["Common", "AI", "MCP"],
+                TemplateCategory::AiExtensions,
+            ),
+            (
+                "worker",
+                &["Common", "Worker", "Web"],
+                TemplateCategory::Services,
+            ),
+            (
+                "xunit",
+                &["Test", "xUnit", "Desktop", "Web"],
+                TemplateCategory::UnitTest,
+            ),
+            (
+                "mstest-playwright",
+                &["Test", "MSTest", "Playwright", "Desktop", "Web"],
+                TemplateCategory::UnitTest,
+            ),
+            (
+                "aspire-apphost",
+                &["Common", ".NET Aspire", "Cloud"],
+                TemplateCategory::Aspire,
+            ),
+            (
+                "aspire-servicedefaults",
+                &[
+                    "Common",
+                    ".NET Aspire",
+                    "Cloud",
+                    "Web",
+                    "Web API",
+                    "API",
+                    "Service",
+                ],
+                TemplateCategory::Aspire,
+            ),
+            (
+                "aspire-xunit",
+                &[
+                    "Common",
+                    ".NET Aspire",
+                    "Cloud",
+                    "Web",
+                    "Web API",
+                    "API",
+                    "Service",
+                    "Test",
+                    "xUnit",
+                ],
+                TemplateCategory::Aspire,
+            ),
+            ("wpf", &["Common", "WPF"], TemplateCategory::Desktop),
+            ("wpflib", &["Common", "WPF"], TemplateCategory::Desktop),
+            (
+                "winforms",
+                &["Common", "WinForms"],
+                TemplateCategory::Desktop,
+            ),
+            (
+                "winformslib",
+                &["Common", "WinForms"],
+                TemplateCategory::Desktop,
+            ),
+            ("editorconfig", &["Config"], TemplateCategory::Other),
+            ("sln", &["Solution"], TemplateCategory::Other),
+        ];
+        for (short_name, classifications, expected) in cases {
+            let group = TemplateGroup {
+                group_identity: short_name.to_string(),
+                name: short_name.to_string(),
+                short_names: vec![short_name.to_string()],
+                description: String::new(),
+                author: String::new(),
+                classifications: classifications.iter().map(ToString::to_string).collect(),
+                kind: TemplateKind::Project,
+                languages: Vec::new(),
+                default_language: None,
+                frameworks: Vec::new(),
+            };
+            assert_eq!(template_category(&group), expected, "{short_name}");
+        }
+    }
+
+    #[test]
+    fn categories_are_listed_in_screen_order_under_two_sections() {
+        let sections: Vec<&str> = TemplateCategory::ALL
+            .iter()
+            .map(|category| category.section())
+            .collect();
+        assert_eq!(
+            sections,
+            [
+                ".NET", ".NET", ".NET", ".NET", ".NET", ".NET", "Other", "Other", "Other"
+            ]
+        );
+        assert_eq!(TemplateCategory::Other.label(), "Other templates");
     }
 }
