@@ -1234,6 +1234,26 @@ fn has_strong_snippet_prefix_match(
     })
 }
 
+// dotnet-fork: what the C# `ctor` snippet names when it is not inside a type.
+const ENCLOSING_TYPE_PLACEHOLDER: &str = "${1:ClassName}";
+
+// dotnet-fork: the name of the C# type declaration around `anchor`.
+fn enclosing_type_name(snapshot: &BufferSnapshot, anchor: text::Anchor) -> Option<String> {
+    let offset = text::ToOffset::to_offset(&anchor, snapshot);
+    let mut node = snapshot.syntax_ancestor(offset..offset);
+    while let Some(current) = node {
+        if matches!(
+            current.kind(),
+            "class_declaration" | "struct_declaration" | "record_declaration"
+        ) {
+            let name = current.child_by_field_name("name")?;
+            return Some(snapshot.text_for_range(name.byte_range()).collect());
+        }
+        node = current.parent();
+    }
+    None
+}
+
 fn snippet_completions(
     project: &Project,
     buffer: &Entity<Buffer>,
@@ -1266,6 +1286,8 @@ fn snippet_completions(
         }));
     }
 
+    // dotnet-fork:
+    let enclosing_type = enclosing_type_name(&buffer.read(cx).snapshot(), buffer_anchor);
     let snapshot = buffer.read(cx).text_snapshot();
     let executor = cx.background_executor().clone();
 
@@ -1401,6 +1423,13 @@ fn snippet_completions(
                 let ((snippet_index, prefix_index), matching_prefix, _snippet_word_count) =
                     sorted_snippet_candidates[string_match.candidate_id];
                 let snippet = &snippets[snippet_index];
+                // dotnet-fork:
+                let body = match &enclosing_type {
+                    Some(name) => snippet
+                        .body
+                        .replace(ENCLOSING_TYPE_PLACEHOLDER, &format!("${{1:{name}}}")),
+                    None => snippet.body.clone(),
+                };
                 let start = buffer_offset - buffer_window_len;
                 let start = snapshot.anchor_before(start);
                 let range = start..buffer_anchor;
@@ -1411,7 +1440,7 @@ fn snippet_completions(
                 };
                 Completion {
                     replace_range: range,
-                    new_text: snippet.body.clone(),
+                    new_text: body.clone(),
                     source: CompletionSource::Lsp {
                         insert_range: None,
                         server_id: LanguageServerId(usize::MAX),
@@ -1428,7 +1457,7 @@ fn snippet_completions(
                             insert_text_format: Some(InsertTextFormat::SNIPPET),
                             text_edit: Some(lsp::CompletionTextEdit::InsertAndReplace(
                                 lsp::InsertReplaceEdit {
-                                    new_text: snippet.body.clone(),
+                                    new_text: body,
                                     insert: lsp_range,
                                     replace: lsp_range,
                                 },
