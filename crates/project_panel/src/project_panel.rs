@@ -5294,37 +5294,27 @@ impl ProjectPanel {
     fn open_project_row(
         &mut self,
         selection: SelectedEntry,
-        project_file: Option<ProjectEntryId>,
-        click_count: usize,
+        project_file: ProjectEntryId,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.selection = Some(selection);
         self.marked_entries.push(selection);
-        let Some(project_path) = project_file.and_then(|entry_id| {
-            let worktree = self
-                .project
-                .read(cx)
-                .worktree_for_id(selection.worktree_id, cx)?;
-            let entry = worktree.read(cx).entry_for_id(entry_id)?;
-            Some(ProjectPath {
-                worktree_id: selection.worktree_id,
-                path: entry.path.clone(),
+        let Some(project_path) = self
+            .project
+            .read(cx)
+            .worktree_for_id(selection.worktree_id, cx)
+            .and_then(|worktree| {
+                let entry = worktree.read(cx).entry_for_id(project_file)?;
+                Some(ProjectPath {
+                    worktree_id: selection.worktree_id,
+                    path: entry.path.clone(),
+                })
             })
-        }) else {
-            self.toggle_expanded(selection.entry_id, window, cx);
+        else {
             return;
         };
-        let allow_preview = PreviewTabsSettings::get_global(cx).enable_preview_from_project_panel
-            && click_count == 1;
-        dotnet_ui::open_project_file(
-            &self.workspace,
-            project_path,
-            click_count > 1,
-            allow_preview,
-            window,
-            cx,
-        );
+        dotnet_ui::open_project_file(&self.workspace, project_path, true, false, window, cx);
         cx.notify();
     }
 
@@ -7713,36 +7703,25 @@ impl ProjectPanel {
                             });
                             return;
                         }
-                        // dotnet-fork: a click on the solution row opens the solution file and a
-                        // double click folds the tree.
-                        if let Some(solution_file) =
-                            solution_file.clone().filter(|_| !event.modifiers().alt)
-                        {
-                            project_panel.selection = Some(selection);
-                            project_panel.marked_entries.push(selection);
-                            if event.click_count() > 1 {
+                        // dotnet-fork: as on any folder row, a click folds or unfolds. The second
+                        // click of a double click opens the solution or project file and undoes
+                        // the fold of the first.
+                        if event.click_count() > 1 && !event.modifiers().alt {
+                            if let Some(solution_file) = solution_file.clone() {
                                 project_panel.toggle_expanded(entry_id, window, cx);
+                                dotnet_ui::open_solution_file(
+                                    &project_panel.workspace,
+                                    solution_file,
+                                    window,
+                                    cx,
+                                );
                                 return;
                             }
-                            dotnet_ui::open_solution_file(
-                                &project_panel.workspace,
-                                solution_file,
-                                window,
-                                cx,
-                            );
-                            cx.notify();
-                            return;
-                        }
-                        // dotnet-fork:
-                        if let Some(project_file) = project_row.filter(|_| !event.modifiers().alt) {
-                            project_panel.open_project_row(
-                                selection,
-                                project_file,
-                                event.click_count(),
-                                window,
-                                cx,
-                            );
-                            return;
+                            if let Some(Some(project_file)) = project_row {
+                                project_panel.toggle_expanded(entry_id, window, cx);
+                                project_panel.open_project_row(selection, project_file, window, cx);
+                                return;
+                            }
                         }
                         if event.modifiers().alt {
                             project_panel.toggle_expand_all(entry_id, window, cx);

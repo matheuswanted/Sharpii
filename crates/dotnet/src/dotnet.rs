@@ -100,7 +100,7 @@ pub use scaffold::{
 };
 pub use solution::{
     Solution, SolutionFile, SolutionFolder, SolutionItem, SolutionProject, add_solution_folder,
-    entry_line, find_solution_files,
+    entry_line, find_solution_files, remove_solution_folder,
 };
 pub use solution_tree::{
     DependencyNode, DependencyPackage, ProjectDependencies, ProjectFilesMode, RowKey, RowState,

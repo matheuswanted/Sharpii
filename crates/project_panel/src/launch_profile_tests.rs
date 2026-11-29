@@ -600,19 +600,7 @@ async fn a_collapsed_root_keeps_the_controls_inside_the_default_panel_width(
     choose_solution(&setup, Some("VendorSmart.Core.Api.slnx"), cx);
     let launcher = launcher_bounds(cx).expect("the launcher is drawn on the root row");
     let position = point(launcher.left() - px(4.), launcher.center().y);
-    cx.simulate_event(gpui::MouseDownEvent {
-        position,
-        modifiers: Modifiers::none(),
-        button: gpui::MouseButton::Left,
-        click_count: 2,
-        first_mouse: false,
-    });
-    cx.simulate_event(gpui::MouseUpEvent {
-        position,
-        modifiers: Modifiers::none(),
-        button: gpui::MouseButton::Left,
-        click_count: 2,
-    });
+    cx.simulate_click(position, Modifiers::none());
     cx.run_until_parked();
     assert!(!root_is_expanded(&setup, cx), "the root is collapsed");
 

@@ -101,3 +101,69 @@ async fn a_name_that_cannot_be_used_keeps_the_dialog_open_with_the_reason(cx: &m
         "<Solution>\n  <Folder Name=\"/Apps/\" />\n</Solution>\n"
     );
 }
+
+#[gpui::test]
+async fn removing_an_empty_solution_folder_writes_the_file_without_asking(cx: &mut TestAppContext) {
+    let (fs, workspace, cx) = setup(cx).await;
+
+    let weak_workspace = workspace.downgrade();
+    cx.update(|window, cx| {
+        crate::solution_edit::remove_solution_folder(
+            weak_workspace,
+            PathBuf::from(path!("/root/Demo.slnx")),
+            "Apps".to_string(),
+            window,
+            cx,
+        )
+    });
+    cx.run_until_parked();
+
+    assert!(cx.pending_prompt().is_none());
+    assert_eq!(
+        fs.load(Path::new(path!("/root/Demo.slnx"))).await.unwrap(),
+        "<Solution>\n</Solution>\n"
+    );
+}
+
+#[gpui::test]
+async fn removing_a_solution_folder_with_a_project_asks_first(cx: &mut TestAppContext) {
+    let (fs, workspace, cx) = setup(cx).await;
+    let with_project = "<Solution>\n  <Folder Name=\"/Apps/\">\n    <Project Path=\"App/App.csproj\" />\n  </Folder>\n</Solution>\n";
+    fs.atomic_write(
+        PathBuf::from(path!("/root/Demo.slnx")),
+        with_project.to_string(),
+    )
+    .await
+    .unwrap();
+    let remove = |cx: &mut VisualTestContext| {
+        let weak_workspace = workspace.downgrade();
+        cx.update(|window, cx| {
+            crate::solution_edit::remove_solution_folder(
+                weak_workspace,
+                PathBuf::from(path!("/root/Demo.slnx")),
+                "Apps".to_string(),
+                window,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+    };
+
+    remove(cx);
+    let prompt = cx.pending_prompt().expect("a folder with a project asks");
+    assert_eq!(prompt.0, "Remove Apps from the solution?");
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert_eq!(
+        fs.load(Path::new(path!("/root/Demo.slnx"))).await.unwrap(),
+        with_project
+    );
+
+    remove(cx);
+    cx.simulate_prompt_answer("Remove");
+    cx.run_until_parked();
+    assert_eq!(
+        fs.load(Path::new(path!("/root/Demo.slnx"))).await.unwrap(),
+        "<Solution>\n</Solution>\n"
+    );
+}

@@ -246,19 +246,18 @@ fn toggle(setup: &Setup, id: ProjectEntryId, cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
-const SOLUTION_ROWS: [&str; 6] = [
+const SOLUTION_ROWS: [&str; 7] = [
     "v Sln  root",
     "    v Apps",
     "        > App",
     "    v Solution Items",
     "          README.md",
+    "    > Gone (missing)",
     "    > Lib",
 ];
 
 fn default_solution_rows() -> Vec<&'static str> {
-    let mut expected = SOLUTION_ROWS.to_vec();
-    expected.push("    > Gone (missing)");
-    expected
+    SOLUTION_ROWS.to_vec()
 }
 
 const STOCK_ROWS: [&str; 5] = [
@@ -335,8 +334,8 @@ async fn toggling_back_restores_the_stock_rows_exactly(cx: &mut TestAppContext) 
             "    > Apps <== selected",
             "    v Solution Items",
             "          README.md",
-            "    > Lib",
             "    > Gone (missing)",
+            "    > Lib",
         ]
     );
     choose(&setup, None, cx);
@@ -631,6 +630,7 @@ fn click_label(setup: &Setup, id: ProjectEntryId, click_count: usize, cx: &mut V
 fn double_click_label(setup: &Setup, id: ProjectEntryId, cx: &mut VisualTestContext) {
     let (row, _) = row_geometry(setup, id, cx);
     let position = point(row.origin.x + row.size.width * 0.6, row.center().y);
+    cx.simulate_click(position, Modifiers::none());
     cx.simulate_event(gpui::MouseDownEvent {
         position,
         modifiers: Modifiers::none(),
@@ -668,6 +668,14 @@ fn active_path(setup: &Setup, cx: &mut VisualTestContext) -> Option<String> {
     })
 }
 
+fn active_tab_is_preview(setup: &Setup, cx: &mut VisualTestContext) -> bool {
+    setup.workspace.read_with(cx, |workspace, cx| {
+        let pane = workspace.active_pane().read(cx);
+        pane.active_item()
+            .is_some_and(|item| pane.preview_item_id() == Some(item.item_id()))
+    })
+}
+
 fn selection(setup: &Setup, cx: &mut VisualTestContext) -> Option<ProjectEntryId> {
     setup.panel.read_with(cx, |panel, _| {
         panel.selection.map(|selection| selection.entry_id)
@@ -685,7 +693,9 @@ fn marked(setup: &Setup, cx: &mut VisualTestContext) -> Vec<ProjectEntryId> {
 }
 
 #[gpui::test]
-async fn arrow_toggles_and_label_opens_the_project_file(cx: &mut TestAppContext) {
+async fn arrow_and_single_click_fold_the_project_and_double_click_opens_its_file_keeping_the_fold(
+    cx: &mut TestAppContext,
+) {
     for auto_reveal in [true, false] {
         let (setup, window) = open_panel(cx, &[(path!("/root"), solution_tree())]).await;
         let cx = &mut VisualTestContext::from_window(window, cx);
@@ -707,14 +717,37 @@ async fn arrow_toggles_and_label_opens_the_project_file(cx: &mut TestAppContext)
 
         click_label(&setup, app, 1, cx);
 
+        assert!(
+            is_expanded(&setup, app_directory, cx),
+            "a single click unfolds the project (auto_reveal {auto_reveal})"
+        );
+        assert_eq!(
+            active_path(&setup, cx),
+            None,
+            "a single click opens nothing (auto_reveal {auto_reveal})"
+        );
+        assert_eq!(selection(&setup, cx), Some(app));
+        click_label(&setup, app, 1, cx);
+        assert!(
+            !is_expanded(&setup, app_directory, cx),
+            "a second single click folds it again (auto_reveal {auto_reveal})"
+        );
+        assert_eq!(active_path(&setup, cx), None);
+
+        double_click_label(&setup, app, cx);
+
         assert_eq!(
             active_path(&setup, cx).as_deref(),
             Some("src/App/App.csproj"),
             "auto_reveal {auto_reveal}"
         );
         assert!(
+            !active_tab_is_preview(&setup, cx),
+            "the double click opens a permanent tab (auto_reveal {auto_reveal})"
+        );
+        assert!(
             !is_expanded(&setup, app_directory, cx),
-            "the label click leaves the project collapsed (auto_reveal {auto_reveal})"
+            "the double click leaves a folded project folded (auto_reveal {auto_reveal})"
         );
         assert_eq!(selection(&setup, cx), Some(app));
         assert_eq!(marked(&setup, cx), [app]);
@@ -723,9 +756,9 @@ async fn arrow_toggles_and_label_opens_the_project_file(cx: &mut TestAppContext)
             ["v Sln  root", "    v Apps", "        > App <== selected",]
         );
 
-        // Already expanded: the click keeps it expanded.
+        // Already expanded: the double click keeps it expanded.
         click_arrow(&setup, app, cx);
-        click_label(&setup, app, 1, cx);
+        double_click_label(&setup, app, cx);
         assert!(is_expanded(&setup, app_directory, cx));
 
         // Show All Files lists the csproj, so a click on that row selects the csproj itself.
@@ -1154,9 +1187,18 @@ async fn editing_slnx_or_csproj_refreshes_the_rows(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let after_slnx = rows(&setup.panel, cx);
     assert_eq!(
-        after_slnx.last().map(String::as_str),
-        Some("    > App"),
-        "{after_slnx:#?}"
+        after_slnx,
+        [
+            "v Sln  root",
+            "    v Apps",
+            "        > App",
+            "    v Solution Items",
+            "          README.md",
+            "    > App",
+            "    > Gone (missing)",
+            "    v Lib <== selected",
+            "          B.cs",
+        ]
     );
 
     setup
@@ -1296,8 +1338,8 @@ async fn two_worktrees_one_in_solution_mode(cx: &mut TestAppContext) {
             "        > App",
             "    v Solution Items",
             "          README.md",
-            "    > Lib",
             "    > Gone (missing)",
+            "    > Lib",
             "v other",
             "    > a",
             "      c.txt",
@@ -1860,9 +1902,9 @@ async fn rows_inside_a_project_are_indented_one_step_under_it_in_every_folder_in
                 "              Program.cs",
                 "    v Solution Items",
                 "          README.md",
+                "    > Gone (missing)",
                 "    v Lib",
                 "          B.cs",
-                "    > Gone (missing)",
             ]
             .map(String::from),
             "{context}"
@@ -2070,8 +2112,8 @@ async fn a_solution_folder_row_has_a_menu_with_the_build_actions(cx: &mut TestAp
     );
     assert_eq!(
         selectable_entries(&setup, cx),
-        6,
-        "Build, Rebuild, Clean, Restore, New Project, New Solution Folder: no Run Tests without a test project, never Debug Tests"
+        7,
+        "Build, Rebuild, Clean, Restore, New Project, New Solution Folder, Remove Solution Folder: no Run Tests without a test project, never Debug Tests"
     );
     for (nth, action) in [
         BuildAction::Build,
@@ -2115,8 +2157,8 @@ async fn a_solution_folder_without_projects_offers_only_new_project(cx: &mut Tes
 
     assert_eq!(
         selectable_entries(&setup, cx),
-        2,
-        "a folder with no project has nothing to build, only New Project and New Solution Folder"
+        3,
+        "a folder with no project has nothing to build: New Project, New Solution Folder, Remove Solution Folder"
     );
     let project = row_id(&setup.panel, "App", cx);
     deploy(&setup, project, cx);
@@ -2140,15 +2182,15 @@ async fn a_folder_with_a_test_project_offers_run_tests_and_never_debug_tests(
     deploy(&setup, tests_folder, cx);
     assert_eq!(
         selectable_entries(&setup, cx),
-        7,
-        "the group, Run Tests, New Project and New Solution Folder"
+        8,
+        "the group, Run Tests, New Project, New Solution Folder and Remove Solution Folder"
     );
     let plain_folder = row_id(&setup.panel, "Plain", cx);
     deploy(&setup, plain_folder, cx);
     assert_eq!(
         selectable_entries(&setup, cx),
-        6,
-        "the group, New Project and New Solution Folder"
+        7,
+        "the group, New Project, New Solution Folder and Remove Solution Folder"
     );
 
     let rows = all_details(&setup.panel, cx);
@@ -2494,29 +2536,43 @@ async fn entering_solution_mode_with_a_collapsed_root_expands_it(cx: &mut TestAp
 }
 
 #[gpui::test]
-async fn the_solution_row_opens_its_file_on_click_and_folds_on_double_click(
+async fn the_solution_row_folds_on_click_and_opens_its_file_on_double_click_keeping_the_fold(
     cx: &mut TestAppContext,
 ) {
     let (setup, window) = open_panel(cx, &[(path!("/root"), solution_tree())]).await;
     let cx = &mut VisualTestContext::from_window(window, cx);
+    set_setting(cx, |panel| panel.auto_reveal_entries = Some(false));
     let root = entry_id(&setup, "", cx);
     choose(&setup, project_files("Sln.slnx"), cx);
+
     click_label(&setup, root, 1, cx);
-    assert_eq!(active_path(&setup, cx).as_deref(), Some("Sln.slnx"));
-    assert!(is_expanded(&setup, root, cx), "the click does not fold");
-    let mut seen = Vec::new();
-    for _ in 0..4 {
+    assert_eq!(active_path(&setup, cx), None, "a click opens nothing");
+    assert!(!is_expanded(&setup, root, cx), "the click folds");
+    assert_eq!(rows(&setup.panel, cx).len(), 1);
+    click_label(&setup, root, 1, cx);
+    assert!(is_expanded(&setup, root, cx), "the next click unfolds");
+    assert_eq!(rows(&setup.panel, cx).len(), default_solution_rows().len());
+
+    for expanded in [true, false, true] {
+        if is_expanded(&setup, root, cx) != expanded {
+            toggle(&setup, root, cx);
+        }
         double_click_label(&setup, root, cx);
-        seen.push((is_expanded(&setup, root, cx), rows(&setup.panel, cx).len()));
+        assert_eq!(
+            active_path(&setup, cx).as_deref(),
+            Some("Sln.slnx"),
+            "expanded {expanded}"
+        );
+        assert!(
+            !active_tab_is_preview(&setup, cx),
+            "the solution file is a permanent tab (expanded {expanded})"
+        );
+        assert_eq!(
+            is_expanded(&setup, root, cx),
+            expanded,
+            "a double click leaves the fold as it was (expanded {expanded})"
+        );
     }
-    assert_eq!(
-        seen.iter()
-            .map(|(expanded, _)| *expanded)
-            .collect::<Vec<_>>(),
-        [false, true, false, true]
-    );
-    assert_eq!(seen[0].1, 1, "a collapsed root shows only its own row");
-    assert_eq!(seen[1].1, default_solution_rows().len());
 
     choose(&setup, None, cx);
     click_label(&setup, root, 1, cx);
@@ -3081,12 +3137,12 @@ async fn dependencies_are_the_first_child_of_a_project_with_any_and_are_collapse
         rows(&setup.panel, cx),
         [
             "v Deps  root",
+            "    v Bare",
+            "    v Core <== selected",
+            "        > Dependencies",
             "    v Web",
             "        > Dependencies",
             "          Program.cs",
-            "    v Core <== selected",
-            "        > Dependencies",
-            "    v Bare",
         ]
         .map(String::from),
         "Bare has neither packages nor references, so it has no node"
@@ -3111,13 +3167,13 @@ async fn expanding_dependencies_lists_packages_with_central_versions_and_project
     assert_eq!(
         rows(&setup.panel, cx)[1..],
         [
+            "    > Bare",
+            "    > Core",
             "    v Web",
             "        v Dependencies <== selected",
             "            > Packages",
             "            > Projects",
             "          Program.cs",
-            "    > Core",
-            "    > Bare",
         ]
         .map(String::from)
     );
@@ -3128,7 +3184,7 @@ async fn expanding_dependencies_lists_packages_with_central_versions_and_project
     }
 
     assert_eq!(
-        rows(&setup.panel, cx)[2..],
+        rows(&setup.panel, cx)[4..],
         [
             "        v Dependencies",
             "            v Packages",
@@ -3137,8 +3193,6 @@ async fn expanding_dependencies_lists_packages_with_central_versions_and_project
             "            v Projects <== selected",
             "                  Core",
             "          Program.cs",
-            "    > Core",
-            "    > Bare",
         ]
         .map(String::from)
     );
@@ -3247,13 +3301,13 @@ async fn the_dependencies_follow_the_files_mode_and_the_csproj_and_props_files(
     assert_eq!(
         rows(&setup.panel, cx)[1..],
         [
-            "    > Web",
+            "    > Bare",
             "    v Core",
             "        v Dependencies",
             "            v Packages <== selected",
             "                  Serilog",
             "          Core.csproj (muted)",
-            "    > Bare",
+            "    > Web",
         ]
         .map(String::from),
         "show all files keeps the node and lists the csproj after it"

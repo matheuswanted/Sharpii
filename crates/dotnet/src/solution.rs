@@ -178,6 +178,157 @@ pub fn add_solution_folder(
     }
 }
 
+/// The text of the solution file at `path` without the solution folder `folder` (names joined
+/// with `/`) and without everything in it: nested folders, projects and files leave the solution
+/// too. Nothing on disk is touched.
+pub fn remove_solution_folder(path: &str, text: &str, folder: &str) -> Result<String> {
+    let segments: Vec<&str> = folder
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .collect();
+    ensure!(!segments.is_empty(), "No folder was named.");
+    if path.to_ascii_lowercase().ends_with(".slnx") {
+        remove_slnx_folder(text, &segments)
+    } else {
+        remove_sln_folder(text, &segments)
+    }
+}
+
+/// `start..end` widened to whole lines when only blanks share them with it.
+fn whole_lines(text: &str, start: usize, end: usize) -> (usize, usize) {
+    let line_start = text[..start].rfind('\n').map_or(0, |index| index + 1);
+    let line_end = text[end..]
+        .find('\n')
+        .map_or(text.len(), |index| end + index + 1);
+    if text[line_start..start].trim().is_empty() && text[end..line_end].trim().is_empty() {
+        (line_start, line_end)
+    } else {
+        (start, end)
+    }
+}
+
+fn remove_slnx_folder(text: &str, segments: &[&str]) -> Result<String> {
+    let mut target = String::from("/");
+    for segment in segments {
+        target.push_str(segment);
+        target.push('/');
+    }
+    let body = strip_bom(text);
+    let offset = text.len() - body.len();
+    let mut reader = Reader::from_str(body);
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    let mut open: Option<(usize, usize)> = None;
+    loop {
+        let event_start = offset + reader.buffer_position() as usize;
+        let event = reader
+            .read_event()
+            .context("solution file is not valid XML")?;
+        let event_end = offset + reader.buffer_position() as usize;
+        let matches = |start: &quick_xml::events::BytesStart<'_>| -> Result<bool> {
+            if local_name(start) != "Folder" {
+                return Ok(false);
+            }
+            let attributes = attribute_map(start)?;
+            Ok(attribute(&attributes, "Name").is_some_and(|name| {
+                let name = if name.ends_with('/') {
+                    name.to_string()
+                } else {
+                    format!("{name}/")
+                };
+                name.starts_with(&target)
+            }))
+        };
+        match (&event, open) {
+            (Event::Eof, _) => break,
+            (Event::Start(_), Some((start, depth))) => open = Some((start, depth + 1)),
+            (Event::End(_), Some((start, 0))) => {
+                ranges.push((start, event_end));
+                open = None;
+            }
+            (Event::End(_), Some((start, depth))) => open = Some((start, depth - 1)),
+            (Event::Start(start), None) if matches(start)? => open = Some((event_start, 0)),
+            (Event::Empty(start), None) if matches(start)? => ranges.push((event_start, event_end)),
+            _ => {}
+        }
+    }
+    ensure!(!ranges.is_empty(), "The solution has no folder {target}.");
+    let mut edited = text.to_string();
+    for (start, end) in ranges.into_iter().rev() {
+        let (start, end) = whole_lines(&edited, start, end);
+        edited.replace_range(start..end, "");
+    }
+    Ok(edited)
+}
+
+fn remove_sln_folder(text: &str, segments: &[&str]) -> Result<String> {
+    let mut folders: Vec<(String, String)> = Vec::new();
+    let mut parents: HashMap<String, String> = HashMap::new();
+    let mut in_nested_projects = false;
+    for line in text.lines().map(str::trim) {
+        if line.starts_with("Project(") {
+            let quoted: Vec<&str> = line.split('"').skip(1).step_by(2).collect();
+            if let [type_guid, folder_name, _, guid, ..] = quoted.as_slice()
+                && type_guid.eq_ignore_ascii_case(SOLUTION_FOLDER_TYPE_GUID)
+            {
+                folders.push((guid.to_ascii_uppercase(), folder_name.to_string()));
+            }
+        } else if line.starts_with("GlobalSection(NestedProjects)") {
+            in_nested_projects = true;
+        } else if line == "EndGlobalSection" {
+            in_nested_projects = false;
+        } else if in_nested_projects && let Some((child, parent)) = line.split_once('=') {
+            parents.insert(
+                child.trim().to_ascii_uppercase(),
+                parent.trim().to_ascii_uppercase(),
+            );
+        }
+    }
+    let mut folder_guid: Option<&str> = None;
+    for segment in segments {
+        let found = folders.iter().find(|(guid, folder_name)| {
+            folder_name == segment && parents.get(guid).map(String::as_str) == folder_guid
+        });
+        let (guid, _) = found.with_context(|| format!("The solution has no folder {segment}."))?;
+        folder_guid = Some(guid);
+    }
+    let mut removed: HashSet<String> = HashSet::new();
+    removed.extend(folder_guid.map(str::to_string));
+    loop {
+        let before = removed.len();
+        for (child, parent) in &parents {
+            if removed.contains(parent) {
+                removed.insert(child.clone());
+            }
+        }
+        if removed.len() == before {
+            break;
+        }
+    }
+
+    let mut edited = String::with_capacity(text.len());
+    let mut in_removed_record = false;
+    for raw_line in text.split_inclusive('\n') {
+        let line = raw_line.trim();
+        if line.starts_with("Project(") {
+            let quoted: Vec<&str> = line.split('"').skip(1).step_by(2).collect();
+            in_removed_record = quoted
+                .get(3)
+                .is_some_and(|guid| removed.contains(&guid.to_ascii_uppercase()));
+        }
+        let names_removed = line.starts_with('{')
+            && line
+                .get(..38)
+                .is_some_and(|guid| removed.contains(&guid.to_ascii_uppercase()));
+        if !in_removed_record && !names_removed {
+            edited.push_str(raw_line);
+        }
+        if line == "EndProject" {
+            in_removed_record = false;
+        }
+    }
+    Ok(edited)
+}
+
 fn add_slnx_folder(
     text: &str,
     parent_segments: &[&str],
@@ -703,6 +854,61 @@ mod tests {
             assert!(add_solution_folder(path, text, Some("Nope"), "Docs", GUID).is_err());
             assert!(add_solution_folder(path, text, None, "a/b", GUID).is_err());
             assert!(add_solution_folder(path, text, None, "  ", GUID).is_err());
+        }
+    }
+
+    #[test]
+    fn remove_solution_folder_takes_the_folder_and_what_is_in_it_out_of_both_formats() {
+        for (path, text) in [
+            ("Sample.slnx", GENERATED_MIGRATED_SLNX),
+            ("Sample.sln", GENERATED_SLN),
+        ] {
+            let edited = remove_solution_folder(path, text, "Src/Nested").unwrap();
+            let solution = Solution::parse(path, &edited).unwrap();
+            assert_eq!(folder_names(&folder(&solution.items, "Src").items), [""; 0]);
+            assert_eq!(
+                solution
+                    .projects()
+                    .iter()
+                    .map(|project| project.name.as_str())
+                    .collect::<Vec<_>>(),
+                ["Lib.Core", "App.Tests", "Tool"],
+                "{path}"
+            );
+
+            let edited = remove_solution_folder(path, text, "Src").unwrap();
+            let solution = Solution::parse(path, &edited).unwrap();
+            assert_eq!(folder_names(&solution.items), ["Tests"], "{path}");
+            assert_eq!(
+                solution
+                    .projects()
+                    .iter()
+                    .map(|project| project.name.as_str())
+                    .collect::<Vec<_>>(),
+                ["App.Tests", "Tool"],
+                "{path}"
+            );
+            assert!(!edited.contains("Lib.Core"), "{path}");
+            assert!(
+                !edited.contains("EE24DF81-F69B-4624-B704-A2DF77A3DBF4"),
+                "{path}: the rows of the removed project are gone too"
+            );
+
+            assert!(remove_solution_folder(path, text, "Nope").is_err());
+
+            let added = add_solution_folder(
+                path,
+                text,
+                None,
+                "Docs",
+                "{11111111-2222-3333-4444-555555555555}",
+            )
+            .unwrap();
+            assert_eq!(
+                remove_solution_folder(path, &added, "Docs").unwrap(),
+                text,
+                "{path}"
+            );
         }
     }
 

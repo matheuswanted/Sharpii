@@ -1,20 +1,109 @@
 use std::{
     collections::hash_map::DefaultHasher,
     hash::{Hash as _, Hasher as _},
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::SystemTime,
 };
 
-use dotnet::add_solution_folder;
+use dotnet::{Solution, add_solution_folder, remove_solution_folder as without_solution_folder};
 use gpui::{
-    App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Render, SharedString,
-    Task, WeakEntity, Window,
+    App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, PromptLevel, Render,
+    SharedString, Task, WeakEntity, Window,
 };
 use project::Project;
 use ui::{Button, Color, Label, LabelSize, prelude::*};
 use ui_input::InputField;
 use util::ResultExt as _;
-use workspace::{ModalView, Workspace};
+use workspace::{ModalView, Workspace, notifications::NotificationId};
+
+use crate::{build_problems::show_toast, restore::roslyn_servers};
+
+pub(crate) struct SolutionEditResult;
+
+/// Tells Roslyn the solution file changed, the way a file watcher would.
+fn notify_solution_changed(project: &Entity<Project>, solution: &Path, cx: &App) {
+    let Ok(uri) = lsp::Uri::from_file_path(solution) else {
+        return;
+    };
+    for server in roslyn_servers(project.read(cx), cx) {
+        server
+            .notify::<lsp::notification::DidChangeWatchedFiles>(lsp::DidChangeWatchedFilesParams {
+                changes: vec![lsp::FileEvent::new(
+                    uri.clone(),
+                    lsp::FileChangeType::CHANGED,
+                )],
+            })
+            .log_err();
+    }
+}
+
+/// Takes the solution folder `folder` (names joined with `/`) out of `solution`, with the nested
+/// folders and projects in it. A folder that holds projects asks first; nothing on disk is deleted.
+pub(crate) fn remove_solution_folder(
+    workspace: WeakEntity<Workspace>,
+    solution: PathBuf,
+    folder: String,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(project) = workspace
+        .read_with(cx, |workspace, _| workspace.project().clone())
+        .log_err()
+    else {
+        return;
+    };
+    let fs = project.read(cx).fs().clone();
+    window
+        .spawn(cx, async move |cx| {
+            let removed = async {
+                let path = solution.to_string_lossy();
+                let text = fs.load(&solution).await?;
+                let projects = Solution::parse(&path, &text)?
+                    .projects_in_folder(&folder)
+                    .len();
+                if projects > 0 {
+                    let name = folder.rsplit('/').next().unwrap_or(&folder);
+                    let answer = cx.update(|window, cx| {
+                        window.prompt(
+                            PromptLevel::Warning,
+                            &format!("Remove {name} from the solution?"),
+                            Some(&format!(
+                                "{} in it will leave the solution too. The files stay on disk.",
+                                if projects == 1 {
+                                    "The project".to_string()
+                                } else {
+                                    format!("The {projects} projects")
+                                }
+                            )),
+                            &["Remove", "Cancel"],
+                            cx,
+                        )
+                    })?;
+                    if answer.await != Ok(0) {
+                        return anyhow::Ok(false);
+                    }
+                }
+                let edited = without_solution_folder(&path, &text, &folder)?;
+                fs.atomic_write(solution.clone(), edited).await?;
+                Ok(true)
+            }
+            .await;
+            cx.update(|_, cx| match removed {
+                Ok(true) => notify_solution_changed(&project, &solution, cx),
+                Ok(false) => {}
+                Err(error) => show_toast(
+                    &workspace,
+                    NotificationId::unique::<SolutionEditResult>(),
+                    format!("Could not remove the folder: {error:#}"),
+                    false,
+                    None,
+                    cx,
+                ),
+            })
+            .log_err();
+        })
+        .detach();
+}
 
 /// Asks for the name of a solution folder and writes it into `solution`, under the solution
 /// folder `parent` (names joined with `/`; `None` is the root of the solution).
