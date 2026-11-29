@@ -14,14 +14,16 @@ use dotnet::{
 };
 use fs::Fs;
 use futures::{FutureExt as _, StreamExt as _, channel::oneshot, select_biased};
-use gpui::{AppContext as _, AsyncApp, Context, Entity, SharedString, Task, WeakEntity};
-use language::Buffer;
+use gpui::{AppContext as _, AsyncApp, Context, SharedString, Task, WeakEntity};
 use lsp::{LanguageServer, LanguageServerId};
-use project::{Project, WorktreeId, lsp_store::OpenLspBufferHandle};
+use project::{Project, WorktreeId};
 use worktree::{PathChange, UpdatedEntriesSet};
 
 use super::{Discovery, TestPanel, TestRowKey, candidate_files};
-use crate::{restore::ROSLYN_SERVER_NAME, test_lens::source_symbol_kind};
+use crate::{
+    restore::{ROSLYN_SERVER_NAME, RoslynHost},
+    test_lens::source_symbol_kind,
+};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
 const SYMBOL_TIMEOUT: Duration = Duration::from_secs(60);
@@ -85,8 +87,6 @@ pub(super) struct SourceDiscovery {
     pub(super) server: Option<LanguageServerId>,
     /// Set while the task waits for the server to start.
     pub(super) server_ready: Option<oneshot::Sender<()>>,
-    /// The hidden buffer that starts the server, dropped when the sweep ends.
-    pub(super) bootstrap: Option<(Entity<Buffer>, OpenLspBufferHandle)>,
     /// Attribute names the per-file refresh scans for, beside `TEST_ATTRIBUTES`.
     pub(super) spellings: Vec<String>,
     /// Paths saved while the sweep ran or after it: the refresh re-reads them.
@@ -206,7 +206,6 @@ impl TestPanel {
         let generation = self.source.generation;
         self.source.task = None;
         self.source.refresh = None;
-        self.source.bootstrap = None;
         self.source.server_ready = None;
         self.source.changed.clear();
         self.source.in_flight = None;
@@ -234,7 +233,6 @@ impl TestPanel {
             state,
             SourceState::Done | SourceState::Unavailable(_) | SourceState::Idle
         ) {
-            self.source.bootstrap = None;
             self.source.server_ready = None;
         }
         let leaves_discovering = was_discovering && state != SourceState::Discovering;
@@ -699,28 +697,20 @@ async fn acquire_server(
         this.source.server_ready = Some(ready_sender);
         let project = this.project.clone();
         let project_path = project.read(cx).find_project_path(first_probe, cx)?;
-        Some(project.update(cx, |project, cx| project.open_buffer(project_path, cx)))
+        Some(RoslynHost::start_with_file(&project, project_path, cx))
     })?;
     let Some(opening) = opening else {
         settle(this, generation, SourceUnavailable::NoServer, cx);
         return None;
     };
-    let buffer = match opening.await {
-        Ok(buffer) => buffer,
-        Err(error) => {
-            log::warn!(
-                "dotnet test explorer: could not open a file for the language server: {error:#}"
-            );
-            settle(this, generation, SourceUnavailable::NoServer, cx);
-            return None;
-        }
-    };
+    if let Err(error) = opening.await {
+        log::warn!(
+            "dotnet test explorer: could not open a file for the language server: {error:#}"
+        );
+        settle(this, generation, SourceUnavailable::NoServer, cx);
+        return None;
+    }
     let started = update_current(this, generation, cx, |this, cx| {
-        let project = this.project.clone();
-        let handle = project.update(cx, |project, cx| {
-            project.register_buffer_with_language_servers(&buffer, cx)
-        });
-        this.source.bootstrap = Some((buffer, handle));
         roslyn_server_for_worktree(this.project.read(cx), worktree_id, cx)
     })?;
     if started.is_some() {

@@ -815,12 +815,6 @@ async fn a_hidden_buffer_starts_roslyn_when_none_runs(cx: &mut TestAppContext) {
     harness.open_panel(cx);
     assert_eq!(harness.server_count(cx), 1);
     assert_eq!(harness.source_state(cx), "done");
-    assert!(
-        harness
-            .panel
-            .read_with(cx, |panel, _| panel.source.bootstrap.is_none()),
-        "the hidden buffer is dropped when the sweep ends"
-    );
     cx.run_until_parked();
     assert_eq!(harness.server_count(cx), 1, "the server stays");
 }

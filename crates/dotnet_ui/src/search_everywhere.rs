@@ -36,6 +36,7 @@ use crate::{
         EndpointMatch, active_worktree_filter, browse_endpoints, endpoint_empty_text,
         endpoint_path, endpoint_row, open_endpoint, search_endpoints,
     },
+    restore::{ROSLYN_SERVER_NAME, RoslynHost},
 };
 
 actions!(
@@ -57,7 +58,9 @@ const SYMBOL_SECTION_CAP: usize = 5;
 const FILE_SECTION_CAP: usize = 10;
 
 pub fn init(cx: &mut App) {
-    cx.observe_new(|workspace: &mut Workspace, _, _cx| {
+    cx.observe_new(|workspace: &mut Workspace, _, cx| {
+        // Created with the workspace so that it sees every language server start.
+        RoslynHost::get_or_create(workspace.project(), cx);
         let held_index: Rc<RefCell<Option<Entity<EndpointIndex>>>> = Rc::new(RefCell::new(None));
         workspace.register_action(move |workspace, _: &SearchEverywhere, window, cx| {
             // Another dialog keeps what was typed into it: a double Shift there opens nothing.
@@ -69,7 +72,12 @@ pub fn init(cx: &mut App) {
                 return;
             }
             let project = workspace.project().clone();
-            let index = has_dotnet_root(project.read(cx), cx).then(|| {
+            let roslyn = RoslynHost::get_or_create(&project, cx);
+            let is_dotnet = has_dotnet_root(project.read(cx), cx);
+            if is_dotnet {
+                roslyn.update(cx, |roslyn, cx| roslyn.ensure_started(&project, cx));
+            }
+            let index = is_dotnet.then(|| {
                 held_index
                     .borrow_mut()
                     .get_or_insert_with(|| EndpointIndex::get_or_create(project.clone(), cx))
@@ -82,7 +90,15 @@ pub fn init(cx: &mut App) {
                 .collect();
             let weak_workspace = cx.entity().downgrade();
             workspace.toggle_modal(window, cx, move |window, cx| {
-                SearchEverywhereModal::new(weak_workspace, project, index, recent_files, window, cx)
+                SearchEverywhereModal::new(
+                    weak_workspace,
+                    project,
+                    index,
+                    roslyn,
+                    recent_files,
+                    window,
+                    cx,
+                )
             });
         });
     })
@@ -208,6 +224,7 @@ impl SearchEverywhereModal {
         workspace: WeakEntity<Workspace>,
         project: Entity<Project>,
         index: Option<Entity<EndpointIndex>>,
+        roslyn: Entity<RoslynHost>,
         recent_files: Vec<ProjectPath>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -217,6 +234,7 @@ impl SearchEverywhereModal {
             workspace,
             project.clone(),
             index.clone(),
+            roslyn.clone(),
             recent_files,
         );
         let preview = picker_preview::editor_preview(project.clone(), window, cx);
@@ -225,15 +243,21 @@ impl SearchEverywhereModal {
         });
         let picker_focus_handle = picker.focus_handle(cx);
 
-        let mut subscriptions = vec![cx.subscribe_in(
-            &project,
-            window,
-            |this, _, event: &project::Event, window, cx| {
-                if matches!(event, project::Event::ActiveWorktreeChanged(_)) {
-                    this.refresh(window, cx);
-                }
-            },
-        )];
+        let mut subscriptions = vec![
+            cx.subscribe_in(
+                &project,
+                window,
+                |this, _, event: &project::Event, window, cx| match event {
+                    project::Event::ActiveWorktreeChanged(_) => this.refresh(window, cx),
+                    project::Event::LanguageServerAdded(..)
+                    | project::Event::LanguageServerRemoved(_) => this.refresh_symbols(window, cx),
+                    _ => {}
+                },
+            ),
+            cx.observe_in(&roslyn, window, |this, _, window, cx| {
+                this.refresh_symbols(window, cx)
+            }),
+        ];
         if let Some(index) = &index {
             subscriptions.push(cx.observe_in(index, window, |this, _, window, cx| {
                 this.refresh(window, cx)
@@ -249,6 +273,19 @@ impl SearchEverywhereModal {
     fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.picker
             .update(cx, |picker, cx| picker.refresh(window, cx));
+    }
+
+    /// A language server came, went or finished loading: when that changes what the symbol
+    /// tabs can say, the query is asked again without the user typing.
+    fn refresh_symbols(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.picker.update(cx, |picker, cx| {
+            if picker.delegate.symbol_state(cx) == picker.delegate.symbol_state {
+                return;
+            }
+            picker.delegate.symbols_for = None;
+            picker.delegate.symbol_request = None;
+            picker.refresh(window, cx);
+        });
     }
 
     fn cycle_tab(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
@@ -312,6 +349,7 @@ pub(crate) struct SearchEverywhereDelegate {
     project: Entity<Project>,
     /// Present when the project has a .NET root; without it the Endpoints tab does not exist.
     index: Option<Entity<EndpointIndex>>,
+    roslyn: Entity<RoslynHost>,
     recent_files: Vec<ProjectPath>,
     pub(crate) tab: Tab,
     query: String,
@@ -330,7 +368,7 @@ pub(crate) struct SearchEverywhereDelegate {
     /// The query whose answer is awaited (debounce included). An answer for any other is dropped.
     pub(crate) symbol_request: Option<String>,
     symbol_failed: bool,
-    symbol_provider: bool,
+    symbol_state: SymbolState,
     symbol_task: Task<()>,
     show_worktree_root_name: bool,
     pub(crate) rows: Vec<Row>,
@@ -343,6 +381,7 @@ impl SearchEverywhereDelegate {
         workspace: WeakEntity<Workspace>,
         project: Entity<Project>,
         index: Option<Entity<EndpointIndex>>,
+        roslyn: Entity<RoslynHost>,
         recent_files: Vec<ProjectPath>,
     ) -> Self {
         Self {
@@ -350,6 +389,7 @@ impl SearchEverywhereDelegate {
             workspace,
             project,
             index,
+            roslyn,
             recent_files,
             tab: Tab::All,
             query: String::new(),
@@ -363,7 +403,7 @@ impl SearchEverywhereDelegate {
             symbol_matches: Vec::new(),
             symbol_request: None,
             symbol_failed: false,
-            symbol_provider: true,
+            symbol_state: SymbolState::Ready,
             symbol_task: Task::ready(()),
             show_worktree_root_name: false,
             rows: Vec::new(),
@@ -404,10 +444,56 @@ impl SearchEverywhereDelegate {
         self.query.trim().is_empty()
     }
 
+    /// What the language servers of the project can do for `workspace/symbol` right now.
+    fn symbol_state(&self, cx: &App) -> SymbolState {
+        let project = self.project.read(cx);
+        let roslyn = self.roslyn.read(cx);
+        let lsp_store = project.lsp_store().read(cx);
+        let mut loading = false;
+        for (id, status) in lsp_store.language_server_statuses() {
+            match lsp_store.language_server_for_id(id) {
+                // Servers of a remote project cannot be asked, so they count as capable.
+                None => return SymbolState::Ready,
+                Some(server) => {
+                    let provides = match server.capabilities().workspace_symbol_provider {
+                        Some(lsp::OneOf::Left(supported)) => supported,
+                        Some(lsp::OneOf::Right(_)) => true,
+                        None => false,
+                    };
+                    if !provides {
+                        continue;
+                    }
+                    if status.name.0.as_ref() == ROSLYN_SERVER_NAME && !roslyn.is_loaded(id) {
+                        loading = true;
+                    } else {
+                        return SymbolState::Ready;
+                    }
+                }
+            }
+        }
+        if loading {
+            SymbolState::Loading
+        } else if roslyn.is_starting() {
+            SymbolState::Starting
+        } else {
+            SymbolState::Missing
+        }
+    }
+
     fn symbol_notice(&self) -> Option<SharedString> {
-        if !self.symbol_provider {
-            return matches!(self.tab, Tab::Types | Tab::Symbols)
-                .then(|| "No language server in this project provides symbols.".into());
+        let waiting = match self.symbol_state {
+            SymbolState::Missing => {
+                return matches!(self.tab, Tab::Types | Tab::Symbols)
+                    .then(|| "No language server in this project provides symbols.".into());
+            }
+            SymbolState::Starting => Some("Starting the C# language server…"),
+            SymbolState::Loading => Some("Loading the solution…"),
+            SymbolState::Ready => None,
+        };
+        if let Some(text) = waiting {
+            return (matches!(self.tab, Tab::Types | Tab::Symbols)
+                || (self.tab == Tab::All && !self.query_is_empty()))
+            .then(|| text.into());
         }
         if self.query_is_empty() {
             None
@@ -919,20 +1005,16 @@ fn project_path_for_match(project: &Project, found: &PathMatch, cx: &App) -> Pro
     }
 }
 
-/// Whether some language server of the project answers `workspace/symbol`. Servers of a remote
-/// project cannot be asked, so they count as capable.
-fn has_symbol_provider(project: &Project, cx: &App) -> bool {
-    let lsp_store = project.lsp_store();
-    let lsp_store = lsp_store.read(cx);
-    lsp_store.language_server_statuses().any(|(id, _)| {
-        lsp_store.language_server_for_id(id).is_none_or(|server| {
-            match server.capabilities().workspace_symbol_provider {
-                Some(lsp::OneOf::Left(supported)) => supported,
-                Some(lsp::OneOf::Right(_)) => true,
-                None => false,
-            }
-        })
-    })
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SymbolState {
+    /// Some server answers `workspace/symbol`.
+    Ready,
+    /// Roslyn runs but has not loaded the solution: it would answer with nothing.
+    Loading,
+    /// A Roslyn start was asked for and no server is there yet.
+    Starting,
+    /// No server provides symbols and none is being started.
+    Missing,
 }
 
 impl PickerDelegate for SearchEverywhereDelegate {
@@ -997,9 +1079,9 @@ impl PickerDelegate for SearchEverywhereDelegate {
         self.query = query.clone();
         let query_is_empty = self.query_is_empty();
         self.show_worktree_root_name = self.project.read(cx).visible_worktrees(cx).count() > 1;
-        self.symbol_provider = has_symbol_provider(self.project.read(cx), cx);
+        self.symbol_state = self.symbol_state(cx);
 
-        if tab.includes_symbols() && !query_is_empty && self.symbol_provider {
+        if tab.includes_symbols() && !query_is_empty && self.symbol_state == SymbolState::Ready {
             self.filter_symbols(&query, cx);
             if self.symbols_for.as_deref() != Some(query.as_str())
                 && self.symbol_request.as_deref() != Some(query.as_str())
