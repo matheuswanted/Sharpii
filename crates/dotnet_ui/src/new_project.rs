@@ -137,6 +137,10 @@ const MODAL_TOP: f32 = 80.;
 const SIDEBAR_WIDTH: f32 = 250.;
 const LABEL_WIDTH: f32 = 150.;
 const TEMPLATE_ROW_HEIGHT: f32 = 28.;
+/// The width of the label of a dropdown trigger, before the chevron and the padding.
+const DROPDOWN_MIN_WIDTH: f32 = 8.5;
+/// The right padding of the footer: the 16 px grip plus a 16 px gap before the Create button.
+const FOOTER_GRIP_CLEARANCE: f32 = 32.;
 const TEMPLATE_ROWS_SHOWN: f32 = 8.;
 const UNSUPPORTED_HEADER: &str = "Not supported for the selected target framework";
 
@@ -3137,9 +3141,16 @@ impl NewProjectModal {
         let weak = cx.weak_entity();
         let id = id.into();
         let handle = self.menu_handles.entry(id.clone()).or_default().clone();
-        DropdownMenu::new(
+        // The trigger is as wide as its text needs, at least `DROPDOWN_MIN_WIDTH`, and keeps its
+        // text at the left: `full_width` would stretch it over the whole column and centre the
+        // text.
+        let label = h_flex()
+            .min_w(rems(DROPDOWN_MIN_WIDTH))
+            .child(Label::new(current))
+            .into_any_element();
+        DropdownMenu::new_with_element(
             id,
-            current,
+            label,
             ContextMenu::build(window, cx, move |mut menu, _, _| {
                 for (value, label, description) in choices {
                     let weak = weak.clone();
@@ -3348,33 +3359,31 @@ impl NewProjectModal {
                     .map(|(_, shown, _)| shown.clone())
                     .unwrap_or_default();
                 let parameter_name = name.clone();
-                let menu = self
-                    .choice_menu(
-                        format!("new-project-parameter-{name}"),
-                        current.into(),
-                        choices,
-                        selected,
-                        move |this, value, _, cx| this.set_value(&parameter_name, &value, cx),
-                        tab_index,
-                        window,
-                        cx,
-                    )
-                    .full_width(true);
+                let menu = self.choice_menu(
+                    format!("new-project-parameter-{name}"),
+                    current.into(),
+                    choices,
+                    selected,
+                    move |this, value, _, cx| this.set_value(&parameter_name, &value, cx),
+                    tab_index,
+                    window,
+                    cx,
+                );
                 let short = (!description.is_empty()
                     && description.chars().count() < SHORT_DESCRIPTION)
                     .then(|| description.clone());
-                let control =
-                    v_flex()
-                        .w_full()
-                        .gap_1()
-                        .child(menu)
-                        .when_some(short, |this, short| {
-                            this.child(
-                                Label::new(short)
-                                    .size(LabelSize::XSmall)
-                                    .color(Color::Muted),
-                            )
-                        });
+                let control = v_flex()
+                    .w_full()
+                    .gap_1()
+                    .items_start()
+                    .child(menu)
+                    .when_some(short, |this, short| {
+                        this.child(
+                            Label::new(short)
+                                .size(LabelSize::XSmall)
+                                .color(Color::Muted),
+                        )
+                    });
                 div()
                     .id(SharedString::from(format!("new-project-choice-{name}")))
                     .w_full()
@@ -3404,21 +3413,27 @@ impl NewProjectModal {
                 .iter()
                 .map(|framework| (framework.clone(), framework.clone(), String::new()))
                 .collect();
-            let menu = self
-                .choice_menu(
-                    "new-project-framework",
-                    self.framework.clone().unwrap_or_default().into(),
-                    choices,
-                    self.framework.clone(),
-                    |this, framework, window, cx| this.choose_framework(framework, window, cx),
-                    TAB_FRAMEWORK,
-                    window,
-                    cx,
-                )
-                .full_width(true);
+            let menu = self.choice_menu(
+                "new-project-framework",
+                self.framework.clone().unwrap_or_default().into(),
+                choices,
+                self.framework.clone(),
+                |this, framework, window, cx| this.choose_framework(framework, window, cx),
+                TAB_FRAMEWORK,
+                window,
+                cx,
+            );
             rows.push((
                 vec![TAB_FRAMEWORK],
-                Self::labelled("Target framework", menu).into_any_element(),
+                Self::labelled(
+                    "Target framework",
+                    h_flex().child(
+                        div()
+                            .debug_selector(|| "new-project-framework-trigger".into())
+                            .child(menu),
+                    ),
+                )
+                .into_any_element(),
             ));
         }
         if !self.language_choices.is_empty() {
@@ -3806,7 +3821,8 @@ impl Render for NewProjectModal {
             .child(
                 h_flex()
                     .flex_none()
-                    .px_3()
+                    .pl_3()
+                    .pr(px(FOOTER_GRIP_CLEARANCE))
                     .py_2()
                     .gap_2()
                     .justify_between()
@@ -3837,22 +3853,26 @@ impl Render for NewProjectModal {
                                     })),
                                 focus_color,
                             ))
-                            .child(Self::focus_ring(
-                                create_focused,
-                                Button::new(BUTTON_CREATE, "Create")
-                                    .style(ButtonStyle::Filled)
-                                    .track_focus(&create_focus)
-                                    .disabled(!can_create)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.create(window, cx);
-                                    })),
-                                focus_color,
-                            )),
+                            .child(
+                                Self::focus_ring(
+                                    create_focused,
+                                    Button::new(BUTTON_CREATE, "Create")
+                                        .style(ButtonStyle::Filled)
+                                        .track_focus(&create_focus)
+                                        .disabled(!can_create)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.create(window, cx);
+                                        })),
+                                    focus_color,
+                                )
+                                .debug_selector(|| "new-project-create".into()),
+                            ),
                     ),
             )
             .child(
                 div()
                     .id("new-project-resize-grip")
+                    .debug_selector(|| "new-project-resize-grip".into())
                     .absolute()
                     .right_0()
                     .bottom_0()
