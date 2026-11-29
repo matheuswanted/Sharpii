@@ -3064,3 +3064,53 @@ async fn a_scroll_cancels_the_tooltip_that_was_about_to_show(cx: &mut TestAppCon
     advance(cx, 1000);
     assert_eq!(built.load(Ordering::SeqCst), 2);
 }
+
+#[gpui::test]
+async fn the_resize_grip_keeps_a_gap_from_the_create_button(cx: &mut TestAppContext) {
+    let (harness, cx) = setup(
+        cx,
+        Options {
+            cache: true,
+            ..Options::default()
+        },
+    )
+    .await;
+    harness.open(solution_row(), cx).expect("the dialog opens");
+
+    let create = cx
+        .debug_bounds("new-project-create")
+        .expect("the footer draws Create");
+    let grip = cx
+        .debug_bounds("new-project-resize-grip")
+        .expect("the dialog draws the grip");
+
+    assert!(
+        grip.left() >= create.right() + px(12.),
+        "grip {grip:?} is less than 12 px right of Create {create:?}"
+    );
+}
+
+#[gpui::test]
+async fn a_dropdown_is_as_wide_as_its_content_not_the_control_column(cx: &mut TestAppContext) {
+    let (harness, cx) = setup(
+        cx,
+        Options {
+            cache: true,
+            ..Options::default()
+        },
+    )
+    .await;
+    let modal = harness.open(solution_row(), cx).expect("the dialog opens");
+    choose_template(&modal, "classlib", cx);
+
+    let trigger = cx
+        .debug_bounds("new-project-framework-trigger")
+        .expect("the framework dropdown is drawn");
+    let form = modal.read_with(cx, |modal, _| modal.form_scroll.bounds());
+
+    assert!(trigger.size.width >= px(130.), "not cramped: {trigger:?}");
+    assert!(
+        trigger.size.width < (form.size.width - px(150.)) * 0.6,
+        "narrower than the control column: {trigger:?} in {form:?}"
+    );
+}
