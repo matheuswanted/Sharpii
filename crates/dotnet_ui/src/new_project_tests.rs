@@ -28,6 +28,7 @@ use crate::{
     new_project::{
         Entry, Mode, NewProject, NewProjectMessage, NewProjectModal, NewProjectProgress,
         NewProjectResult, NewSolution, clamp_size, collapsed_preview, dragged_size,
+        project_folder_path,
     },
     restore::{RestorableProjects, RestoreProjects, RestoreResult},
     test_runner::{DotnetInvocation, ProcessEvent, ProcessLauncher, RunningProcess, TestLauncher},
@@ -416,6 +417,22 @@ fn set_solution_name(modal: &Entity<NewProjectModal>, text: &str, cx: &mut Visua
             .solution_name
             .update(cx, |field, cx| field.set_text(text, window, cx));
     });
+}
+
+fn set_project_folder(modal: &Entity<NewProjectModal>, text: &str, cx: &mut VisualTestContext) {
+    edit(modal, cx, |modal, window, cx| {
+        modal
+            .project_folder
+            .update(cx, |field, cx| field.set_text(text, window, cx));
+    });
+}
+
+fn field_text(
+    modal: &Entity<NewProjectModal>,
+    field: impl Fn(&NewProjectModal) -> Entity<ui_input::InputField>,
+    cx: &mut VisualTestContext,
+) -> String {
+    modal.read_with(cx, |modal, cx| field(modal).read(cx).text(cx))
 }
 
 fn search(modal: &Entity<NewProjectModal>, text: &str, cx: &mut VisualTestContext) {
@@ -1708,15 +1725,20 @@ async fn an_empty_solution_runs_dotnet_new_sln_and_asks_whether_to_open_it(
     assert_eq!(names(&modal, cx)[0], "Empty solution");
     choose_empty_solution(&modal, cx);
     set_solution_name(&modal, "Acme", cx);
-    set_location(&modal, "/root", cx);
+    assert_eq!(
+        field_text(&modal, |modal| modal.location.clone(), cx),
+        "/Acme",
+        "the directory is proposed under the default location"
+    );
+    set_location(&modal, "/root/Acme", cx);
 
     create(&modal, cx);
 
     assert_eq!(
         harness.commands(),
         vec![(
-            strings(&["new", "sln", "-n", "Acme", "--format", "slnx", "-o", "Acme"]),
-            PathBuf::from("/root")
+            strings(&["new", "sln", "-n", "Acme", "--format", "slnx", "-o", "."]),
+            PathBuf::from("/root/Acme")
         )]
     );
     assert!(
@@ -1744,14 +1766,14 @@ async fn declining_to_open_leaves_the_windows_as_they_are(cx: &mut TestAppContex
     let modal = harness.open(NewSolution, cx).expect("the dialog opens");
     choose_empty_solution(&modal, cx);
     set_solution_name(&modal, "Acme", cx);
-    set_location(&modal, "/root", cx);
+    set_location(&modal, "/root/Acme", cx);
     edit(&modal, cx, |modal, _, _| modal.format = SolutionFormat::Sln);
 
     create(&modal, cx);
 
     assert_eq!(
         harness.commands()[0].0,
-        strings(&["new", "sln", "-n", "Acme", "--format", "sln", "-o", "Acme"])
+        strings(&["new", "sln", "-n", "Acme", "--format", "sln", "-o", "."])
     );
     cx.simulate_prompt_answer("Don't open");
     cx.run_until_parked();
@@ -1778,7 +1800,7 @@ async fn a_solution_with_a_first_project_creates_the_project_inside_and_adds_it(
     choose_template(&modal, "classlib", cx);
     set_name(&modal, "Lib", cx);
     set_solution_name(&modal, "Acme", cx);
-    set_location(&modal, "/root", cx);
+    set_location(&modal, "/root/Acme", cx);
 
     create(&modal, cx);
 
@@ -1786,8 +1808,8 @@ async fn a_solution_with_a_first_project_creates_the_project_inside_and_adds_it(
         harness.commands(),
         vec![
             (
-                strings(&["new", "sln", "-n", "Acme", "--format", "slnx", "-o", "Acme"]),
-                PathBuf::from("/root")
+                strings(&["new", "sln", "-n", "Acme", "--format", "slnx", "-o", "."]),
+                PathBuf::from("/root/Acme")
             ),
             (
                 strings(&["new", "classlib", "-n", "Lib", "-o", "Lib"]),
@@ -1804,7 +1826,7 @@ async fn a_solution_with_a_first_project_creates_the_project_inside_and_adds_it(
 }
 
 #[gpui::test]
-async fn putting_solution_and_project_in_the_same_directory_uses_the_solution_directory(
+async fn an_empty_project_folder_or_a_dot_puts_the_project_in_the_solution_directory(
     cx: &mut TestAppContext,
 ) {
     let (harness, cx) = setup(
@@ -1820,12 +1842,32 @@ async fn putting_solution_and_project_in_the_same_directory_uses_the_solution_di
     choose_template(&modal, "classlib", cx);
     set_name(&modal, "Lib", cx);
     set_solution_name(&modal, "Acme", cx);
-    set_location(&modal, "/root", cx);
-    edit(&modal, cx, |modal, _, _| {
-        modal.same_directory = true;
-        modal.restore = false;
-    });
+    set_location(&modal, "/root/Acme", cx);
+    edit(&modal, cx, |modal, _, _| modal.restore = false);
 
+    for folder in [".", "", " ./ "] {
+        set_project_folder(&modal, folder, cx);
+        assert_eq!(
+            modal.read_with(cx, |modal, _| modal.folder_error.clone()),
+            None,
+            "{folder:?}"
+        );
+        let commands = modal
+            .read_with(cx, |modal, cx| modal.plan(cx))
+            .expect("a plan")
+            .commands;
+        assert_eq!(
+            commands,
+            strings(&[
+                "dotnet new sln -n Acme --format slnx -o .",
+                "dotnet new classlib -n Lib -o . --no-restore",
+                "dotnet sln Acme.slnx add Lib.csproj",
+            ]),
+            "{folder:?}"
+        );
+    }
+
+    set_project_folder(&modal, ".", cx);
     create(&modal, cx);
 
     assert_eq!(
@@ -1844,20 +1886,296 @@ async fn putting_solution_and_project_in_the_same_directory_uses_the_solution_di
 }
 
 #[gpui::test]
-async fn an_existing_solution_directory_blocks_new_solution(cx: &mut TestAppContext) {
-    let (harness, cx) = setup(cx, solution_mode_options(Vec::new())).await;
+async fn a_nested_project_folder_is_created_under_the_solution_directory(cx: &mut TestAppContext) {
+    let (harness, cx) = setup(
+        cx,
+        solution_mode_options(vec![
+            Reply::ok("sln created").creating("/root/Acme/Acme.slnx"),
+            Reply::ok("project created").creating("/root/Acme/src/App/Lib.csproj"),
+            Reply::ok(SLN_ADDED),
+        ]),
+    )
+    .await;
     let modal = harness.open(NewSolution, cx).expect("the dialog opens");
-    choose_empty_solution(&modal, cx);
-    set_solution_name(&modal, "Lib", cx);
-    set_location(&modal, "/root", cx);
+    choose_template(&modal, "classlib", cx);
+    set_name(&modal, "Lib", cx);
+    set_solution_name(&modal, "Acme", cx);
+    set_location(&modal, "/root/Acme", cx);
+    set_project_folder(&modal, "src/App", cx);
 
     create(&modal, cx);
 
-    let error = modal
-        .read_with(cx, |modal, _| modal.exists_error.clone())
-        .expect("an inline error");
-    assert_eq!(error, "A folder named 'Lib' already exists here.");
+    assert_eq!(
+        harness.commands()[1..].to_vec(),
+        vec![
+            (
+                strings(&["new", "classlib", "-n", "Lib", "-o", "src/App"]),
+                PathBuf::from("/root/Acme")
+            ),
+            (
+                strings(&["sln", "Acme.slnx", "add", "src/App/Lib.csproj"]),
+                PathBuf::from("/root/Acme")
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_project_folder_is_relative_with_no_parent_segments_and_valid_names() {
+    let ok = |text: &str| project_folder_path(text).expect(text);
+    assert_eq!(ok(""), PathBuf::new());
+    assert_eq!(ok("."), PathBuf::new());
+    assert_eq!(ok("Lib"), PathBuf::from("Lib"));
+    assert_eq!(ok("src/MyApp"), PathBuf::from("src").join("MyApp"));
+    assert_eq!(ok("src\\MyApp/"), PathBuf::from("src").join("MyApp"));
+    assert_eq!(ok("./src/./App"), PathBuf::from("src").join("App"));
+    for text in [
+        "/abs/Lib",
+        "\\abs",
+        "..",
+        "../Lib",
+        "src/../Lib",
+        "src/a:b",
+        "src/ bad ",
+    ] {
+        assert!(project_folder_path(text).is_err(), "{text:?}");
+    }
+}
+
+#[gpui::test]
+async fn a_bad_project_folder_shows_an_error_and_blocks_create(cx: &mut TestAppContext) {
+    let (harness, cx) = setup(cx, solution_mode_options(Vec::new())).await;
+    let modal = harness.open(NewSolution, cx).expect("the dialog opens");
+    choose_template(&modal, "classlib", cx);
+    set_name(&modal, "Lib", cx);
+    set_solution_name(&modal, "Acme", cx);
+    set_location(&modal, "/root/Acme", cx);
+
+    for folder in ["/abs/Lib", "../Lib", "src/../Lib", "a:b"] {
+        set_project_folder(&modal, folder, cx);
+        assert!(
+            modal.read_with(cx, |modal, _| modal.folder_error.is_some()),
+            "{folder:?}"
+        );
+        assert!(
+            modal.read_with(cx, |modal, cx| modal.plan(cx).is_err()),
+            "{folder:?}"
+        );
+        create(&modal, cx);
+        assert_eq!(harness.commands(), Vec::new(), "{folder:?}");
+    }
+    set_project_folder(&modal, "src/Lib", cx);
+    assert_eq!(
+        modal.read_with(cx, |modal, _| modal.folder_error.clone()),
+        None
+    );
+}
+
+#[gpui::test]
+async fn the_solution_directory_follows_the_solution_name_until_it_is_edited(
+    cx: &mut TestAppContext,
+) {
+    let (harness, cx) = setup(cx, solution_mode_options(Vec::new())).await;
+    let modal = harness.open(NewSolution, cx).expect("the dialog opens");
+    let directory = |cx: &mut VisualTestContext| field_text(&modal, |m| m.location.clone(), cx);
+    assert_eq!(directory(cx), "/", "the parent of the current worktree");
+
+    set_solution_name(&modal, "Acme", cx);
+    assert_eq!(directory(cx), "/Acme");
+    set_solution_name(&modal, "Acme2", cx);
+    assert_eq!(directory(cx), "/Acme2");
+
+    set_location(&modal, "/work/Mine", cx);
+    set_solution_name(&modal, "Acme3", cx);
+    assert_eq!(directory(cx), "/work/Mine", "edited by hand: it stays");
+}
+
+#[gpui::test]
+async fn the_project_folder_follows_the_project_name_until_it_is_edited(cx: &mut TestAppContext) {
+    let (harness, cx) = setup(cx, solution_mode_options(Vec::new())).await;
+    let modal = harness.open(NewSolution, cx).expect("the dialog opens");
+    choose_template(&modal, "classlib", cx);
+    let folder = |cx: &mut VisualTestContext| field_text(&modal, |m| m.project_folder.clone(), cx);
+
+    set_name(&modal, "Lib", cx);
+    assert_eq!(folder(cx), "Lib");
+    set_name(&modal, "Lib2", cx);
+    assert_eq!(folder(cx), "Lib2");
+
+    set_project_folder(&modal, "src/Lib2", cx);
+    set_name(&modal, "Lib3", cx);
+    assert_eq!(folder(cx), "src/Lib2", "edited by hand: it stays");
+
+    set_project_folder(&modal, "", cx);
+    set_name(&modal, "Lib4", cx);
+    assert_eq!(
+        folder(cx),
+        "",
+        "an emptied folder is a choice, not a default"
+    );
+}
+
+#[gpui::test]
+async fn a_missing_solution_directory_is_created_before_dotnet_new_sln_runs(
+    cx: &mut TestAppContext,
+) {
+    let (harness, cx) = setup(
+        cx,
+        solution_mode_options(vec![
+            // Creates no file: only the run can have made the directories.
+            Reply::ok("The template \"Solution File\" was created successfully."),
+            Reply::ok("project created"),
+            Reply::ok(SLN_ADDED),
+        ]),
+    )
+    .await;
+    let modal = harness.open(NewSolution, cx).expect("the dialog opens");
+    choose_template(&modal, "classlib", cx);
+    set_name(&modal, "Lib", cx);
+    set_solution_name(&modal, "Acme", cx);
+    set_location(&modal, "/root/deep/er/Acme", cx);
+    let fs = harness
+        .project
+        .read_with(cx, |project, _| project.fs().clone());
+    assert!(!fs.is_dir(std::path::Path::new("/root/deep")).await);
+
+    create(&modal, cx);
+
+    assert!(fs.is_dir(std::path::Path::new("/root/deep/er/Acme")).await);
+    assert_eq!(
+        harness.commands()[0],
+        (
+            strings(&["new", "sln", "-n", "Acme", "--format", "slnx", "-o", "."]),
+            PathBuf::from("/root/deep/er/Acme")
+        )
+    );
+    assert_eq!(
+        harness.commands()[1].0,
+        strings(&["new", "classlib", "-n", "Lib", "-o", "Lib"])
+    );
+    let output = harness.build_output(cx);
+    let created = output
+        .find("$ mkdir -p /root/deep/er/Acme")
+        .expect("the run says it creates the directory");
+    assert!(
+        created < output.find("$ dotnet new sln").expect("the sln step"),
+        "{output}"
+    );
+}
+
+#[gpui::test]
+async fn the_hint_shows_where_the_solution_and_the_project_will_be_created(
+    cx: &mut TestAppContext,
+) {
+    let (harness, cx) = setup(cx, solution_mode_options(Vec::new())).await;
+    let modal = harness.open(NewSolution, cx).expect("the dialog opens");
+    let hint = |cx: &mut VisualTestContext| modal.read_with(cx, |m, cx| m.creation_hint(cx));
+    set_solution_name(&modal, "Acme", cx);
+    set_location(&modal, "/root/Acme", cx);
+    assert_eq!(
+        hint(cx).as_deref(),
+        Some("Solution: /root/Acme/Acme.slnx"),
+        "Empty Solution: the solution only"
+    );
+
+    choose_template(&modal, "classlib", cx);
+    set_name(&modal, "Lib", cx);
+    set_project_folder(&modal, "src/Lib", cx);
+    assert_eq!(
+        hint(cx).as_deref(),
+        Some("Solution: /root/Acme/Acme.slnx · Project: /root/Acme/src/Lib")
+    );
+    set_project_folder(&modal, ".", cx);
+    assert_eq!(
+        hint(cx).as_deref(),
+        Some("Solution: /root/Acme/Acme.slnx · Project: /root/Acme")
+    );
+}
+
+#[gpui::test]
+async fn an_existing_solution_directory_is_accepted_but_not_an_existing_solution_file(
+    cx: &mut TestAppContext,
+) {
+    let (harness, cx) = setup(
+        cx,
+        solution_mode_options(vec![Reply::ok("created").creating("/root/Lib/Lib2.slnx")]),
+    )
+    .await;
+    let modal = harness.open(NewSolution, cx).expect("the dialog opens");
+    choose_empty_solution(&modal, cx);
+
+    // /root/Lib exists and holds a project, but no solution file.
+    set_solution_name(&modal, "Lib2", cx);
+    set_location(&modal, "/root/Lib", cx);
+    settle(cx);
+    assert_eq!(
+        modal.read_with(cx, |modal, _| modal.exists_error.clone()),
+        None
+    );
+
+    // /root holds Demo.slnx.
+    set_solution_name(&modal, "Demo", cx);
+    set_location(&modal, "/root", cx);
+    settle(cx);
+    assert_eq!(
+        modal.read_with(cx, |modal, _| modal.exists_error.clone()),
+        Some("A file named 'Demo.slnx' already exists in the solution directory.".into())
+    );
+    create(&modal, cx);
+    assert_eq!(harness.commands(), Vec::new(), "nothing runs");
+    assert!(harness.modal(cx).is_some());
+
+    set_solution_name(&modal, "Lib2", cx);
+    set_location(&modal, "/root/Lib", cx);
+    settle(cx);
+    create(&modal, cx);
+    assert_eq!(
+        harness.commands(),
+        vec![(
+            strings(&["new", "sln", "-n", "Lib2", "--format", "slnx", "-o", "."]),
+            PathBuf::from("/root/Lib")
+        )]
+    );
+}
+
+#[gpui::test]
+async fn a_project_folder_that_exists_and_is_not_empty_is_an_error(cx: &mut TestAppContext) {
+    let (harness, cx) = setup(cx, solution_mode_options(Vec::new())).await;
+    let modal = harness.open(NewSolution, cx).expect("the dialog opens");
+    choose_template(&modal, "classlib", cx);
+    set_name(&modal, "Lib", cx);
+    set_solution_name(&modal, "Acme", cx);
+    set_location(&modal, "/root", cx);
+
+    // /root/Lib holds Lib.csproj.
+    settle(cx);
+    assert_eq!(
+        modal.read_with(cx, |modal, _| modal.folder_exists_error.clone()),
+        Some("The folder 'Lib' already exists and is not empty.".into())
+    );
+    assert_eq!(
+        modal.read_with(cx, |modal, _| modal.exists_error.clone()),
+        None
+    );
+    create(&modal, cx);
     assert_eq!(harness.commands(), Vec::new());
+
+    set_project_folder(&modal, "Lib3", cx);
+    settle(cx);
+    assert_eq!(
+        modal.read_with(cx, |modal, _| modal.folder_exists_error.clone()),
+        None,
+        "a folder that does not exist is fine"
+    );
+
+    // The solution directory itself holds a project file.
+    set_location(&modal, "/root/Lib", cx);
+    set_project_folder(&modal, ".", cx);
+    settle(cx);
+    assert_eq!(
+        modal.read_with(cx, |modal, _| modal.folder_exists_error.clone()),
+        Some("The solution directory already contains a project file.".into())
+    );
 }
 
 #[gpui::test]
@@ -2025,14 +2343,16 @@ async fn new_solution_tabs_from_the_solution_name_to_the_project_name_to_the_dir
     let modal = harness.open(NewSolution, cx).expect("the dialog opens");
     choose_template(&modal, "classlib", cx);
     cx.run_until_parked();
-    let (search, solution_name, name, location) = modal.read_with(cx, |modal, cx| {
-        (
-            modal.search.focus_handle(cx),
-            modal.solution_name.focus_handle(cx),
-            modal.name.focus_handle(cx),
-            modal.location.focus_handle(cx),
-        )
-    });
+    let (search, solution_name, name, project_folder, location) =
+        modal.read_with(cx, |modal, cx| {
+            (
+                modal.search.focus_handle(cx),
+                modal.solution_name.focus_handle(cx),
+                modal.name.focus_handle(cx),
+                modal.project_folder.focus_handle(cx),
+                modal.location.focus_handle(cx),
+            )
+        });
 
     let order = tab_order(cx, search, "tab");
 
@@ -2043,8 +2363,10 @@ async fn new_solution_tabs_from_the_solution_name_to_the_project_name_to_the_dir
             .expect("a stop")
     };
     assert!(
-        position(&solution_name) < position(&name) && position(&name) < position(&location),
-        "solution name (and its format), project name, then the directory"
+        position(&solution_name) < position(&name)
+            && position(&name) < position(&project_folder)
+            && position(&project_folder) < position(&location),
+        "solution name (and its format), project name, project folder, then the directory"
     );
 }
 
@@ -2282,7 +2604,7 @@ async fn new_solution_previews_every_command_including_the_gitignore_and_git_ini
     choose_template(&modal, "classlib", cx);
     set_name(&modal, "Lib", cx);
     set_solution_name(&modal, "Acme", cx);
-    set_location(&modal, "/root", cx);
+    set_location(&modal, "/root/Acme", cx);
 
     let commands = |cx: &mut VisualTestContext| {
         modal
@@ -2293,7 +2615,7 @@ async fn new_solution_previews_every_command_including_the_gitignore_and_git_ini
     assert_eq!(
         commands(cx),
         strings(&[
-            "dotnet new sln -n Acme --format slnx -o Acme",
+            "dotnet new sln -n Acme --format slnx -o .",
             "dotnet new classlib -n Lib -o Lib",
             "dotnet sln Acme.slnx add Lib/Lib.csproj",
         ])
@@ -2303,7 +2625,7 @@ async fn new_solution_previews_every_command_including_the_gitignore_and_git_ini
     assert_eq!(
         commands(cx),
         strings(&[
-            "dotnet new sln -n Acme --format slnx -o Acme",
+            "dotnet new sln -n Acme --format slnx -o .",
             "dotnet new gitignore",
             "git init",
             "dotnet new classlib -n Lib -o Lib",
@@ -2327,7 +2649,7 @@ async fn create_git_repository_writes_a_gitignore_in_the_solution_directory_firs
     let modal = harness.open(NewSolution, cx).expect("the dialog opens");
     choose_empty_solution(&modal, cx);
     set_solution_name(&modal, "Acme", cx);
-    set_location(&modal, "/root", cx);
+    set_location(&modal, "/root/Acme", cx);
     edit(&modal, cx, |modal, _, _| modal.create_git = true);
 
     create(&modal, cx);

@@ -92,8 +92,8 @@ const TAB_CATEGORIES: isize = 2;
 const TAB_FIRST_FIELD: isize = 3;
 const TAB_FORMAT: isize = 4;
 const TAB_SOLUTION_PROJECT_NAME: isize = 5;
-const TAB_LOCATION: isize = 6;
-const TAB_SAME_DIRECTORY: isize = 7;
+const TAB_PROJECT_FOLDER: isize = 6;
+const TAB_LOCATION: isize = 7;
 const TAB_GIT: isize = 8;
 const TAB_FRAMEWORK: isize = 10;
 /// One stop per language button, from here up to `TAB_TEMPLATES`.
@@ -601,7 +601,22 @@ pub(crate) struct NewProjectModal {
     pub(crate) search: Entity<InputField>,
     pub(crate) name: Entity<InputField>,
     pub(crate) solution_name: Entity<InputField>,
+    /// The folder that holds the solution file in New Solution, the folder the project is
+    /// created in (under its name) in New Project.
     pub(crate) location: Entity<InputField>,
+    /// New Solution: the project folder, relative to the solution directory.
+    pub(crate) project_folder: Entity<InputField>,
+    /// The folder a New Solution directory is proposed under: `<default_location>/<name>`.
+    default_location: PathBuf,
+    /// What the dialog last wrote into the directory field; a field that still holds it counts as
+    /// not edited and follows the solution name.
+    applied_directory: String,
+    /// The same for the project folder, which follows the project name.
+    applied_folder: String,
+    /// Under the project folder field: not a path the project can go into.
+    pub(crate) folder_error: Option<SharedString>,
+    /// Under the project folder field: the folder exists and is not empty.
+    pub(crate) folder_exists_error: Option<SharedString>,
     /// The rows of the left pane, in order.
     pub(crate) entries: Vec<Entry>,
     pub(crate) selected: Option<Entry>,
@@ -626,7 +641,6 @@ pub(crate) struct NewProjectModal {
     pub(crate) text_inputs: HashMap<String, Entity<InputField>>,
     pub(crate) advanced_open: bool,
     pub(crate) restore: bool,
-    pub(crate) same_directory: bool,
     pub(crate) create_git: bool,
     pub(crate) format: SolutionFormat,
     initial_location: String,
@@ -690,6 +704,11 @@ impl NewProjectModal {
                     TAB_FIRST_FIELD
                 })
         });
+        let project_folder = cx.new(|cx| {
+            InputField::new(window, cx, "Project folder")
+                .tab_stop(true)
+                .tab_index(TAB_PROJECT_FOLDER)
+        });
         let initial_location = location.to_string_lossy().into_owned();
         let location_field = cx.new(|cx| {
             InputField::new(window, cx, "Location")
@@ -701,7 +720,13 @@ impl NewProjectModal {
         });
 
         let mut subscriptions = Vec::new();
-        for field in [&search, &solution_name, &name, &location_field] {
+        for field in [
+            &search,
+            &solution_name,
+            &name,
+            &project_folder,
+            &location_field,
+        ] {
             let editor = field.read(cx).editor().clone();
             let weak = cx.weak_entity();
             let field = field.clone();
@@ -733,6 +758,12 @@ impl NewProjectModal {
             name,
             solution_name,
             location: location_field,
+            project_folder,
+            default_location: location.clone(),
+            applied_directory: initial_location.clone(),
+            applied_folder: String::new(),
+            folder_error: None,
+            folder_exists_error: None,
             entries: Vec::new(),
             selected: None,
             template_rows: Vec::new(),
@@ -753,7 +784,6 @@ impl NewProjectModal {
             text_inputs: HashMap::default(),
             advanced_open: false,
             restore: true,
-            same_directory: false,
             create_git: false,
             format: SolutionFormat::Slnx,
             initial_location,
@@ -846,30 +876,102 @@ impl NewProjectModal {
         } else {
             self.target_error = None;
             self.message = None;
+            self.follow_names(window, cx);
             self.revalidate(cx);
             self.schedule_target_check(window, cx);
         }
         cx.notify();
     }
 
-    /// The folder the run would create and its name: the project folder in New Project, the
-    /// solution folder in New Solution. `None` while the fields cannot name one.
-    fn target(&self, cx: &App) -> Option<(PathBuf, String)> {
-        let location = self.location_path(cx).ok()?;
-        let name = match self.mode {
-            Mode::Project { .. } => self.name.read(cx).text(cx),
-            Mode::Solution => self.solution_name.read(cx).text(cx),
+    /// New Solution: the solution directory follows the solution name and the project folder
+    /// follows the project name, each until the user edits it.
+    fn follow_names(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mode != Mode::Solution {
+            return;
+        }
+        let solution_name = self.solution_name.read(cx).text(cx);
+        let solution_name = solution_name.trim();
+        let directory = if solution_name.is_empty() {
+            self.default_location.clone()
+        } else {
+            self.default_location.join(solution_name)
         };
-        validate_name(&name).ok()?;
-        Some((location.join(&name), name))
+        follow(
+            &self.location,
+            &mut self.applied_directory,
+            directory.to_string_lossy().into_owned(),
+            window,
+            cx,
+        );
+        let project_name = self.name.read(cx).text(cx).trim().to_string();
+        follow(
+            &self.project_folder,
+            &mut self.applied_folder,
+            project_name,
+            window,
+            cx,
+        );
     }
 
-    /// Looks for the target folder shortly after the last keystroke, through `Fs`, and shows the
-    /// problem under the name field the way a name error shows.
+    /// What the debounced check looks at, from the fields as they are. `None` while they cannot
+    /// name a target.
+    fn check(&self, cx: &App) -> Option<Check> {
+        let location = self.location_path(cx).ok()?;
+        let name = self.name.read(cx).text(cx);
+        match self.mode {
+            Mode::Project { .. } => {
+                validate_name(&name).ok()?;
+                Some(Check {
+                    solution_file: None,
+                    project: Some(ProjectCheck::Absent {
+                        directory: location.join(&name),
+                    }),
+                })
+            }
+            Mode::Solution => {
+                let solution_name = self.solution_name.read(cx).text(cx);
+                validate_name(&solution_name).ok()?;
+                let project = if self.has_project() && validate_name(&name).is_ok() {
+                    self.project_output(&location, cx)
+                        .ok()
+                        .map(|directory| ProjectCheck::Empty {
+                            is_solution_directory: directory == location,
+                            label: self.project_folder.read(cx).text(cx).trim().to_string(),
+                            directory,
+                        })
+                } else {
+                    None
+                };
+                Some(Check {
+                    solution_file: Some(
+                        location.join(format!("{solution_name}.{}", self.format.as_str())),
+                    ),
+                    project,
+                })
+            }
+        }
+    }
+
+    fn set_problems(&mut self, problems: Problems) {
+        match self.mode {
+            Mode::Project { .. } => {
+                self.exists_error = problems.project;
+                self.folder_exists_error = None;
+            }
+            Mode::Solution => {
+                self.exists_error = problems.solution;
+                self.folder_exists_error = problems.project;
+            }
+        }
+    }
+
+    /// Looks for the target shortly after the last keystroke, through `Fs`, and shows the
+    /// problem under the field it belongs to the way a name error shows.
     fn schedule_target_check(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((directory, name)) = self.target(cx) else {
+        let Some(check) = self.check(cx) else {
             self._target_check = None;
-            if self.exists_error.take().is_some() {
+            if self.exists_error.is_some() || self.folder_exists_error.is_some() {
+                self.set_problems(Problems::default());
                 self.revalidate(cx);
             }
             return;
@@ -877,9 +979,9 @@ impl NewProjectModal {
         let fs = self.project.read(cx).fs().clone();
         self._target_check = Some(cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(TARGET_CHECK_DELAY).await;
-            let exists = fs.metadata(&directory).await.ok().flatten().is_some();
+            let problems = find_problems(&fs, &check).await;
             this.update(cx, |this, cx| {
-                this.exists_error = exists.then(|| exists_message(&name));
+                this.set_problems(problems);
                 this.revalidate(cx);
                 cx.notify();
             })
@@ -1180,6 +1282,13 @@ impl NewProjectModal {
             .then(|| validate_name(&solution_name).err())
             .flatten()
             .map(|error| SharedString::from(error.to_string()));
+        self.folder_error = if self.mode == Mode::Solution && self.has_project() {
+            project_folder_path(&self.project_folder.read(cx).text(cx))
+                .err()
+                .map(SharedString::from)
+        } else {
+            None
+        };
         let exists = self.exists_error.clone();
         let (name_exists, solution_exists) = match self.mode {
             Mode::Project { .. } => (exists, None),
@@ -1190,6 +1299,12 @@ impl NewProjectModal {
             (
                 &self.solution_name,
                 self.solution_name_error.clone().or(solution_exists),
+            ),
+            (
+                &self.project_folder,
+                self.folder_error
+                    .clone()
+                    .or_else(|| self.folder_exists_error.clone()),
             ),
             (&self.location, self.target_error.clone()),
         ] {
@@ -1402,6 +1517,17 @@ impl NewProjectModal {
         }))
     }
 
+    /// The folder a New Solution project is created in: the project folder under the solution
+    /// directory, which is the solution directory itself for an empty folder or `.`.
+    fn project_output(&self, solution_directory: &Path, cx: &App) -> Result<PathBuf, String> {
+        let folder = project_folder_path(&self.project_folder.read(cx).text(cx))?;
+        Ok(if folder.as_os_str().is_empty() {
+            solution_directory.to_path_buf()
+        } else {
+            solution_directory.join(folder)
+        })
+    }
+
     pub(crate) fn plan(&self, cx: &App) -> Result<Plan, String> {
         if self.loaded_templates().is_none() {
             return Err("The templates are still loading.".to_string());
@@ -1458,27 +1584,23 @@ impl NewProjectModal {
             Mode::Solution => {
                 let solution_name = self.solution_name.read(cx).text(cx);
                 validate_name(&solution_name).map_err(|error| error.to_string())?;
-                let solution_directory = location.join(&solution_name);
+                let solution_directory = location;
                 let solution_file =
                     solution_directory.join(format!("{solution_name}.{}", self.format.as_str()));
                 let solution_step = SolutionStep {
                     arguments: new_solution_arguments(
                         &solution_name,
                         self.format,
-                        &command_path(&solution_directory, &location),
+                        &command_path(&solution_directory, &solution_directory),
                     ),
-                    working_directory: location,
+                    working_directory: solution_directory.clone(),
                     directory: solution_directory.clone(),
                     file: solution_file.clone(),
                 };
                 let mut commands = vec![solution_step.arguments.clone()];
                 let project = if self.has_project() {
                     validate_name(&name).map_err(|error| error.to_string())?;
-                    let output_directory = if self.same_directory {
-                        solution_directory.clone()
-                    } else {
-                        solution_directory.join(&name)
-                    };
+                    let output_directory = self.project_output(&solution_directory, cx)?;
                     let arguments = self.project_arguments(
                         &name,
                         &output_directory,
@@ -1572,27 +1694,19 @@ impl NewProjectModal {
             let problem = precheck(&fs, &plan).await;
             this.update_in(cx, |this, window, cx| {
                 this.creating = None;
-                match problem {
-                    Some(Precheck::Location(problem)) => {
-                        this.target_error = Some(problem.into());
-                        this.revalidate(cx);
-                        cx.notify();
-                    }
-                    Some(Precheck::Exists(name)) => {
-                        this.exists_error = Some(exists_message(&name));
-                        this.revalidate(cx);
-                        cx.notify();
-                    }
-                    None => {
-                        cx.emit(DismissEvent);
-                        start_run(
-                            this.workspace.clone(),
-                            this.project.clone(),
-                            plan,
-                            window,
-                            cx,
-                        );
-                    }
+                if problem.any() {
+                    this.set_problems(problem);
+                    this.revalidate(cx);
+                    cx.notify();
+                } else {
+                    cx.emit(DismissEvent);
+                    start_run(
+                        this.workspace.clone(),
+                        this.project.clone(),
+                        plan,
+                        window,
+                        cx,
+                    );
                 }
             })
             .log_err();
@@ -1739,6 +1853,8 @@ impl NewProjectModal {
             && self.name_error.is_none()
             && self.solution_name_error.is_none()
             && self.exists_error.is_none()
+            && self.folder_error.is_none()
+            && self.folder_exists_error.is_none()
             && self.target_error.is_none()
     }
 
@@ -1915,36 +2031,161 @@ fn exists_message(name: &str) -> SharedString {
     format!("A folder named '{name}' already exists here.").into()
 }
 
-enum Precheck {
-    /// The folder the solution is created in is missing.
-    Location(String),
-    /// The folder to create exists; carries its name.
-    Exists(String),
+/// What the dialog has to look at on disk before it lets anything run.
+struct Check {
+    /// New Solution: the solution file, which must not exist. An existing solution directory is
+    /// fine.
+    solution_file: Option<PathBuf>,
+    project: Option<ProjectCheck>,
 }
 
-/// What must hold before anything runs: nothing is overwritten, and the folder the solution is
-/// created in exists.
-async fn precheck(fs: &Arc<dyn Fs>, plan: &Plan) -> Option<Precheck> {
-    if let Some(solution) = &plan.solution {
-        if !fs.is_dir(&solution.working_directory).await {
-            return Some(Precheck::Location(format!(
-                "{} does not exist.",
-                solution.working_directory.display()
-            )));
-        }
-        return fs
-            .metadata(&solution.directory)
-            .await
-            .ok()
-            .flatten()
-            .map(|_| Precheck::Exists(folder_name(&solution.directory)));
+enum ProjectCheck {
+    /// New Project: the folder the project goes into must not exist.
+    Absent { directory: PathBuf },
+    /// New Solution: the folder may exist but must be empty. When the project goes directly into
+    /// the solution directory, that directory must hold no project file instead.
+    Empty {
+        directory: PathBuf,
+        is_solution_directory: bool,
+        /// The project folder as the user wrote it.
+        label: String,
+    },
+}
+
+/// The messages for the two fields a check can fault.
+#[derive(Default)]
+struct Problems {
+    solution: Option<SharedString>,
+    project: Option<SharedString>,
+}
+
+impl Problems {
+    fn any(&self) -> bool {
+        self.solution.is_some() || self.project.is_some()
     }
-    let project = plan.project.as_ref()?;
-    fs.metadata(&project.output_directory)
-        .await
-        .ok()
-        .flatten()
-        .map(|_| Precheck::Exists(folder_name(&project.output_directory)))
+}
+
+async fn exists(fs: &Arc<dyn Fs>, path: &Path) -> bool {
+    fs.metadata(path).await.ok().flatten().is_some()
+}
+
+async fn is_non_empty_folder(fs: &Arc<dyn Fs>, path: &Path) -> bool {
+    if !exists(fs, path).await {
+        return false;
+    }
+    match fs.read_dir(path).await {
+        Ok(mut entries) => entries.next().await.is_some(),
+        Err(_) => true,
+    }
+}
+
+async fn find_problems(fs: &Arc<dyn Fs>, check: &Check) -> Problems {
+    let mut problems = Problems::default();
+    if let Some(file) = &check.solution_file
+        && exists(fs, file).await
+    {
+        problems.solution = Some(
+            format!(
+                "A file named '{}' already exists in the solution directory.",
+                folder_name(file)
+            )
+            .into(),
+        );
+    }
+    match &check.project {
+        Some(ProjectCheck::Absent { directory }) => {
+            if exists(fs, directory).await {
+                problems.project = Some(exists_message(&folder_name(directory)));
+            }
+        }
+        Some(ProjectCheck::Empty {
+            directory,
+            is_solution_directory: true,
+            ..
+        }) => {
+            if find_project_file(fs, directory, "").await.is_some() {
+                problems.project =
+                    Some("The solution directory already contains a project file.".into());
+            }
+        }
+        Some(ProjectCheck::Empty {
+            directory,
+            is_solution_directory: false,
+            label,
+        }) => {
+            if is_non_empty_folder(fs, directory).await {
+                problems.project =
+                    Some(format!("The folder '{label}' already exists and is not empty.").into());
+            }
+        }
+        None => {}
+    }
+    problems
+}
+
+fn check_from_plan(plan: &Plan) -> Check {
+    Check {
+        solution_file: plan.solution.as_ref().map(|solution| solution.file.clone()),
+        project: plan.project.as_ref().map(|project| match &plan.solution {
+            None => ProjectCheck::Absent {
+                directory: project.output_directory.clone(),
+            },
+            Some(solution) => ProjectCheck::Empty {
+                is_solution_directory: project.output_directory == solution.directory,
+                label: display_path(
+                    &project.output_directory,
+                    Some(&solution.directory),
+                    paths::home_dir(),
+                ),
+                directory: project.output_directory.clone(),
+            },
+        }),
+    }
+}
+
+/// What must hold before anything runs: nothing is overwritten.
+async fn precheck(fs: &Arc<dyn Fs>, plan: &Plan) -> Problems {
+    find_problems(fs, &check_from_plan(plan)).await
+}
+
+/// The project folder of New Solution as a path relative to the solution directory: empty for an
+/// empty value or `.`. An absolute path, a `..` segment and a segment the name validator rejects
+/// are errors.
+pub(crate) fn project_folder_path(text: &str) -> Result<PathBuf, String> {
+    let text = text.trim();
+    if text.starts_with(['/', '\\']) || Path::new(text).is_absolute() {
+        return Err("The project folder must be relative to the solution directory.".to_string());
+    }
+    let mut folder = PathBuf::new();
+    for segment in text.split(['/', '\\']) {
+        match segment {
+            "" | "." => {}
+            ".." => return Err("The project folder cannot contain '..'.".to_string()),
+            segment => {
+                validate_name(segment).map_err(|error| error.to_string())?;
+                folder.push(segment);
+            }
+        }
+    }
+    Ok(folder)
+}
+
+/// Writes `desired` into `field` while the field still holds what was last written to it.
+fn follow(
+    field: &Entity<InputField>,
+    applied: &mut String,
+    desired: String,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let current = field.read(cx).text(cx);
+    if current != *applied {
+        return;
+    }
+    *applied = desired.clone();
+    if current != desired {
+        field.update(cx, |field, cx| field.set_text(&desired, window, cx));
+    }
 }
 
 fn folder_name(path: &Path) -> String {
@@ -1960,9 +2201,9 @@ fn folder_name(path: &Path) -> String {
 #[derive(Debug, Clone)]
 pub(crate) struct SolutionStep {
     pub(crate) arguments: Vec<String>,
-    /// Where `dotnet new sln` runs: the location.
+    /// Where `dotnet new sln` runs: the solution directory, which the run creates first.
     pub(crate) working_directory: PathBuf,
-    /// The folder `-o` creates.
+    /// The folder that holds the solution file.
     pub(crate) directory: PathBuf,
     pub(crate) file: PathBuf,
 }
@@ -2177,6 +2418,13 @@ impl Run {
     async fn execute(&self, cx: &mut AsyncWindowContext) -> Outcome {
         let mut git_note = None;
         if let Some(solution) = &self.plan.solution {
+            self.note(&format!("$ mkdir -p {}", solution.directory.display()), cx);
+            if let Err(error) = self.fs.create_dir(&solution.directory).await {
+                return Outcome::Failed(format!(
+                    "Could not create {}: {error:#}",
+                    display_path(&solution.directory, None, paths::home_dir())
+                ));
+            }
             match self
                 .step(solution.arguments.clone(), &solution.working_directory, cx)
                 .await
@@ -2839,39 +3087,40 @@ impl NewProjectModal {
             .into_any_element()
     }
 
-    /// Where the project (or the solution) will be created, from the fields as they are.
-    fn creation_hint(&self, cx: &App) -> Option<String> {
-        let location = self.location_path(cx).ok()?;
+    /// Where the project (or the solution and its project) will be created, from the fields as
+    /// they are.
+    pub(crate) fn creation_hint(&self, cx: &App) -> Option<String> {
+        let directory = self.location_path(cx).ok()?;
         let name = self.name.read(cx).text(cx);
-        let solution_name = self.solution_name.read(cx).text(cx);
-        let (subject, directory) = match self.mode {
+        let name = name.trim();
+        let shown = |path: &Path| display_path(path, None, paths::home_dir());
+        match self.mode {
             Mode::Project { .. } => {
-                let name = name.trim();
-                (!name.is_empty()).then(|| ("Project", location.join(name)))?
+                if name.is_empty() {
+                    return None;
+                }
+                Some(format!(
+                    "Project will be created in {}",
+                    shown(&directory.join(name))
+                ))
             }
             Mode::Solution => {
+                let solution_name = self.solution_name.read(cx).text(cx);
                 let solution_name = solution_name.trim();
                 if solution_name.is_empty() {
                     return None;
                 }
-                let solution_directory = location.join(solution_name);
-                if !self.has_project() {
-                    ("Solution", solution_directory)
-                } else if self.same_directory {
-                    ("Project", solution_directory)
-                } else {
-                    let name = name.trim();
-                    if name.is_empty() {
-                        return None;
-                    }
-                    ("Project", solution_directory.join(name))
+                let file = directory.join(format!("{solution_name}.{}", self.format.as_str()));
+                let mut hint = format!("Solution: {}", shown(&file));
+                if self.has_project()
+                    && !name.is_empty()
+                    && let Ok(output) = self.project_output(&directory, cx)
+                {
+                    hint.push_str(&format!(" · Project: {}", shown(&output)));
                 }
+                Some(hint)
             }
-        };
-        Some(format!(
-            "{subject} will be created in {}",
-            display_path(&directory, None, paths::home_dir())
-        ))
+        }
     }
 
     fn choice_menu(
@@ -3346,6 +3595,11 @@ impl NewProjectModal {
                     vec![TAB_SOLUTION_PROJECT_NAME],
                     Self::labelled("Project name", self.name.clone()).into_any_element(),
                 ));
+                rows.push((
+                    vec![TAB_PROJECT_FOLDER],
+                    Self::labelled("Project folder", self.project_folder.clone())
+                        .into_any_element(),
+                ));
             }
             rows.push(self.directory_row(cx));
         } else if has_project {
@@ -3365,24 +3619,6 @@ impl NewProjectModal {
             }
         }
         if self.mode == Mode::Solution {
-            if has_project {
-                let row = self.checkbox_row(
-                    "new-project-same-directory",
-                    TAB_SAME_DIRECTORY,
-                    self.same_directory,
-                    "Put solution and project in the same directory",
-                    None,
-                    |this, _, cx| {
-                        this.same_directory = !this.same_directory;
-                        cx.notify();
-                    },
-                    cx,
-                );
-                rows.push((
-                    vec![TAB_SAME_DIRECTORY],
-                    Self::indented(row).into_any_element(),
-                ));
-            }
             let row = self.checkbox_row(
                 "new-project-git",
                 TAB_GIT,
