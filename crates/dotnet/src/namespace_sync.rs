@@ -90,18 +90,86 @@ struct UsingDirective {
 enum Token<'a> {
     Ident(&'a str, usize, usize),
     Punct(char, usize),
-    Interpolated(&'a str, usize),
 }
 
 fn lex_csharp(source: &str) -> Vec<Token<'_>> {
-    let bytes = source.as_bytes();
-    let len = bytes.len();
-    let mut i = 0;
     let mut tokens = Vec::new();
+    let start = if source.starts_with('\u{FEFF}') { 3 } else { 0 };
+    lex_range(source, start, source.len(), &mut tokens);
+    tokens
+}
 
-    if source.starts_with('\u{FEFF}') {
-        i = 3;
+/// The `{…}` holes of the interpolated string literal at `start..end`, each without its format
+/// or alignment part. `dollars` is the number of `$` in front of a raw literal; `None` for the
+/// other kinds, where `{{` is an escaped brace.
+fn interpolation_holes(
+    bytes: &[u8],
+    start: usize,
+    end: usize,
+    raw_dollars: Option<usize>,
+) -> Vec<(usize, usize)> {
+    let mut holes = Vec::new();
+    let mut i = start;
+    while i < end {
+        if bytes[i] != b'{' {
+            i += 1;
+            continue;
+        }
+        let run = bytes[i..end]
+            .iter()
+            .take_while(|&&byte| byte == b'{')
+            .count();
+        i += run;
+        let opens = match raw_dollars {
+            Some(dollars) => run >= dollars,
+            None => run % 2 == 1,
+        };
+        if !opens {
+            continue;
+        }
+        let hole_start = i;
+        let mut brace_depth = 1usize;
+        let mut bracket_depth = 0usize;
+        let mut format_start = None;
+        while i < end {
+            match bytes[i] {
+                b'{' => brace_depth += 1,
+                b'}' => {
+                    brace_depth -= 1;
+                    if brace_depth == 0 {
+                        break;
+                    }
+                }
+                b'(' | b'[' => bracket_depth += 1,
+                b')' | b']' => bracket_depth = bracket_depth.saturating_sub(1),
+                quote @ (b'"' | b'\'') => {
+                    i += 1;
+                    while i < end && bytes[i] != quote {
+                        if bytes[i] == b'\\' {
+                            i += 1;
+                        }
+                        i += 1;
+                    }
+                }
+                b':' if brace_depth == 1 && bracket_depth == 0 && format_start.is_none() => {
+                    if bytes.get(i + 1) == Some(&b':') {
+                        i += 1;
+                    } else {
+                        format_start = Some(i);
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        holes.push((hole_start, format_start.unwrap_or(i).min(end)));
     }
+    holes
+}
+
+fn lex_range<'a>(source: &'a str, start: usize, len: usize, tokens: &mut Vec<Token<'a>>) {
+    let bytes = source.as_bytes();
+    let mut i = start;
 
     while i < len {
         let b = bytes[i];
@@ -150,13 +218,18 @@ fn lex_csharp(source: &str) -> Vec<Token<'_>> {
             }
             let end = i.min(len);
             if interpolated {
-                tokens.push(Token::Interpolated(&source[start..end], start));
+                for (hole_start, hole_end) in interpolation_holes(bytes, start, end, None) {
+                    lex_range(source, hole_start, hole_end, tokens);
+                }
             }
             continue;
         }
         // Raw string literal """..."""
-        let dollars = bytes[i..].iter().take_while(|&&byte| byte == b'$').count();
-        if bytes[i + dollars..].starts_with(b"\"\"\"") {
+        let dollars = bytes[i..len]
+            .iter()
+            .take_while(|&&byte| byte == b'$')
+            .count();
+        if bytes[i + dollars..len].starts_with(b"\"\"\"") {
             let start = i;
             i += dollars;
             let mut quotes = 0;
@@ -179,7 +252,11 @@ fn lex_csharp(source: &str) -> Vec<Token<'_>> {
                 }
             }
             if dollars > 0 {
-                tokens.push(Token::Interpolated(&source[start..i], start));
+                let end = i.min(len);
+                for (hole_start, hole_end) in interpolation_holes(bytes, start, end, Some(dollars))
+                {
+                    lex_range(source, hole_start, hole_end, tokens);
+                }
             }
             continue;
         }
@@ -231,7 +308,9 @@ fn lex_csharp(source: &str) -> Vec<Token<'_>> {
             }
             let end = i.min(len);
             if interpolated {
-                tokens.push(Token::Interpolated(&source[start..end], start));
+                for (hole_start, hole_end) in interpolation_holes(bytes, start, end, None) {
+                    lex_range(source, hole_start, hole_end, tokens);
+                }
             }
             continue;
         }
@@ -284,18 +363,6 @@ fn lex_csharp(source: &str) -> Vec<Token<'_>> {
         }
         i += 1;
     }
-
-    tokens
-}
-
-fn mentions_identifier(text: &str, identifier: &str) -> bool {
-    text.match_indices(identifier).any(|(start, _)| {
-        let bytes = text.as_bytes();
-        let before = start.checked_sub(1).and_then(|index| bytes.get(index));
-        let after = bytes.get(start + identifier.len());
-        !before.is_some_and(|&byte| is_ident_continue(byte) || byte == b'.')
-            && !after.is_some_and(|&byte| is_ident_continue(byte))
-    })
 }
 
 fn is_ident_start(b: u8) -> bool {
@@ -739,12 +806,6 @@ pub fn plan_namespace_sync(
         for ((old_namespace, new_namespace), types) in &moved_types {
             let mut references_type = false;
             for (index, token) in tokens.iter().enumerate() {
-                if let Token::Interpolated(text, _) = *token {
-                    references_type |= types
-                        .iter()
-                        .any(|type_name| mentions_identifier(text, type_name));
-                    continue;
-                }
                 let Token::Ident(name, start, _) = *token else {
                     continue;
                 };
@@ -854,9 +915,7 @@ pub fn plan_namespace_sync(
             let first_token_start = tokens
                 .first()
                 .map(|token| match *token {
-                    Token::Ident(_, start, _)
-                    | Token::Punct(_, start)
-                    | Token::Interpolated(_, start) => start,
+                    Token::Ident(_, start, _) | Token::Punct(_, start) => start,
                 })
                 .unwrap_or_default();
             for namespace in &usings_to_add {
@@ -1191,16 +1250,37 @@ public class OrderService {}
             );
         }
 
-        let source = "namespace App;\n\nclass A { string s = \"Pricing\"; }\n";
+        for text_only in [
+            "\"Pricing\"",
+            "$\"Pricing {1} and {{Pricing}}\"",
+            "$\"{1:Pricing}\"",
+        ] {
+            let source = format!("namespace App;\n\nclass A {{ string s = {text_only}; }}\n");
+            let files = vec![
+                ("/r/Lib/Services/Pricing.cs", PRICING),
+                ("/r/App/A.cs", source.as_str()),
+            ];
+            let (_, results) = plan_for(
+                &[("/r/Lib/Services/Pricing.cs", PRICING, "Lib.Services")],
+                &files,
+            );
+            assert_eq!(results[Path::new("/r/App/A.cs")], source, "{text_only}");
+        }
+
+        let qualified =
+            "namespace App;\n\nclass A { string s = $\"{Lib.Models.Pricing.Of(1)}\"; }\n";
         let files = vec![
             ("/r/Lib/Services/Pricing.cs", PRICING),
-            ("/r/App/A.cs", source),
+            ("/r/App/A.cs", qualified),
         ];
         let (_, results) = plan_for(
             &[("/r/Lib/Services/Pricing.cs", PRICING, "Lib.Services")],
             &files,
         );
-        assert_eq!(results[Path::new("/r/App/A.cs")], source);
+        assert_eq!(
+            results[Path::new("/r/App/A.cs")],
+            qualified.replace("Lib.Models.Pricing", "Lib.Services.Pricing")
+        );
     }
 
     #[test]
