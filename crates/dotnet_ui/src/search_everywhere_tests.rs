@@ -1027,6 +1027,34 @@ async fn opening_the_picker_starts_the_server_and_the_query_runs_when_it_loaded(
 }
 
 #[gpui::test]
+async fn the_file_that_started_the_server_closes_once_the_solution_loaded(cx: &mut TestAppContext) {
+    use futures::StreamExt as _;
+    let (harness, mut servers, cx) =
+        setup_unstarted(cx, standard_tree(), Duration::from_secs(2)).await;
+    open(&harness.workspace, cx);
+    let server = servers.next().await.expect("the picker started a server");
+    let opened = Arc::new(Mutex::new(Vec::new()));
+    let closed = Arc::new(Mutex::new(Vec::new()));
+    server.handle_notification::<lsp::notification::DidOpenTextDocument, _>({
+        let opened = opened.clone();
+        move |params, _| opened.lock().push(params.text_document.uri)
+    });
+    server.handle_notification::<lsp::notification::DidCloseTextDocument, _>({
+        let closed = closed.clone();
+        move |params, _| closed.lock().push(params.text_document.uri)
+    });
+    cx.executor().advance_clock(Duration::from_secs(3));
+    cx.run_until_parked();
+    assert_eq!(opened.lock().len(), 1);
+    assert!(closed.lock().is_empty(), "open while the solution loads");
+
+    server.notify::<ProjectInitializationComplete>(serde_json::Value::Null);
+    settle(cx);
+    assert_eq!(*closed.lock(), *opened.lock());
+    assert_eq!(running_servers(&harness, cx), 1, "the server keeps running");
+}
+
+#[gpui::test]
 async fn the_all_tab_says_what_the_symbol_sections_wait_for(cx: &mut TestAppContext) {
     use futures::StreamExt as _;
     let (harness, mut servers, cx) =

@@ -309,9 +309,9 @@ impl lsp::notification::Notification for ProjectInitializationComplete {
     const METHOD: &'static str = "workspace/projectInitializationComplete";
 }
 
-/// Starts Roslyn without an open editor, keeps the file that did it open for as long as the
-/// project lives, and knows which Roslyn servers finished loading their solution. One per
-/// project, created with its workspace.
+/// Starts Roslyn without an open editor, keeps the file that did it open until the solution
+/// loaded, and knows which Roslyn servers finished loading their solution. One per project,
+/// created with its workspace.
 pub(crate) struct RoslynHost {
     held: Option<(Entity<Buffer>, OpenLspBufferHandle)>,
     starting: Option<Task<()>>,
@@ -400,6 +400,7 @@ impl RoslynHost {
 
     fn mark_loaded(&mut self, id: LanguageServerId, cx: &mut Context<Self>) {
         if self.loaded.insert(id) {
+            self.held = None;
             cx.notify();
         }
     }
@@ -476,8 +477,7 @@ impl RoslynHost {
     }
 
     /// Opens `path` and registers it with the language servers, which starts the ones for its
-    /// language. The buffer and its handle stay with the project's host, so the server survives
-    /// whoever asked.
+    /// language. The project's host keeps the file open until a Roslyn server finished loading.
     pub(crate) fn start_with_file(
         project: &Entity<Project>,
         path: ProjectPath,
@@ -500,7 +500,11 @@ async fn hold_opened(
     let handle = project.update(cx, |project, cx| {
         project.register_buffer_with_language_servers(&buffer, cx)
     });
-    host.update(cx, |host, _| host.held = Some((buffer, handle)));
+    host.update(cx, |host, _| {
+        if host.loaded.is_empty() {
+            host.held = Some((buffer, handle));
+        }
+    });
     Ok(())
 }
 
