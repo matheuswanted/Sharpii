@@ -266,8 +266,25 @@ async fn env_injected_for_roslyn_only(cx: &mut TestAppContext) {
     );
 }
 
+fn assert_only_workstation_gc(env: &Option<collections::HashMap<String, String>>) {
+    let env = env.as_ref().expect("roslyn always gets the GC variable");
+    assert_eq!(
+        env.get("DOTNET_gcServer").map(String::as_str),
+        Some("0"),
+        "{env:?}"
+    );
+    for migration_variable in [
+        "CustomAfterMicrosoftCommonTargets",
+        "VsLsAutoDetect",
+        "VsLsPinnedFile",
+    ] {
+        assert!(!env.contains_key(migration_variable), "{env:?}");
+    }
+    assert_eq!(env.len(), 1, "{env:?}");
+}
+
 #[gpui::test]
-async fn env_not_injected_when_setting_disabled(cx: &mut TestAppContext) {
+async fn migration_env_not_injected_when_setting_disabled(cx: &mut TestAppContext) {
     let scratch = ScratchDirectory::new("setting-off");
     init_test_app(cx, scratch.path().clone()).await;
 
@@ -294,11 +311,7 @@ async fn env_not_injected_when_setting_disabled(cx: &mut TestAppContext) {
 
     let roslyn_server = roslyn_receiver.next().await.expect("roslyn starts");
     cx.run_until_parked();
-    assert!(
-        roslyn_server.binary.env.is_none(),
-        "setting off must skip env injection: {:?}",
-        roslyn_server.binary.env
-    );
+    assert_only_workstation_gc(&roslyn_server.binary.env);
 
     open_tab_in_pane(&workspace, &project, INIT_DESIGNER, None, cx).await;
     cx.executor().advance_clock(RELOAD_DEBOUNCE);
@@ -865,7 +878,7 @@ async fn toggling_setting_at_runtime_restarts_roslyn(cx: &mut TestAppContext) {
         .await
         .expect("roslyn restarts when setting turned off");
     cx.run_until_parked();
-    assert!(second_server.binary.env.is_none());
+    assert_only_workstation_gc(&second_server.binary.env);
 
     // Turning it back on restarts Roslyn with migration env vars restored.
     cx.update(|_, cx| {
@@ -890,4 +903,23 @@ async fn toggling_setting_at_runtime_restarts_roslyn(cx: &mut TestAppContext) {
             .as_ref()
             .is_some_and(|env| env.contains_key("CustomAfterMicrosoftCommonTargets"))
     );
+}
+
+#[test]
+fn roslyn_gets_the_workstation_gc_unless_the_environment_already_chooses() {
+    use collections::HashMap;
+
+    use crate::migrations::roslyn_gc_environment;
+
+    let workstation: HashMap<String, String> =
+        HashMap::from_iter([("DOTNET_gcServer".to_string(), "0".to_string())]);
+    assert_eq!(roslyn_gc_environment("roslyn", None), workstation);
+    assert_eq!(
+        roslyn_gc_environment("roslyn", Some(&HashMap::default())),
+        workstation
+    );
+    let chosen: HashMap<String, String> =
+        HashMap::from_iter([("DOTNET_GCSERVER".to_string(), "1".to_string())]);
+    assert!(roslyn_gc_environment("roslyn", Some(&chosen)).is_empty());
+    assert!(roslyn_gc_environment("omnisharp", None).is_empty());
 }

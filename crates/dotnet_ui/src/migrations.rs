@@ -142,6 +142,10 @@ impl PinGenerations {
 pub fn init(cx: &mut App) {
     cx.set_global(PinGenerations::default());
     project::register_language_server_env_hook(roslyn_env_hook, cx);
+    project::register_language_server_env_hook(
+        |context, _| roslyn_gc_environment(context.server_name.0.as_ref(), context.existing_env),
+        cx,
+    );
     cx.observe_new(|workspace: &mut Workspace, _, cx| {
         let project = workspace.project().clone();
         if !project.read(cx).is_local() {
@@ -165,6 +169,26 @@ fn exclude_migration_designers_enabled(cx: &App) -> bool {
     cx.try_global::<SettingsStore>().map_or(true, |_| {
         DotnetSettings::get_global(cx).exclude_migration_designers
     })
+}
+
+const GC_SERVER_VARIABLE: &str = "DOTNET_gcServer";
+
+/// Roslyn's own runtime configuration turns server GC on, which keeps far more memory than the
+/// workstation GC for the same work. An environment that already sets the variable is left alone.
+pub(crate) fn roslyn_gc_environment(
+    server_name: &str,
+    existing_env: Option<&HashMap<String, String>>,
+) -> HashMap<String, String> {
+    let mut env = HashMap::default();
+    let already_set = existing_env.is_some_and(|existing| {
+        existing
+            .keys()
+            .any(|name| name.eq_ignore_ascii_case(GC_SERVER_VARIABLE))
+    });
+    if server_name == ROSLYN_SERVER_NAME && !already_set {
+        env.insert(GC_SERVER_VARIABLE.to_string(), "0".to_string());
+    }
+    env
 }
 
 fn roslyn_env_hook(context: &LanguageServerEnvContext, cx: &App) -> HashMap<String, String> {
