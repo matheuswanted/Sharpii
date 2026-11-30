@@ -44,7 +44,7 @@ pub static RELEASE_CHANNEL: LazyLock<ReleaseChannel> =
 #[cfg(target_os = "windows")]
 pub fn app_identifier() -> &'static str {
     match *RELEASE_CHANNEL {
-        ReleaseChannel::Dev => "Zed-Editor-Dev",
+        ReleaseChannel::Dev => "Zedi-Sharpi-Dev",
         ReleaseChannel::Nightly => "Zed-Editor-Nightly",
         ReleaseChannel::Preview => "Zed-Editor-Preview",
         ReleaseChannel::Stable => "Zed-Editor-Stable",
@@ -205,7 +205,7 @@ impl ReleaseChannel {
     /// Returns the display name for this [`ReleaseChannel`].
     pub fn display_name(&self) -> &'static str {
         match self {
-            ReleaseChannel::Dev => "Zed Dev",
+            ReleaseChannel::Dev => "Zedi Sharpi",
             ReleaseChannel::Nightly => "Zed Nightly",
             ReleaseChannel::Preview => "Zed Preview",
             ReleaseChannel::Stable => "Zed",
@@ -236,7 +236,7 @@ impl ReleaseChannel {
             // Used as the Wayland application ID and X11 WM_CLASS.
             // Must also match the macOS bundle identifier.
             match self {
-                ReleaseChannel::Dev => "dev.zed.Zed-Dev",
+                ReleaseChannel::Dev => "io.github.matheuswanted.ZediSharpi",
                 ReleaseChannel::Nightly => "dev.zed.Zed-Nightly",
                 ReleaseChannel::Preview => "dev.zed.Zed-Preview",
                 ReleaseChannel::Stable => "dev.zed.Zed",
