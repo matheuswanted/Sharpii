@@ -238,6 +238,12 @@ function CollectFiles {
     Move-Item -Path "$innoDir\cli.exe" -Destination "$innoDir\bin\zed.exe" -Force
     Move-Item -Path "$innoDir\zed.sh" -Destination "$innoDir\bin\zed" -Force
     Move-Item -Path "$innoDir\auto_update_helper.exe" -Destination "$innoDir\tools\auto_update_helper.exe" -Force
+    # dotnet-fork: the debugger looks for SharpDbg in a sharpdbg folder beside Zed.exe first.
+    if (-not $env:SHARPDBG_DIST -or -not (Test-Path "$env:SHARPDBG_DIST\SharpDbg.Cli.dll")) {
+        throw "Set SHARPDBG_DIST to the SharpDbg build folder (the one holding SharpDbg.Cli.dll)."
+    }
+    New-Item -Type Directory -Path "$innoDir\sharpdbg" -Force
+    Copy-Item -Path "$env:SHARPDBG_DIST\*" -Destination "$innoDir\sharpdbg" -Recurse -Force
     if($Architecture -eq "aarch64") {
         New-Item -Type Directory -Path "$innoDir\arm64" -Force
         Move-Item -Path ".\conpty\build\native\runtimes\arm64\OpenConsole.exe" -Destination "$innoDir\arm64\OpenConsole.exe" -Force
