@@ -5,6 +5,7 @@ use dap::{StartDebuggingRequestArguments, adapters::DebugTaskDefinition};
 use gpui::AsyncApp;
 use std::path::{Path, PathBuf};
 use task::{DebugScenario, ZedDebugConfig};
+use util::ResultExt as _;
 
 use crate::*;
 
@@ -14,12 +15,30 @@ pub struct SharpDbgDebugAdapter;
 impl SharpDbgDebugAdapter {
     pub const ADAPTER_NAME: &'static str = "sharpdbg";
     const DEFAULT_DLL: &'static str = "Projects/sharpdbg-fork/dist/SharpDbg.Cli.dll";
+    const BUNDLED_DLL: &'static str = "sharpdbg/SharpDbg.Cli.dll";
 }
 
-/// Checks whether the configured (or default `~/Projects/sharpdbg-fork/dist/SharpDbg.Cli.dll`)
+/// Checks whether the configured, bundled or default (`~/Projects/sharpdbg-fork/dist/SharpDbg.Cli.dll`)
 /// SharpDbg binary exists on disk before a caller spawns a process with `VSTEST_HOST_DEBUG=1`.
 pub fn sharpdbg_available(user_installed_path: Option<PathBuf>) -> Result<()> {
-    locate_binary(user_installed_path, paths::home_dir()).map(|_| ())
+    locate_binary(user_installed_path, bundled_binary(), paths::home_dir()).map(|_| ())
+}
+
+/// The SharpDbg the release bundle ships: `Contents/Resources/sharpdbg` in the macOS app,
+/// `sharpdbg` beside the executable elsewhere.
+fn bundled_binary() -> Option<PathBuf> {
+    let executable = std::env::current_exe().log_err()?;
+    Some(bundled_binary_for(&executable))
+}
+
+fn bundled_binary_for(executable: &Path) -> PathBuf {
+    let directory = executable.parent().unwrap_or(Path::new(""));
+    let resources = if cfg!(target_os = "macos") {
+        directory.join("../Resources")
+    } else {
+        directory.to_path_buf()
+    };
+    resources.join(SharpDbgDebugAdapter::BUNDLED_DLL)
 }
 
 /// Where `dotnet` is when it is not on `PATH`, as it is for an app started from the Dock.
@@ -35,9 +54,14 @@ fn locate_dotnet(on_path: Option<PathBuf>, locations: &[PathBuf]) -> Option<Path
     on_path.or_else(|| locations.iter().find(|location| location.exists()).cloned())
 }
 
-fn locate_binary(user_installed_path: Option<PathBuf>, home: &Path) -> Result<PathBuf> {
-    let binary =
-        user_installed_path.unwrap_or_else(|| home.join(SharpDbgDebugAdapter::DEFAULT_DLL));
+fn locate_binary(
+    user_installed_path: Option<PathBuf>,
+    bundled: Option<PathBuf>,
+    home: &Path,
+) -> Result<PathBuf> {
+    let binary = user_installed_path
+        .or_else(|| bundled.filter(|bundled| bundled.exists()))
+        .unwrap_or_else(|| home.join(SharpDbgDebugAdapter::DEFAULT_DLL));
     if !binary.exists() {
         bail!(
             "SharpDbg was not found at {}. Build it with `dotnet publish src/SharpDbg.Cli -c Release -o dist` in ~/Projects/sharpdbg-fork, or set dap.sharpdbg.binary",
@@ -175,7 +199,7 @@ impl DebugAdapter for SharpDbgDebugAdapter {
         _: &mut AsyncApp,
     ) -> Result<DebugAdapterBinary> {
         let home = paths::home_dir();
-        let binary = locate_binary(user_installed_path, home)?;
+        let binary = locate_binary(user_installed_path, bundled_binary(), home)?;
         let dotnet = locate_dotnet(
             delegate.which("dotnet".as_ref()).await,
             &dotnet_locations(home),
@@ -355,7 +379,7 @@ mod tests {
 
     #[test]
     fn a_missing_default_binary_names_the_path_and_the_setting() {
-        let error = locate_binary(None, Path::new("/nonexistent/home"))
+        let error = locate_binary(None, None, Path::new("/nonexistent/home"))
             .unwrap_err()
             .to_string();
         assert!(
@@ -369,11 +393,17 @@ mod tests {
 
     #[test]
     fn the_binary_setting_replaces_the_default_path() {
-        let binary = locate_binary(Some(existing_file()), Path::new("/nonexistent/home")).unwrap();
+        let binary = locate_binary(
+            Some(existing_file()),
+            Some(PathBuf::from("/nonexistent/bundle/SharpDbg.Cli.dll")),
+            Path::new("/nonexistent/home"),
+        )
+        .unwrap();
         assert_eq!(binary, existing_file());
 
         let error = locate_binary(
             Some(PathBuf::from("/nonexistent/custom/SharpDbg.Cli.dll")),
+            Some(existing_file()),
             Path::new("/nonexistent/home"),
         )
         .unwrap_err()
@@ -382,6 +412,43 @@ mod tests {
             error.contains("SharpDbg was not found at /nonexistent/custom/SharpDbg.Cli.dll"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn the_bundled_binary_comes_before_the_home_default_when_it_exists() {
+        let binary =
+            locate_binary(None, Some(existing_file()), Path::new("/nonexistent/home")).unwrap();
+        assert_eq!(binary, existing_file());
+
+        let error = locate_binary(
+            None,
+            Some(PathBuf::from("/nonexistent/bundle/SharpDbg.Cli.dll")),
+            Path::new("/nonexistent/home"),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains("/nonexistent/home/Projects/sharpdbg-fork/dist/SharpDbg.Cli.dll"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn the_bundled_binary_sits_in_the_app_resources_on_macos_and_beside_the_exe_elsewhere() {
+        let bundled = bundled_binary_for(Path::new("/Apps/Zedi Sharpi.app/Contents/MacOS/zed"));
+        if cfg!(target_os = "macos") {
+            assert_eq!(
+                bundled,
+                Path::new(
+                    "/Apps/Zedi Sharpi.app/Contents/MacOS/../Resources/sharpdbg/SharpDbg.Cli.dll"
+                )
+            );
+        } else {
+            assert_eq!(
+                bundled,
+                Path::new("/Apps/Zedi Sharpi.app/Contents/MacOS/sharpdbg/SharpDbg.Cli.dll")
+            );
+        }
     }
 
     #[test]

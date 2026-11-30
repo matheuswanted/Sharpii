@@ -388,6 +388,14 @@ fi
 
 cp target/${target_triple}/${target_dir}/zed "${app_path}/Contents/MacOS/zed"
 cp target/${target_triple}/${target_dir}/cli "${app_path}/Contents/MacOS/cli"
+# dotnet-fork: the debugger looks for SharpDbg in Contents/Resources/sharpdbg first.
+if [[ -z "${SHARPDBG_DIST:-}" || ! -f "${SHARPDBG_DIST}/SharpDbg.Cli.dll" ]]; then
+    echo "Set SHARPDBG_DIST to the SharpDbg build folder (the one holding SharpDbg.Cli.dll)." >&2
+    exit 1
+fi
+rm -rf "${app_path}/Contents/Resources/sharpdbg"
+mkdir -p "${app_path}/Contents/Resources/sharpdbg"
+cp -R "${SHARPDBG_DIST}/." "${app_path}/Contents/Resources/sharpdbg/"
 sign_app_binaries
 
 sign_binary "target/$target_triple/release/remote-server"
