@@ -19,7 +19,7 @@
         <key>CFBundleTypeIconFile</key>
         <string>Document</string>
         <key>CFBundleTypeName</key>
-        <string>Zed Text Document</string>
+        <string>Sharpii Text Document</string>
         <key>CFBundleTypeRole</key>
         <string>Editor</string>
         <key>CFBundleTypeOSTypes</key>
@@ -30,15 +30,17 @@
         <string>Default</string>
         <key>CFBundleTypeExtensions</key>
         <array>
-            <string>Gemfile</string>
             <string>c</string>
             <string>c++</string>
             <string>cc</string>
             <string>cpp</string>
+            <string>cs</string>
+            <string>csproj</string>
             <string>css</string>
             <string>erb</string>
             <string>ex</string>
             <string>exs</string>
+            <string>Gemfile</string>
             <string>go</string>
             <string>h</string>
             <string>h++</string>
@@ -49,11 +51,16 @@
             <string>json</string>
             <string>jsx</string>
             <string>md</string>
+            <string>props</string>
             <string>py</string>
+            <string>razor</string>
             <string>rb</string>
             <string>rkt</string>
             <string>rs</string>
             <string>scm</string>
+            <string>sln</string>
+            <string>slnx</string>
+            <string>targets</string>
             <string>toml</string>
             <string>ts</string>
             <string>tsx</string>
