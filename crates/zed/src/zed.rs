@@ -1580,7 +1580,11 @@ fn open_about_window(cx: &mut App) {
             } else {
                 ""
             };
-            let message: SharedString = format!("{release_channel_name} {version} {debug}").into();
+            let message: SharedString = format!(
+                "{release_channel_name} {} (Zed {version}) {debug}",
+                release_channel::SHARPII_VERSION
+            )
+            .into();
             let commit = AppCommitSha::try_global(cx)
                 .map(|sha| sha.full())
                 .filter(|commit| !commit.is_empty())

@@ -177,6 +177,10 @@ pub fn docs_url(slug: &str, cx: &App) -> String {
         .docs_url(slug)
 }
 
+// dotnet-fork: Sharpii has its own version; the crate version stays the Zed version it is based on.
+/// The version of Sharpii, shown next to the Zed version it is based on.
+pub const SHARPII_VERSION: &str = "1.0.0 Beta 1";
+
 impl ReleaseChannel {
     /// All release channels.
     pub const ALL: [ReleaseChannel; 4] = [
