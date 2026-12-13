@@ -48,21 +48,22 @@ trait InstalledApp {
 
 #[derive(Parser, Debug)]
 #[command(
-    name = "zed",
+    // dotnet-fork:
+    name = "sharpii",
     disable_version_flag = true,
-    before_help = "The Zed CLI binary.
-This CLI is a separate binary that invokes Zed.
+    before_help = "The Sharpii CLI binary.
+This CLI is a separate binary that invokes Sharpii.
 
 Examples:
-    `zed`
-          Simply opens Zed
-    `zed --foreground`
+    `sharpii`
+          Simply opens Sharpii
+    `sharpii --foreground`
           Runs in foreground (shows all logs)
-    `zed path-to-your-project`
-          Open your project in Zed
-    `zed -n path-to-file `
+    `sharpii path-to-your-project`
+          Open your project in Sharpii
+    `sharpii -n path-to-file `
           Open file/folder in a new window",
-    after_help = "To read from stdin, append '-', e.g. 'ps axf | zed -'"
+    after_help = "To read from stdin, append '-', e.g. 'ps axf | sharpii -'"
 )]
 struct Args {
     /// Wait for all of the given paths to be opened/closed before exiting.
