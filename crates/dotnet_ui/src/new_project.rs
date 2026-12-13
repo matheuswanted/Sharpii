@@ -1256,7 +1256,7 @@ impl NewProjectModal {
                     .tab_index(tab_index)
             });
             input.update(cx, |input, cx| input.set_text(&initial, window, cx));
-            text_inputs.insert(parameter.name.clone(), input);
+            text_inputs.insert(parameter.name, input);
         }
         self.text_inputs = text_inputs;
 

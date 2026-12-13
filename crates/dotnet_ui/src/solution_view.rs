@@ -2312,7 +2312,10 @@ mod tests {
     use gpui::TestAppContext;
     use pretty_assertions::assert_eq;
     use serde_json::json;
-    use util::{path, paths::compare_rel_paths};
+    use util::{
+        path,
+        paths::{SortMode, SortOrder, compare_rel_paths_by},
+    };
 
     // zed-dotnet-plan/design/fixtures/W2/VendorSmart.Core.Api.slnx (a copy of
     // zed-dotnet-target/VendorSmart.Core.Api.slnx)
@@ -2461,7 +2464,12 @@ mod tests {
 
     fn sort_like_the_panel(entries: &mut Vec<GitEntry>) {
         entries.sort_by(|left, right| {
-            compare_rel_paths((&left.path, left.is_file()), (&right.path, right.is_file()))
+            compare_rel_paths_by(
+                (&left.path, left.is_file()),
+                (&right.path, right.is_file()),
+                SortMode::DirectoriesFirst,
+                SortOrder::Default,
+            )
         });
     }
 

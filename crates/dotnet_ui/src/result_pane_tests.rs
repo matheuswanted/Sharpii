@@ -1762,7 +1762,7 @@ fn cmd_click_on(harness: &Harness, line: usize, column: usize, cx: &mut VisualTe
         })
         .expect("the pane");
     terminal.update_in(cx, |terminal, window, cx| {
-        terminal.sync(window, cx);
+        terminal.sync(terminal::MouseInputMode::ReportToTerminal, window, cx);
         let bounds = terminal.last_content().terminal_bounds;
         let position = gpui::point(
             bounds.bounds.origin.x + bounds.cell_width * (column as f32 + 0.5),
@@ -1778,7 +1778,7 @@ fn cmd_click_on(harness: &Harness, line: usize, column: usize, cx: &mut VisualTe
             terminal::MouseInputMode::LocalSelection,
             cx,
         );
-        terminal.sync(window, cx);
+        terminal.sync(terminal::MouseInputMode::ReportToTerminal, window, cx);
     });
     // The link is resolved in the background before a click can open it.
     cx.run_until_parked();
@@ -1810,7 +1810,7 @@ fn cmd_click_on(harness: &Harness, line: usize, column: usize, cx: &mut VisualTe
             terminal::MouseInputMode::LocalSelection,
             cx,
         );
-        terminal.sync(window, cx);
+        terminal.sync(terminal::MouseInputMode::ReportToTerminal, window, cx);
     });
     cx.run_until_parked();
 }
@@ -1857,7 +1857,7 @@ async fn a_row_comes_back_to_the_same_distance_from_the_top(cx: &mut TestAppCont
         .expect("the pane");
     let offset = |cx: &mut VisualTestContext| {
         terminal.update_in(cx, |terminal, window, cx| {
-            terminal.sync(window, cx);
+            terminal.sync(terminal::MouseInputMode::ReportToTerminal, window, cx);
             let content = terminal.last_content();
             (
                 content.display_offset,

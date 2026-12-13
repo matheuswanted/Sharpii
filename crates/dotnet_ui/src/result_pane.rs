@@ -265,7 +265,7 @@ impl ResultPane {
             return;
         };
         let (scrollable, distance) = self.terminal.update(cx, |terminal, cx| {
-            terminal.sync(window, cx);
+            terminal.sync(terminal::MouseInputMode::ReportToTerminal, window, cx);
             let content = terminal.last_content();
             let scrollable = content.total_lines.saturating_sub(content.screen_lines);
             (

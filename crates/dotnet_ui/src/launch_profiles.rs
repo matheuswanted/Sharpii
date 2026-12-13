@@ -2777,6 +2777,7 @@ mod tests {
                     project::debugger::session::SessionQuirks {
                         compact: false,
                         prefer_thread_name: false,
+                        keep_session_on_last_child_exit: false,
                     },
                     cx,
                 )

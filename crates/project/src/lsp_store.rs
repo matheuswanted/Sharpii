@@ -7274,8 +7274,7 @@ impl LspStore {
     ) -> Task<Result<ProjectTransaction>> {
         let Some(lang_server) = self
             .as_local()
-            .and_then(|local| local.running_language_server_for_id(server_id))
-            .cloned()
+            .and_then(|local| local.language_server_for_id(server_id))
         else {
             return Task::ready(Ok(ProjectTransaction::default()));
         };

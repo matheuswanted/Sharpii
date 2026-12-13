@@ -2896,7 +2896,7 @@ async fn build_output_streams_to_terminal_tab_without_stealing_editor_focus(
             .expect("terminal tab opened")
             .clone();
         terminal.update(cx, |terminal, cx| {
-            terminal.sync(window, cx);
+            terminal.sync(terminal::MouseInputMode::ReportToTerminal, window, cx);
             terminal.used_lines()
         })
     });

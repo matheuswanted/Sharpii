@@ -575,7 +575,7 @@ mod tests {
                 .iter()
                 .any(|source| find_declaration_in_text(source, &class_name, false).is_some())
             {
-                missing_class.push(class_name.clone());
+                missing_class.push(class_name);
             } else if !sources
                 .iter()
                 .any(|source| find_declaration_in_text(source, &method_name, true).is_some())
