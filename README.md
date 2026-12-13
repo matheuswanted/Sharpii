@@ -1,48 +1,103 @@
-# Zed
+<p align="center">
+  <img src="docs/sharpii/logo.svg" alt="Sharpii logo" width="160">
+</p>
 
-[![Zed](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/zed-industries/zed/main/assets/badge/v0.json)](https://zed.dev)
-[![CI](https://github.com/zed-industries/zed/actions/workflows/run_tests.yml/badge.svg)](https://github.com/zed-industries/zed/actions/workflows/run_tests.yml)
+# Sharpii
 
-Welcome to Zed, a high-performance, multiplayer code editor from the creators of [Atom](https://github.com/atom/atom) and [Tree-sitter](https://github.com/tree-sitter/tree-sitter).
+Sharpii started with the dream of having a lightweight .NET IDE/editor that's decent to use. After using rider and VS for some time, I can't accept that writing code takes that much resources all the time.
 
----
+The alternative is to just use VS Code, but it never felt good or right; Like it's on purpose built to annoy you with a slop and incomplete experience.
 
-### Installation
+For many years, [Zed](https://zed.dev/) was the ideal editor for me, but again .NET on anything that's not VS or Rider feels weird. Thanks to some AI Slop I was able to bring some of that .NET and Rider experience into Zed, that already have one of the best and most solid developer experiences; I hope that one day Zed has an UI plugin to bring this into the default Zed experience.
 
-On macOS, Linux, and Windows you can [download Zed directly](https://zed.dev/download) or install Zed via your local package manager ([macOS](https://zed.dev/docs/installation#macos)/[Linux](https://zed.dev/docs/linux#installing-via-a-package-manager)/[Windows](https://zed.dev/docs/windows#package-managers)).
+The other major roadblock was the debugger, thanks to [SharpDbg](https://github.com/MattParkerDev/sharpdbg) and a touch of AI I got most of the .NET debugging experience working.
 
-Other platforms are not yet available:
+Finally, Sharpii comes with a brazillian accent and familiar .NET tooling: a solution explorer, a test explorer, a debugger, NuGet, project templates and search across a solution. Everything else is Zed, currently v1.32.0.
 
-- Web ([tracking discussion](https://github.com/zed-industries/zed/discussions/26195))
+It is a personal project and is not affiliated with Zed Industries.
 
-### Developing Zed
+![Solution explorer](docs/sharpii/solution-explorer.png)
 
-- [Building Zed for macOS](./docs/src/development/macos.md)
-- [Building Zed for Linux](./docs/src/development/linux.md)
-- [Building Zed for Windows](./docs/src/development/windows.md)
+## Install
 
-### Contributing
+Sharpii runs on macOS with Apple Silicon. There is no Intel, Windows or Linux build yet.
 
-See [CONTRIBUTING.md](./CONTRIBUTING.md) for ways you can contribute to Zed.
+> [!WARNING]
+> The macOS app is not signed with an Apple Developer ID and is not notarized. macOS refuses to open it until you allow it yourself (step 3).
 
-Also... we're hiring! Check out our [jobs](https://zed.dev/jobs) page for open roles.
+1. Download `Sharpii-<version>-aarch64.dmg` from the [releases](https://github.com/matheuswanted/Sharpii/releases).
+2. Open the file and drag Sharpii to Applications.
+3. Allow the unsigned app once, in either way:
+   - Run `xattr -dr com.apple.quarantine /Applications/Sharpii.app` in a terminal.
+   - Or open Sharpii, dismiss the warning, then go to System Settings > Privacy & Security and choose "Open Anyway".
+4. Install the [.NET SDK](https://dotnet.microsoft.com/download). Builds, tests, templates and the debugger use it.
+5. Open Sharpii and install the C# extension (Extensions, search "C#"). It provides the Roslyn language server.
+6. Optional: choose Sharpii > Install CLI in the menu to get the `sharpii` command. Then `sharpii path/to/solution` opens a folder.
 
-### Licensing
+The debugger (SharpDbg) is inside the app; there is nothing else to install for it.
 
-Zed source code is licensed primarily under GPL-3.0-or-later, with Apache-2.0 components where marked.
+Sharpii shares Zed's settings folder (`~/.config/zed`), so your Zed settings, keymap and extensions apply.
 
-License information for third party dependencies must be correctly provided for CI to pass.
+## .NET tooling
 
-We use [`cargo-about`](https://github.com/EmbarkStudios/cargo-about) to automatically comply with open source licenses. If CI is failing, check the following:
+### Solution explorer
 
-- Is it showing a `no license specified` error for a crate you've created? If so, add `publish = false` under `[package]` in your crate's Cargo.toml.
-- Is the error `failed to satisfy license requirements` for a dependency? If so, first determine what license the project has and whether this system is sufficient to comply with this license's requirements. If you're unsure, ask a lawyer. Once you've verified that this system is acceptable add the license's SPDX identifier to the `accepted` array in `script/licenses/zed-licenses.toml`.
-- Is `cargo-about` unable to find the license for a dependency? If so, add a clarification field at the end of `script/licenses/zed-licenses.toml`, as specified in the [cargo-about book](https://embarkstudios.github.io/cargo-about/cli/generate/config.html#crate-configuration).
+The project panel reads `.sln` and `.slnx` files and shows solution folders, projects and their dependencies instead of the folder tree.
 
-## Sponsorship
+- Add an existing project, remove a project, add and remove solution folders.
+- Build, rebuild, clean and restore from a project or the solution.
+- Run and debug a project from its launch profiles (`launchSettings.json`).
+- New class, interface, record, struct and enum with the namespace filled in.
+- Update namespaces after moving files.
 
-Zed is developed by **Zed Industries, Inc.**, a for-profit company.
+### Search Everywhere
 
-If you’d like to financially support the project, you can do so via GitHub Sponsors.
-Sponsorships go directly to Zed Industries and are used as general company revenue.
-There are no perks or entitlements associated with sponsorship.
+Press Shift twice to search types, symbols, files and HTTP endpoints of the solution in one place.
+
+![Search Everywhere](docs/sharpii/search-everywhere.png)
+
+### Test explorer
+
+- Lists tests from source before the first build, then from the build.
+- Run and debug a test, a class, a project or everything, from the panel, from code lenses or from the right-click menu.
+- Failures show expected and actual values, the stack trace with links, and the test output.
+- Works with VSTest and with the Microsoft Testing Platform (xunit v3).
+
+![Test explorer](docs/sharpii/tests.png)
+
+### Debugger
+
+[SharpDbg](https://github.com/MattParkerDev/sharpdbg) ships inside the app. netcoredbg can be selected with the `debugger.dotnet_adapter` setting.
+
+- Breakpoints, stepping, variables with types, watches, pinned members and exception details.
+- Hover a variable to inspect it; values are shown inline in the editor.
+- Set Next Statement, and drag the execution arrow or a breakpoint to another line.
+
+![Debugger](docs/sharpii/debugger.png)
+
+### NuGet
+
+Browse, install, update and remove packages for one project or the whole solution.
+
+![NuGet](docs/sharpii/nuget.png)
+
+### New Project and New Solution
+
+Create projects and solutions from the installed `dotnet new` templates.
+
+![New Project](docs/sharpii/new-project.png)
+
+### Also
+
+- Build output and build problems panels; build errors appear in the diagnostics panel.
+- HTTP endpoints: find an endpoint by route, and click the URL of an `HttpClient` call to go to its handler.
+- Roslyn refactorings and Fix All in the right-click menu, Organize Imports, built-in C# snippets.
+- Source-generated files open as read-only buffers.
+
+## Building
+
+Sharpii builds like Zed: see [Building Zed for macOS](./docs/src/development/macos.md). The release bundle is made with `script/bundle-mac`, which needs `SHARPDBG_DIST` to point at a published SharpDbg build.
+
+## Licensing
+
+The source code is licensed like Zed's: primarily GPL-3.0-or-later, with Apache-2.0 components where marked. See the `LICENSE-*` files.

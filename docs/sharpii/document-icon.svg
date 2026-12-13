@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+<defs>
+<linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#06504D"/><stop offset="1" stop-color="#0FA39A"/></linearGradient>
+<linearGradient id="fd" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#2CC4B9"/><stop offset="1" stop-color="#0B7C75"/></linearGradient>
+<filter id="sh" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#000" flood-opacity="0.30"/></filter>
+</defs>
+<path d="M236,88 L602,88 L832,318 L832,892 Q832,936 788,936 L236,936 Q192,936 192,892 L192,132 Q192,88 236,88 Z" fill="url(#bg)" filter="url(#sh)"/>
+<path d="M236,88 L602,88 L832,318 L832,892 Q832,936 788,936 L236,936 Q192,936 192,892 L192,132 Q192,88 236,88 Z" fill="none" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="4"/>
+<path d="M602,88 L832,318 L646,318 Q602,318 602,274 Z" fill="url(#fd)"/>
+<g transform="translate(512 590) scale(1.3) translate(-256 -256)">
+<g transform="translate(256 256) skewX(-9) translate(-256 -256)" fill="none">
+<g stroke="#FFFFFF" stroke-opacity="0.28" stroke-width="40"><path d="M106,186 L196,186"/><path d="M196,106 L196,186"/><path d="M316,106 L316,256"/><path d="M316,326 L406,326"/><path d="M196,256 L196,406"/><path d="M316,326 L316,406"/></g>
+<path d="M406,186 L196,186 L196,256 L316,256 L316,326 L106,326" stroke="#EFFFFB" stroke-width="40"/>
+</g></g></svg>
