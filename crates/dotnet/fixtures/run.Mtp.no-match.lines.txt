@@ -1,0 +1,14 @@
+Running tests from /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R6/work/mtp-probe/Mtp.Probe/bin/Debug/net11.0/Mtp.Probe.dll (net11.0|arm64)
+/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R6/work/mtp-probe/Mtp.Probe/bin/Debug/net11.0/Mtp.Probe.dll (net11.0|arm64) Zero tests ran [+0/x0/?0] (779ms)
+Exit code: 8
+
+  In process file artifacts produced:
+    - /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R6/work/trx-nomatch/matheussantos_Matheuss-MacBook-Pro-2_2026-12-10_00_59_58.288009.trx
+
+Test run summary: Zero tests ran
+  total: 0
+  failed: 0
+  succeeded: 0
+  skipped: 0
+  duration: 873ms
+Test run completed with non-success exit code: 8. No tests ran. See: https://aka.ms/testingplatform/exitcodes

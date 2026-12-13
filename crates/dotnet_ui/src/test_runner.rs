@@ -15,6 +15,7 @@ use futures::{
 };
 use gpui::{App, AppContext as _, Entity, Global, Task};
 use project::Project;
+use sysinfo::{ProcessRefreshKind, RefreshKind, System, UpdateKind};
 use util::ResultExt as _;
 
 /// One `dotnet` process: its arguments, its directory, and the environment it runs in.
@@ -101,6 +102,12 @@ pub trait ProcessLauncher: Send + Sync {
     fn launch_stdout_only(&self, invocation: DotnetInvocation, cx: &App) -> Result<RunningProcess> {
         self.launch(invocation, cx)
     }
+
+    /// The process id of the test program a `dotnet test` on the Testing Platform started for the
+    /// run that writes to `results_directory`, once it runs.
+    fn testing_platform_host(&self, _results_directory: &Path) -> Option<u32> {
+        None
+    }
 }
 
 #[derive(Clone)]
@@ -117,6 +124,33 @@ impl ProcessLauncher for SystemLauncher {
 
     fn launch_stdout_only(&self, invocation: DotnetInvocation, cx: &App) -> Result<RunningProcess> {
         Self::start(invocation, false, cx)
+    }
+
+    fn testing_platform_host(&self, results_directory: &Path) -> Option<u32> {
+        let refresh = RefreshKind::nothing().with_processes(
+            ProcessRefreshKind::nothing()
+                .without_tasks()
+                .with_cmd(UpdateKind::Always),
+        );
+        let system = System::new_with_specifics(refresh);
+        let command_lines: Vec<(u32, Vec<String>)> = system
+            .processes()
+            .iter()
+            .map(|(process_id, process)| {
+                let arguments = process
+                    .cmd()
+                    .iter()
+                    .map(|argument| argument.to_string_lossy().into_owned())
+                    .collect();
+                (process_id.as_u32(), arguments)
+            })
+            .collect();
+        dotnet::testing_platform_host(
+            command_lines
+                .iter()
+                .map(|(process_id, arguments)| (*process_id, arguments.as_slice())),
+            &results_directory.to_string_lossy(),
+        )
     }
 }
 
@@ -404,5 +438,24 @@ mod tests {
         }
         kill_process(&child).await;
         panic!("the child is still alive after the run was dropped");
+    }
+    #[test]
+    fn the_waiting_test_program_is_found_by_its_results_directory() {
+        let results_directory = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target")
+            .join(format!("dotnet-ui-waiting-host-{}", std::process::id()));
+        let mut command = util::command::new_std_command("/bin/sh");
+        command
+            .args(["-c", "sleep 30", "host", "--results-directory"])
+            .arg(&results_directory)
+            .args(["--dotnet-test-pipe", "/tmp/pipe"]);
+        let mut child =
+            util::process::Child::spawn(command, Stdio::null(), Stdio::null(), Stdio::null())
+                .expect("start the stand-in test program");
+        let found = SystemLauncher.testing_platform_host(&results_directory);
+        let other = SystemLauncher.testing_platform_host(&results_directory.join("other"));
+        child.kill().expect("stop the stand-in test program");
+        assert_eq!(found, Some(child.id()));
+        assert_eq!(other, None);
     }
 }

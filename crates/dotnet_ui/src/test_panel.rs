@@ -15,16 +15,17 @@ use collections::HashMap;
 use dotnet::{
     BuildDiagnostic, DiscoveryFailure, ExplorerRow, ListedTest, NodeKind, ProjectFile,
     ProjectTests, ProjectView, RunFailure, RunFailureKind, RunPlan, Solution, SourceTest, Summary,
-    TestBuildMode, TestLocation, TestResult, TestRowKey, TestState, TestTarget, TranscriptLeaf,
-    TreeSource, command_line, compiler_errors, effective_solution, find_declaration_in_text,
-    format_duration, group_transcript, is_host_abort, is_test_run_start, leaf_transcript,
-    merge_results, needs_restore_fallback, no_tests_ran_message, parse_discovery,
+    TestBuildMode, TestLocation, TestResult, TestRowKey, TestRunner, TestState, TestTarget,
+    TranscriptLeaf, TreeSource, command_line, compiler_errors, effective_solution,
+    find_declaration_in_text, format_duration, group_transcript, is_host_abort, is_test_run_start,
+    leaf_transcript, merge_results, needs_restore_fallback, no_tests_ran_message, parse_discovery,
     parse_progress_line, parse_trx, process_ids, run_failure, run_output_header, short_test_name,
-    sole_test_console_lines, test_list_arguments, test_run_arguments_with_mode, visible_rows,
+    sole_test_console_lines, test_debug_environment, test_list_arguments,
+    test_run_arguments_with_mode, test_runner, visible_rows,
 };
 use editor::{Editor, EditorEvent};
 use fs::Fs;
-use futures::StreamExt as _;
+use futures::{FutureExt as _, StreamExt as _};
 use gpui::{
     Action, AnyElement, AnyWindowHandle, App, AppContext as _, AsyncWindowContext, ClipboardItem,
     Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, MouseDownEvent, Pixels,
@@ -117,6 +118,8 @@ const BANNER_TAIL_LINES: usize = 10;
 const BANNER_ERRORS: usize = 5;
 /// Output lines are written to the result pane and the panel redrawn at most this often while a run goes.
 const OUTPUT_FLUSH_INTERVAL: Duration = Duration::from_millis(50);
+/// How often a debug run on the Testing Platform looks for the test program that waits for it.
+const HOST_POLL_INTERVAL: Duration = Duration::from_millis(250);
 /// How long a debug run waits for the debugger to attach to the test host it printed the id of.
 pub(crate) const ATTACH_TIMEOUT: Duration = Duration::from_secs(15);
 const PANEL_KEY: &str = "TestExplorer";
@@ -710,8 +713,8 @@ impl TestPanel {
         self.refresh_solution(false, cx);
     }
 
-    /// The active visible worktree with a solution file (falling back to the first visible one),
-    /// its chosen (or first) solution, and the test projects of it. Starts a load only when the
+    /// The selected worktree, its chosen (or first) solution, and the test projects of it; nothing
+    /// when the selected worktree has no solution file. Starts a load only when the
     /// watched files changed. The stored choice of the project panel is read when `reread_choice`
     /// is set or the solution files changed.
     fn refresh_solution(&mut self, reread_choice: bool, cx: &mut Context<Self>) {
@@ -720,7 +723,7 @@ impl TestPanel {
         if !project.is_local() {
             return self.forget_solution(cx);
         }
-        let found = crate::solution_view::active_solution_worktree(project, cx);
+        let found = crate::solution_view::selected_solution_worktree(project, cx);
         let Some((worktree_id, snapshot, files)) = found else {
             return self.forget_solution(cx);
         };
@@ -1693,12 +1696,7 @@ impl TestPanel {
             && entry.log.is_none()
         {
             entry.log = Some(ProcessLog {
-                command: if debug {
-                    "VSTEST_HOST_DEBUG=1 dotnet test …"
-                } else {
-                    "dotnet test …"
-                }
-                .to_string(),
+                command: "dotnet test …".to_string(),
                 directory: initial_directory,
                 exit_code: None,
                 lines: VecDeque::from(["Starting test run…".to_string()]),
@@ -3201,19 +3199,20 @@ impl ProjectRun {
         mut environment: HashMap<String, String>,
         cx: &mut AsyncWindowContext,
     ) -> Result<bool> {
+        let directory = self
+            .absolute
+            .parent()
+            .map(Path::to_path_buf)
+            .context("the project file has no directory")?;
+        let runner = runner_of(self.fs.as_ref(), &directory).await;
         let extra_environment: &[(&str, &str)] = if self.debug {
-            &[("VSTEST_HOST_DEBUG", "1")]
+            test_debug_environment(runner)
         } else {
             &[]
         };
         for (name, value) in extra_environment {
             environment.insert(name.to_string(), value.to_string());
         }
-        let directory = self
-            .absolute
-            .parent()
-            .map(Path::to_path_buf)
-            .context("the project file has no directory")?;
         let results_directory = paths::data_dir().join("dotnet-tests").join(format!(
             "{}-{}",
             std::process::id(),
@@ -3253,6 +3252,7 @@ impl ProjectRun {
                             filter.as_deref(),
                             filter_count,
                             mode,
+                            runner,
                             restore_fresh,
                             &directory,
                             &results_directory,
@@ -3301,6 +3301,48 @@ impl ProjectRun {
         result
     }
 
+    /// Attaches the debugger to a test program that waits for it, once.
+    fn attach(
+        &self,
+        process_id: u32,
+        attached: &mut Vec<u32>,
+        watchdogs: &mut Vec<Task<()>>,
+        cx: &mut AsyncWindowContext,
+    ) -> Result<()> {
+        if attached.contains(&process_id) {
+            return Ok(());
+        }
+        attached.push(process_id);
+        self.panel
+            .update(cx, |panel, cx| {
+                let sessions = panel.live_debug_sessions(cx);
+                if let Some(run) = panel.run.as_mut() {
+                    run.sessions_before = sessions;
+                }
+            })
+            .log_err();
+        start_attach_session(
+            self.adapter,
+            &self.workspace,
+            self.worktree_id,
+            &self.path,
+            process_id,
+            cx,
+        )?;
+        let panel = self.panel.clone();
+        let path = self.path.clone();
+        let adapter = self.adapter;
+        watchdogs.push(cx.spawn(async move |cx| {
+            cx.background_executor().timer(ATTACH_TIMEOUT).await;
+            panel
+                .update(cx, |panel, cx| {
+                    panel.attach_timed_out(&path, process_id, adapter, cx)
+                })
+                .log_err();
+        }));
+        Ok(())
+    }
+
     #[expect(clippy::too_many_arguments)]
     async fn run_step(
         &self,
@@ -3308,6 +3350,7 @@ impl ProjectRun {
         filter: Option<&str>,
         filter_count: usize,
         mode: TestBuildMode,
+        runner: TestRunner,
         restore_fresh: bool,
         directory: &Path,
         results_directory: &Path,
@@ -3322,6 +3365,8 @@ impl ProjectRun {
             filter,
             mode,
             &results_directory.to_string_lossy(),
+            runner,
+            self.debug,
         );
         let command = command_line("dotnet", extra_environment, &arguments);
         let directory_text = directory.to_string_lossy().to_string();
@@ -3368,7 +3413,33 @@ impl ProjectRun {
         let mut output: Vec<String> = Vec::new();
         let mut tests_started = false;
         let mut exit_code = None;
-        while let Some(event) = process.events.next().await {
+        let waits_unseen = self.debug && runner == TestRunner::TestingPlatform;
+        let hosts_before = attached.len();
+        loop {
+            let event = if waits_unseen && attached.len() == hosts_before {
+                let mut poll = cx.background_executor().timer(HOST_POLL_INTERVAL).fuse();
+                futures::select_biased! {
+                    event = process.events.next() => event,
+                    _ = poll => {
+                        let launcher = self.launcher.0.clone();
+                        let results_directory = results_directory.to_path_buf();
+                        let host = cx
+                            .background_spawn(async move {
+                                launcher.testing_platform_host(&results_directory)
+                            })
+                            .await;
+                        if let Some(process_id) = host {
+                            self.attach(process_id, attached, watchdogs, cx)?;
+                        }
+                        continue;
+                    }
+                }
+            } else {
+                process.events.next().await
+            };
+            let Some(event) = event else {
+                break;
+            };
             let line = match event {
                 ProcessEvent::Line(line) => line,
                 ProcessEvent::Exited(code) => {
@@ -3379,37 +3450,7 @@ impl ProjectRun {
             tests_started |= is_test_run_start(&line) || parse_progress_line(&line).is_some();
             if self.debug {
                 for process_id in process_ids(&line) {
-                    if attached.contains(&process_id) {
-                        continue;
-                    }
-                    attached.push(process_id);
-                    self.panel
-                        .update(cx, |panel, cx| {
-                            let sessions = panel.live_debug_sessions(cx);
-                            if let Some(run) = panel.run.as_mut() {
-                                run.sessions_before = sessions;
-                            }
-                        })
-                        .log_err();
-                    start_attach_session(
-                        self.adapter,
-                        &self.workspace,
-                        self.worktree_id,
-                        &self.path,
-                        process_id,
-                        cx,
-                    )?;
-                    let panel = self.panel.clone();
-                    let path = self.path.clone();
-                    let adapter = self.adapter;
-                    watchdogs.push(cx.spawn(async move |cx| {
-                        cx.background_executor().timer(ATTACH_TIMEOUT).await;
-                        panel
-                            .update(cx, |panel, cx| {
-                                panel.attach_timed_out(&path, process_id, adapter, cx)
-                            })
-                            .log_err();
-                    }));
+                    self.attach(process_id, attached, watchdogs, cx)?;
                 }
             }
             if output.len() < OUTPUT_LINES || is_host_abort(&line) {
@@ -3519,6 +3560,17 @@ fn is_build_artifact_path(path: &str) -> bool {
             || component == ".vs"
             || component == ".idea"
     })
+}
+
+/// The runner `dotnet test` uses in `directory`: the one the nearest `global.json` at or above it
+/// selects, which is the file `dotnet` itself reads.
+async fn runner_of(fs: &dyn Fs, directory: &Path) -> TestRunner {
+    for ancestor in directory.ancestors() {
+        if let Ok(text) = fs.load(&ancestor.join("global.json")).await {
+            return test_runner(Some(&text));
+        }
+    }
+    test_runner(None)
 }
 
 async fn can_skip_restore(
@@ -4389,12 +4441,26 @@ impl TestPanel {
             )
     }
 
+    /// What the list says when the selected worktree has no solution file.
+    fn no_solution_text(&self, cx: &App) -> String {
+        let selected = crate::solution_view::ordered_visible_worktrees(self.project.read(cx), cx)
+            .into_iter()
+            .next()
+            .map(|worktree| worktree.read(cx).root_name_str().to_string());
+        match selected {
+            Some(name) => format!("No solution in {name}"),
+            None => "No tests".to_string(),
+        }
+    }
+
     fn render_list(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if self.rows.is_empty() {
-            let text = if self.failed_only {
-                "No failed tests"
+            let text = if self.solution.is_none() {
+                self.no_solution_text(cx)
+            } else if self.failed_only {
+                "No failed tests".to_string()
             } else {
-                "No tests"
+                "No tests".to_string()
             };
             return v_flex()
                 .flex_1()

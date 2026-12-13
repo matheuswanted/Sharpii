@@ -1,0 +1,59 @@
+Running tests from /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R6/work/mtp-probe/Mtp.Probe/bin/Debug/net11.0/Mtp.Probe.dll (net11.0|arm64)
+passed Mtp.Probe.OtherTests.Passes (6ms)
+  from /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R6/work/mtp-probe/Mtp.Probe/bin/Debug/net11.0/Mtp.Probe.dll (net11.0|arm64)
+failed Mtp.Probe.SampleTests.Fails_WithExpectedActual (16ms)
+  from /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R6/work/mtp-probe/Mtp.Probe/bin/Debug/net11.0/Mtp.Probe.dll (net11.0|arm64)
+  Assert.Equal() Failure: Strings differ
+                   ↓ (pos 6)
+  Expected: "hello there"
+  Actual:   "hello world"
+                   ↑ (pos 6)
+    at Mtp.Probe.SampleTests.Fails_WithExpectedActual() in /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R6/work/mtp-probe/Mtp.Probe/SampleTests.cs:16
+    at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+    at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+  Standard output
+    about to fail
+    
+  Error output
+failed Mtp.Probe.SampleTests.Theory_OneFails(a: 2, b: 3) (3ms)
+  from /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R6/work/mtp-probe/Mtp.Probe/bin/Debug/net11.0/Mtp.Probe.dll (net11.0|arm64)
+  Assert.Equal() Failure: Values differ
+  Expected: 3
+  Actual:   2
+    at Mtp.Probe.SampleTests.Theory_OneFails(Int32 a, Int32 b) in /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R6/work/mtp-probe/Mtp.Probe/SampleTests.cs:31
+    at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+    at System.Reflection.MethodBaseInvoker.InvokeDirectByRefWithFewArgs(Object obj, Span`1 copyOfArgs, BindingFlags invokeAttr)
+passed Mtp.Probe.SampleTests.Theory_OneFails(a: 1, b: 1) (0ms)
+  from /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R6/work/mtp-probe/Mtp.Probe/bin/Debug/net11.0/Mtp.Probe.dll (net11.0|arm64)
+failed Mtp.Probe.SampleTests.Throws_FromNestedCall (0ms)
+  from /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R6/work/mtp-probe/Mtp.Probe/bin/Debug/net11.0/Mtp.Probe.dll (net11.0|arm64)
+  Xunit.MicrosoftTestingPlatform.XunitException: System.InvalidOperationException : boom from level 2
+    at Mtp.Probe.SampleTests.Level2() in /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R6/work/mtp-probe/Mtp.Probe/SampleTests.cs:34
+    at Mtp.Probe.SampleTests.Level1() in /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R6/work/mtp-probe/Mtp.Probe/SampleTests.cs:33
+    at Mtp.Probe.SampleTests.Throws_FromNestedCall() in /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R6/work/mtp-probe/Mtp.Probe/SampleTests.cs:20
+    at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+    at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+passed Mtp.Probe.SampleTests.Slow_Test (4s 001ms)
+  from /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R6/work/mtp-probe/Mtp.Probe/bin/Debug/net11.0/Mtp.Probe.dll (net11.0|arm64)
+passed Mtp.Probe.SampleTests.Passes_AndWritesOutput (0ms)
+  from /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R6/work/mtp-probe/Mtp.Probe/bin/Debug/net11.0/Mtp.Probe.dll (net11.0|arm64)
+  Standard output
+    hello from a passing test
+    
+  Error output
+skipped Mtp.Probe.SampleTests.Skipped_Test
+  demo skipped test
+  from /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R6/work/mtp-probe/Mtp.Probe/bin/Debug/net11.0/Mtp.Probe.dll (net11.0|arm64)
+/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R6/work/mtp-probe/Mtp.Probe/bin/Debug/net11.0/Mtp.Probe.dll (net11.0|arm64) failed with 3 error(s) [+4/x3/?1] (4s 877ms)
+Exit code: 2
+
+  In process file artifacts produced:
+    - /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R6/work/trx-all/matheussantos_Matheuss-MacBook-Pro-2_2026-12-10_00_59_41.149375.trx
+
+Test run summary: Failed!
+  total: 8
+  failed: 3
+  succeeded: 4
+  skipped: 1
+  duration: 4s 971ms
+Test run completed with non-success exit code: 2. At least one test failed. See: https://aka.ms/testingplatform/exitcodes

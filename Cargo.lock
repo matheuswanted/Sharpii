@@ -5243,6 +5243,7 @@ dependencies = [
  "serde_json",
  "settings",
  "snippet_provider",
+ "sysinfo 0.39.6",
  "task",
  "terminal",
  "terminal_view",

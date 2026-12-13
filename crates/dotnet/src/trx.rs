@@ -64,6 +64,8 @@ enum TextField {
     StackTrace,
     StdOut,
     StdErr,
+    /// xunit v3 on the Testing Platform writes what a test printed here, one element per write.
+    TextMessage,
 }
 
 pub fn parse_trx(text: &str) -> Result<Vec<TestResult>> {
@@ -112,6 +114,7 @@ pub fn parse_trx(text: &str) -> Result<Vec<TestResult>> {
                     ["Output", "ErrorInfo", "StackTrace"] => Some(TextField::StackTrace),
                     ["Output", "StdOut"] => Some(TextField::StdOut),
                     ["Output", "StdErr"] => Some(TextField::StdErr),
+                    ["Output", "TextMessages", "Message"] => Some(TextField::TextMessage),
                     _ => None,
                 };
                 if let Some(field) = field {
@@ -140,12 +143,17 @@ pub fn parse_trx(text: &str) -> Result<Vec<TestResult>> {
                         let slot = match field {
                             TextField::Message => &mut result.message,
                             TextField::StackTrace => &mut result.stack_trace,
-                            TextField::StdOut => &mut result.stdout,
+                            TextField::StdOut | TextField::TextMessage => &mut result.stdout,
                             TextField::StdErr => &mut result.stderr,
                         };
-                        let text = std::mem::take(&mut buffer);
+                        let mut text = std::mem::take(&mut buffer);
+                        if let (TextField::TextMessage, Some(earlier)) = (field, slot.as_deref()) {
+                            text = format!("{earlier}\n{text}");
+                        }
                         let (kept, dropped) = match field {
-                            TextField::StdOut | TextField::StdErr => keep_tail(text),
+                            TextField::StdOut | TextField::StdErr | TextField::TextMessage => {
+                                keep_tail(text)
+                            }
                             TextField::Message | TextField::StackTrace => (text, 0),
                         };
                         result.output_bytes_dropped += dropped;

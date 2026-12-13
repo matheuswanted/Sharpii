@@ -31,6 +31,8 @@ const PHONE_SOURCE: &str = include_str!("../../dotnet/fixtures/source.PhoneNumbe
 // Real: `dotnet test VendorSmart.Core.Api.UnitTest --list-tests --no-build` and the console
 // output of `... --filter FullyQualifiedName~...PhoneNumberUtilsTest.` with its TRX, in
 // zed-dotnet-target. Source: zed-dotnet-plan/design/fixtures/W4 (SOURCES.txt has the commands).
+// Real: the global.json of zed-dotnet-plan/design/proof/R6/work/mtp-probe.
+const MTP_GLOBAL_JSON: &str = include_str!("../../dotnet/fixtures/global.Mtp.json");
 const UNIT_LIST: &str = include_str!("../../dotnet/fixtures/list-tests.UnitTest.stdout.txt");
 const PHONE_CONSOLE: &str =
     include_str!("../../dotnet/fixtures/run.UnitTest.phone.console-normal.stdout.txt");
@@ -172,6 +174,8 @@ struct FakeLauncher {
     scripts: Mutex<VecDeque<Script>>,
     launched: Mutex<Vec<DotnetInvocation>>,
     kills: Arc<AtomicUsize>,
+    /// The test program that waits for a debugger, as the process list would show it.
+    waiting_host: Mutex<Option<u32>>,
 }
 
 impl FakeLauncher {
@@ -181,6 +185,16 @@ impl FakeLauncher {
 }
 
 impl ProcessLauncher for FakeLauncher {
+    fn testing_platform_host(&self, results_directory: &std::path::Path) -> Option<u32> {
+        let launched = self.launched.lock().ok()?;
+        let is_this_run = launched.last().is_some_and(|invocation| {
+            results_directory_of(&invocation.arguments).as_deref() == Some(results_directory)
+        });
+        is_this_run
+            .then(|| *self.waiting_host.lock().ok()?)
+            .flatten()
+    }
+
     fn launch(&self, invocation: DotnetInvocation, cx: &App) -> Result<RunningProcess> {
         let results_directory = results_directory_of(&invocation.arguments);
         self.launched
@@ -478,6 +492,7 @@ async fn setup_with(cx: &mut TestAppContext, setup: Setup) -> (Harness, &mut Vis
         scripts: Mutex::new(setup.scripts.into()),
         launched: Mutex::default(),
         kills: Arc::default(),
+        waiting_host: Mutex::default(),
     });
     if setup.with_launcher {
         cx.update(|cx| cx.set_global(TestLauncher(launcher.clone())));
@@ -1033,6 +1048,48 @@ async fn debug_sets_the_host_debug_variable_and_attaches_once_per_process_id(
     );
 }
 
+#[gpui::test]
+async fn debug_on_the_testing_platform_attaches_to_the_waiting_test_program(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|cx| {
+        dap::DapRegistry::global(cx).add_adapter(Arc::new(AdapterStandIn("sharpdbg")));
+    });
+    let (run, release) = Script::default().until_released();
+    let mut setup = Setup::new(vec![
+        Script::printing(UNIT_LIST),
+        run,
+        Script::printing(UNIT_LIST),
+    ]);
+    setup.tree["global.json"] = json!(MTP_GLOBAL_JSON);
+    let (harness, cx) = setup_with(cx, setup).await;
+    harness.open_panel(cx);
+    harness.run_selection(&phone_class(), true, cx);
+    let launched = harness.launched();
+    let arguments = &launched[1].arguments;
+    assert!(!launched[1].environment.contains_key("VSTEST_HOST_DEBUG"));
+    assert!(
+        !arguments.contains(&"--logger".to_string()),
+        "{arguments:?}"
+    );
+    for expected in ["--report-xunit-trx", "--debug"] {
+        assert!(arguments.contains(&expected.to_string()), "{arguments:?}");
+    }
+    assert!(harness.scenarios.borrow().is_empty());
+
+    *harness.launcher.waiting_host.lock().unwrap() = Some(54625);
+    cx.executor().advance_clock(Duration::from_millis(250));
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(250));
+    cx.run_until_parked();
+    assert_eq!(
+        *harness.scenarios.borrow(),
+        [attach_scenario("sharpdbg", TEST_PROJECT_PATH, 54625)]
+    );
+    release.send(()).ok();
+    cx.run_until_parked();
+}
+
 /// The adapter of the session that a Debug run starts, with both adapters installed so that only
 /// the setting can decide.
 async fn adapter_of_a_debug_run(
@@ -1093,22 +1150,35 @@ async fn debug_starts_the_attach_session_with_the_solutions_worktree(cx: &mut Te
     setup.roots = vec![path!("/other"), path!("/root")];
     let (harness, cx) = setup_with(cx, setup).await;
     harness.open_panel(cx);
-    let (solution_worktree, first_worktree) = harness.panel.read_with(cx, |panel, cx| {
-        let first = panel
-            .project
-            .read(cx)
-            .visible_worktrees(cx)
-            .next()
-            .map(|worktree| worktree.read(cx).id());
-        (
-            panel.solution.as_ref().map(|solution| solution.worktree_id),
-            first,
-        )
+    harness.panel.read_with(cx, |panel, _| {
+        assert!(
+            panel.solution.is_none(),
+            "the selected worktree has no solution, and no other one stands in for it"
+        );
     });
-    assert_ne!(
-        solution_worktree, first_worktree,
-        "another worktree comes first"
+    assert_eq!(harness.launch_count(), 0);
+    assert_eq!(
+        harness
+            .panel
+            .read_with(cx, |panel, cx| panel.no_solution_text(cx)),
+        "No solution in other"
     );
+    let solution_worktree = harness.project.update(cx, |project, cx| {
+        let worktree = project
+            .visible_worktrees(cx)
+            .find(|worktree| worktree.read(cx).abs_path().ends_with("root"))
+            .map(|worktree| worktree.read(cx).id())
+            .expect("the worktree with the solution");
+        project.set_active_worktree(worktree, cx);
+        Some(worktree)
+    });
+    cx.run_until_parked();
+    harness.panel.read_with(cx, |panel, _| {
+        assert_eq!(
+            panel.solution.as_ref().map(|solution| solution.worktree_id),
+            solution_worktree
+        );
+    });
     harness.run_selection(&phone_class(), true, cx);
     assert_eq!(
         *harness.scenarios.borrow(),

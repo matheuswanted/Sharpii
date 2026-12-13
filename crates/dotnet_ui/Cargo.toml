@@ -45,6 +45,7 @@ serde.workspace = true
 serde_json.workspace = true
 settings.workspace = true
 snippet_provider.workspace = true
+sysinfo.workspace = true
 task.workspace = true
 terminal.workspace = true
 terminal_view.workspace = true

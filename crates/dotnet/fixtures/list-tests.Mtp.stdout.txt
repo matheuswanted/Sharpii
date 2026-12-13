@@ -1,0 +1,14 @@
+Discovering tests from /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R6/work/mtp-probe/Mtp.Probe/bin/Debug/net11.0/Mtp.Probe.dll (net11.0|arm64)
+
+Discovered 8 tests in assembly - /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R6/work/mtp-probe/Mtp.Probe/bin/Debug/net11.0/Mtp.Probe.dll (net11.0|arm64)
+  Mtp.Probe.SampleTests.Passes_AndWritesOutput
+  Mtp.Probe.SampleTests.Fails_WithExpectedActual
+  Mtp.Probe.SampleTests.Throws_FromNestedCall
+  Mtp.Probe.SampleTests.Skipped_Test
+  Mtp.Probe.SampleTests.Slow_Test
+  Mtp.Probe.SampleTests.Theory_OneFails(a: 1, b: 1)
+  Mtp.Probe.SampleTests.Theory_OneFails(a: 2, b: 3)
+  Mtp.Probe.OtherTests.Passes
+
+Discovered 8 tests.
+

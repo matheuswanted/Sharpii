@@ -131,15 +131,16 @@ pub use test_failure::{ExpectedActual, FrameGroup, fold_frames, parse_expected_a
 pub use test_filter::{BuiltFilter, build_filter, escape_filter_value};
 pub use test_run::{
     DiscoveryFailure, ProgressLine, RunFailure, RunFailureKind, SourceLocation, StackFrame,
-    TestBuildMode, build_errors, command_line, compiler_errors, is_host_abort, is_test_run_start,
-    merge_results, needs_restore_fallback, no_tests_ran_message, parse_discovery,
-    parse_progress_line, run_failure, stack_frames, test_list_arguments, test_run_arguments,
-    test_run_arguments_with_mode,
+    TestBuildMode, TestRunner, build_errors, command_line, compiler_errors, is_host_abort,
+    is_test_run_start, merge_results, needs_restore_fallback, no_tests_ran_message,
+    parse_discovery, parse_progress_line, run_failure, stack_frames, test_debug_environment,
+    test_list_arguments, test_run_arguments, test_run_arguments_with_mode, test_runner,
 };
 pub use test_source::find_declaration_in_text;
 pub use test_target::{
     SourcePosition, SourceSymbol, SourceSymbolKind, SourceTestTarget, TestTarget, nearest_project,
     process_ids, test_target_at, test_target_in_syntax_tree, test_target_with_row,
+    testing_platform_host,
 };
 pub use test_transcript::{
     MAX_DETAILED_FAILURES, MAX_LISTED_ROWS, OUTPUT_TAIL_LINES, PathDisplay, TranscriptLeaf,

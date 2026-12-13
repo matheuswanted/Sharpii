@@ -21,6 +21,42 @@ pub fn test_list_arguments(project_path: &str, build: bool) -> Vec<String> {
     arguments
 }
 
+/// Which test runner `dotnet test` uses in a directory, which decides its options and what it prints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TestRunner {
+    VsTest,
+    /// `"test": { "runner": "Microsoft.Testing.Platform" }` in `global.json`.
+    TestingPlatform,
+}
+
+/// The runner the nearest `global.json` selects; VSTest without one, or when it names no runner.
+pub fn test_runner(global_json: Option<&str>) -> TestRunner {
+    #[derive(serde::Deserialize)]
+    struct GlobalJson {
+        test: Option<Test>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Test {
+        runner: Option<String>,
+    }
+    let runner = global_json
+        .and_then(|text| serde_json_lenient::from_str::<GlobalJson>(text).ok())
+        .and_then(|global| global.test)
+        .and_then(|test| test.runner);
+    match runner.as_deref() {
+        Some("Microsoft.Testing.Platform") => TestRunner::TestingPlatform,
+        _ => TestRunner::VsTest,
+    }
+}
+
+/// The environment variables a debug run adds. The Testing Platform takes `--debug` instead.
+pub fn test_debug_environment(runner: TestRunner) -> &'static [(&'static str, &'static str)] {
+    match runner {
+        TestRunner::VsTest => &[("VSTEST_HOST_DEBUG", "1")],
+        TestRunner::TestingPlatform => &[],
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TestBuildMode {
     /// Full restore + build (`dotnet test`).
@@ -37,6 +73,10 @@ pub enum TestBuildMode {
 /// name carries the target framework (`LogFilePrefix`), so a project with several frameworks writes
 /// one file each instead of overwriting one. `filter` is one argv value, never passed through a
 /// shell. Debugging sets the environment variable `VSTEST_HOST_DEBUG=1`; it adds no argument.
+///
+/// The Testing Platform has no loggers: xunit v3 writes the TRX with `--report-xunit-trx`, and
+/// `--output Detailed` prints one `passed|failed|skipped <name>` line per finished test.
+/// `--debug` makes the test program wait for a debugger.
 pub fn test_run_arguments(
     project_path: &str,
     filter: Option<&str>,
@@ -48,7 +88,14 @@ pub fn test_run_arguments(
     } else {
         TestBuildMode::NoBuild
     };
-    test_run_arguments_with_mode(project_path, filter, mode, results_directory)
+    test_run_arguments_with_mode(
+        project_path,
+        filter,
+        mode,
+        results_directory,
+        TestRunner::VsTest,
+        false,
+    )
 }
 
 pub fn test_run_arguments_with_mode(
@@ -56,6 +103,8 @@ pub fn test_run_arguments_with_mode(
     filter: Option<&str>,
     mode: TestBuildMode,
     results_directory: &str,
+    runner: TestRunner,
+    debug: bool,
 ) -> Vec<String> {
     let mut arguments = vec![
         "test".to_string(),
@@ -71,11 +120,27 @@ pub fn test_run_arguments_with_mode(
         arguments.push("--filter".to_string());
         arguments.push(filter.to_string());
     }
+    match runner {
+        TestRunner::VsTest => arguments.extend([
+            "--logger".to_string(),
+            "trx;LogFilePrefix=zed".to_string(),
+            "--logger".to_string(),
+            "console;verbosity=normal".to_string(),
+        ]),
+        TestRunner::TestingPlatform => {
+            arguments.extend([
+                "--report-xunit-trx".to_string(),
+                "--output".to_string(),
+                "Detailed".to_string(),
+                "--no-progress".to_string(),
+                "--no-ansi".to_string(),
+            ]);
+            if debug {
+                arguments.push("--debug".to_string());
+            }
+        }
+    }
     arguments.extend([
-        "--logger".to_string(),
-        "trx;LogFilePrefix=zed".to_string(),
-        "--logger".to_string(),
-        "console;verbosity=normal".to_string(),
         "--results-directory".to_string(),
         results_directory.to_string(),
     ]);
@@ -104,8 +169,14 @@ pub struct ProgressLine {
 /// name, and a time in brackets that ends the line. The error blocks that follow a failed test
 /// (`  Error Message:`, `  Stack Trace:`) and the summary (`     Passed: 7`) do not match.
 /// A test may print a line like this itself; the TRX read at the end settles every state.
+///
+/// The Testing Platform prints `passed Ns.Class.Method(arg: 1) (5ms)` from the first column, and
+/// `skipped Ns.Class.Method` with no time.
 pub fn parse_progress_line(line: &str) -> Option<ProgressLine> {
-    let rest = line.trim_end_matches(['\r', '\n']).strip_prefix("  ")?;
+    let line = line.trim_end_matches(['\r', '\n']);
+    let Some(rest) = line.strip_prefix("  ") else {
+        return parse_testing_platform_progress_line(line);
+    };
     let (state, rest) = [
         ("Passed ", TestState::Passed),
         ("Failed ", TestState::Failed),
@@ -125,10 +196,36 @@ pub fn parse_progress_line(line: &str) -> Option<ProgressLine> {
     })
 }
 
-/// The line `dotnet test` prints when the build is done and VSTest starts: everything before it
-/// is restore and build output.
+fn parse_testing_platform_progress_line(line: &str) -> Option<ProgressLine> {
+    if let Some(name) = line.strip_prefix("skipped ") {
+        return (!name.is_empty()).then(|| ProgressLine {
+            state: TestState::Skipped,
+            test_name: name.to_string(),
+        });
+    }
+    let (state, rest) = [
+        ("passed ", TestState::Passed),
+        ("failed ", TestState::Failed),
+    ]
+    .into_iter()
+    .find_map(|(word, state)| line.strip_prefix(word).map(|rest| (state, rest)))?;
+    let (name, time) = rest.rsplit_once(" (")?;
+    let time = time.strip_suffix(')')?;
+    let is_time = time.chars().any(|character| character.is_ascii_digit())
+        && time
+            .chars()
+            .all(|character| character.is_ascii_digit() || " dhms".contains(character));
+    (is_time && !name.is_empty()).then(|| ProgressLine {
+        state,
+        test_name: name.to_string(),
+    })
+}
+
+/// The line `dotnet test` prints when the build is done and the tests start (`Test run for` from
+/// VSTest, `Running tests from` from the Testing Platform): everything before it is restore and
+/// build output.
 pub fn is_test_run_start(line: &str) -> bool {
-    line.starts_with("Test run for ")
+    line.starts_with("Test run for ") || line.starts_with("Running tests from ")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -232,7 +329,7 @@ pub fn run_failure(
     exit_code: Option<i32>,
     result_count: usize,
 ) -> Option<RunFailure> {
-    if exit_code == Some(0) {
+    if exit_code == Some(0) || ran_zero_tests(output, exit_code) {
         return None;
     }
     // A TRX with results proves the tests ran, whatever language the "Test run for" line is in.
@@ -265,9 +362,18 @@ pub fn run_failure(
     })
 }
 
-/// The line `dotnet test` prints at the end of a run whose test host died.
+/// The line `dotnet test` prints at the end of a run whose test host died. The Testing Platform
+/// has its own exit codes, and reports any other as not recognized.
 pub fn is_host_abort(line: &str) -> bool {
     line.contains("The active test run was aborted")
+        || line.contains("The exit code is not recognized")
+}
+
+const ZERO_TESTS_RAN: &str = "Test run summary: Zero tests ran";
+
+/// The Testing Platform exits with 8 when the filter matched nothing; VSTest exits with 0.
+fn ran_zero_tests(output: &[String], exit_code: Option<i32>) -> bool {
+    exit_code == Some(8) && output.iter().any(|line| line.trim() == ZERO_TESTS_RAN)
 }
 
 fn host_aborted(output: &[String]) -> Option<&str> {
@@ -284,8 +390,14 @@ pub fn no_tests_ran_message(output: &[String], exit_code: Option<i32>) -> String
     output
         .iter()
         .map(|line| line.trim())
-        .find(|line| line.starts_with("No test matches the given testcase filter"))
-        .map(str::to_string)
+        .find(|line| {
+            line.starts_with("No test matches the given testcase filter") || *line == ZERO_TESTS_RAN
+        })
+        .map(|line| {
+            line.strip_prefix("Test run summary: ")
+                .unwrap_or(line)
+                .to_string()
+        })
         .unwrap_or_else(|| {
             let code = exit_code.map_or_else(|| "none".to_string(), |code| code.to_string());
             format!("dotnet test ended (exit code {code}) and reported no test result")
@@ -458,6 +570,180 @@ mod tests {
 
     fn lines(text: &str) -> Vec<String> {
         text.lines().map(str::to_string).collect()
+    }
+
+    // Real: zed-dotnet-plan/design/proof/R6/work/mtp-probe (xunit.v3 4.0.4, net11.0, global.json with the
+    // Microsoft.Testing.Platform runner), captured 2026-12-09; zed-dotnet-plan/design/fixtures/R6/SOURCES.txt
+    // has the commands.
+    const MTP_GLOBAL_JSON: &str = include_str!("../fixtures/global.Mtp.json");
+    const MTP_LIST: &str = include_str!("../fixtures/list-tests.Mtp.stdout.txt");
+    const MTP_RUN: &str = include_str!("../fixtures/run.Mtp.all.lines.txt");
+    const MTP_TRX: &str = include_str!("../fixtures/run.Mtp.all.trx");
+    const MTP_NO_MATCH: &str = include_str!("../fixtures/run.Mtp.no-match.lines.txt");
+    const MTP_NO_MATCH_TRX: &str = include_str!("../fixtures/run.Mtp.no-match.trx");
+    const MTP_CRASH: &str = include_str!("../fixtures/run.Mtp.crash.lines.txt");
+
+    #[test]
+    fn the_runner_comes_from_global_json() {
+        assert_eq!(
+            test_runner(Some(MTP_GLOBAL_JSON)),
+            TestRunner::TestingPlatform
+        );
+        assert_eq!(test_runner(None), TestRunner::VsTest);
+        assert_eq!(
+            test_runner(Some(r#"{ "sdk": { "version": "11.0.100" } }"#)),
+            TestRunner::VsTest
+        );
+        assert_eq!(test_runner(Some("not json")), TestRunner::VsTest);
+    }
+
+    #[test]
+    fn testing_platform_run_arguments_ask_for_the_trx_and_one_line_per_test() {
+        assert_eq!(
+            test_run_arguments_with_mode(
+                "/w/T/T.csproj",
+                Some("FullyQualifiedName~A.B."),
+                TestBuildMode::NoBuild,
+                "/tmp/r",
+                TestRunner::TestingPlatform,
+                true,
+            ),
+            [
+                "test",
+                "/w/T/T.csproj",
+                "--tl:off",
+                "--no-build",
+                "--filter",
+                "FullyQualifiedName~A.B.",
+                "--report-xunit-trx",
+                "--output",
+                "Detailed",
+                "--no-progress",
+                "--no-ansi",
+                "--debug",
+                "--results-directory",
+                "/tmp/r",
+            ]
+        );
+        assert_eq!(test_debug_environment(TestRunner::TestingPlatform), []);
+        assert_eq!(
+            test_debug_environment(TestRunner::VsTest),
+            [("VSTEST_HOST_DEBUG", "1")]
+        );
+    }
+
+    #[test]
+    fn testing_platform_progress_lines_name_the_tests_of_the_trx() {
+        let progress = progress(MTP_RUN);
+        let states: Vec<(TestState, &str)> = progress
+            .iter()
+            .map(|line| (line.state, line.test_name.as_str()))
+            .collect();
+        assert_eq!(
+            states,
+            [
+                (TestState::Passed, "Mtp.Probe.OtherTests.Passes"),
+                (
+                    TestState::Failed,
+                    "Mtp.Probe.SampleTests.Fails_WithExpectedActual"
+                ),
+                (
+                    TestState::Failed,
+                    "Mtp.Probe.SampleTests.Theory_OneFails(a: 2, b: 3)"
+                ),
+                (
+                    TestState::Passed,
+                    "Mtp.Probe.SampleTests.Theory_OneFails(a: 1, b: 1)"
+                ),
+                (
+                    TestState::Failed,
+                    "Mtp.Probe.SampleTests.Throws_FromNestedCall"
+                ),
+                (TestState::Passed, "Mtp.Probe.SampleTests.Slow_Test"),
+                (
+                    TestState::Passed,
+                    "Mtp.Probe.SampleTests.Passes_AndWritesOutput"
+                ),
+                (TestState::Skipped, "Mtp.Probe.SampleTests.Skipped_Test"),
+            ]
+        );
+        let from_trx: HashSet<String> = parse_trx(MTP_TRX)
+            .unwrap()
+            .into_iter()
+            .map(|result| result.test_name)
+            .collect();
+        let from_console: HashSet<String> =
+            progress.into_iter().map(|line| line.test_name).collect();
+        assert_eq!(from_console, from_trx);
+        assert!(MTP_RUN.lines().any(is_test_run_start));
+    }
+
+    #[test]
+    fn testing_platform_list_is_read() {
+        let tests = parse_discovery(&lines(MTP_LIST), false).unwrap();
+        let names: Vec<&str> = tests
+            .iter()
+            .map(|test| test.display_name.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "Mtp.Probe.SampleTests.Passes_AndWritesOutput",
+                "Mtp.Probe.SampleTests.Fails_WithExpectedActual",
+                "Mtp.Probe.SampleTests.Throws_FromNestedCall",
+                "Mtp.Probe.SampleTests.Skipped_Test",
+                "Mtp.Probe.SampleTests.Slow_Test",
+                "Mtp.Probe.SampleTests.Theory_OneFails(a: 1, b: 1)",
+                "Mtp.Probe.SampleTests.Theory_OneFails(a: 2, b: 3)",
+                "Mtp.Probe.OtherTests.Passes",
+            ]
+        );
+    }
+
+    #[test]
+    fn testing_platform_trx_carries_what_the_tests_printed() {
+        let results = parse_trx(MTP_TRX).unwrap();
+        let failed = results
+            .iter()
+            .find(|result| result.test_name == "Mtp.Probe.SampleTests.Fails_WithExpectedActual")
+            .unwrap();
+        assert_eq!(failed.outcome, Outcome::Failed);
+        assert_eq!(failed.stdout.as_deref(), Some("about to fail"));
+        assert!(
+            failed
+                .message
+                .as_deref()
+                .unwrap()
+                .starts_with("Assert.Equal() Failure: Strings differ")
+        );
+    }
+
+    #[test]
+    fn testing_platform_failing_tests_are_not_a_run_failure() {
+        let results = parse_trx(MTP_TRX).unwrap();
+        assert_eq!(
+            run_failure(&lines(MTP_RUN), true, Some(2), results.len()),
+            None
+        );
+    }
+
+    #[test]
+    fn testing_platform_filter_that_matches_nothing_is_not_a_run_failure() {
+        assert_eq!(parse_trx(MTP_NO_MATCH_TRX).unwrap().len(), 0);
+        let output = lines(MTP_NO_MATCH);
+        assert_eq!(run_failure(&output, true, Some(8), 0), None);
+        assert_eq!(no_tests_ran_message(&output, Some(8)), "Zero tests ran");
+    }
+
+    #[test]
+    fn testing_platform_host_crash_is_reported() {
+        let output = lines(MTP_CRASH);
+        let failure = run_failure(&output, true, Some(134), 0).unwrap();
+        assert_eq!(failure.kind, RunFailureKind::HostCrashed);
+        assert_eq!(
+            failure.message,
+            "Test run completed with non-success exit code: 134. The exit code is not recognized. See: https://aka.ms/testingplatform/exitcodes"
+        );
     }
 
     #[test]
@@ -1030,7 +1316,9 @@ mod tests {
                 "/w/T/T.csproj",
                 None,
                 TestBuildMode::BuildNoRestore,
-                "/tmp/r"
+                "/tmp/r",
+                TestRunner::VsTest,
+                false,
             ),
             [
                 "test",

@@ -211,6 +211,25 @@ pub fn process_ids(output: &str) -> Vec<u32> {
     ids
 }
 
+/// The test program `dotnet test` started for the run that writes to `results_directory`, among
+/// the command lines of the running processes. The Testing Platform shows nothing of a program
+/// that waits for a debugger (`--debug`) until it ends, so its process id cannot be read from the
+/// output; `dotnet test` passes it the run's own `--results-directory` and `--dotnet-test-pipe`.
+pub fn testing_platform_host<'a>(
+    processes: impl IntoIterator<Item = (u32, &'a [String])>,
+    results_directory: &str,
+) -> Option<u32> {
+    processes.into_iter().find_map(|(process_id, arguments)| {
+        let has_pipe = arguments
+            .iter()
+            .any(|argument| argument == "--dotnet-test-pipe");
+        let writes_here = arguments
+            .windows(2)
+            .any(|pair| matches!(pair, [name, value] if name == "--results-directory" && value == results_directory));
+        (has_pipe && writes_here).then_some(process_id)
+    })
+}
+
 /// Test target resolved directly from a C# Tree-sitter syntax tree at a buffer offset.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceTestTarget {

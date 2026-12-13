@@ -1,0 +1,15 @@
+Running tests from /Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R6/work/mtp-probe/Mtp.Probe/bin/Debug/net11.0/Mtp.Probe.dll (net11.0|arm64)
+Process terminated.
+host crash on purpose
+/Users/matheussantos/Projects/zed-dotnet-plan/design/proof/R6/work/mtp-probe/Mtp.Probe/bin/Debug/net11.0/Mtp.Probe.dll (net11.0|arm64) failed [+0/x0/?0] (127ms)
+Exit code: 134
+
+Test run summary: Failed!
+  error: 1
+
+  total: 0
+  failed: 0
+  succeeded: 0
+  skipped: 0
+  duration: 357ms
+Test run completed with non-success exit code: 134. The exit code is not recognized. See: https://aka.ms/testingplatform/exitcodes

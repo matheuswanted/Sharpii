@@ -4,6 +4,19 @@ use anyhow::{Result, bail};
 
 const LIST_MARKER: &str = "The following Tests are available";
 
+/// What starts a list, and the indent of its lines. VSTest prints `The following Tests are
+/// available:` and four spaces; the Testing Platform prints `Discovered 8 tests in assembly - <dll>`
+/// and two spaces, and ends the list with an empty line.
+fn list_indent(line: &str) -> Option<&'static str> {
+    if line.starts_with(LIST_MARKER) {
+        Some("    ")
+    } else if line.starts_with("Discovered ") && line.contains(" tests in assembly - ") {
+        Some("  ")
+    } else {
+        None
+    }
+}
+
 /// One line of `dotnet test --list-tests`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListedTest {
@@ -37,7 +50,7 @@ pub struct ListedTest {
 /// from a real one, and neither can a list in which no root is shared.
 pub fn parse_list_tests(stdout: &str) -> Result<Vec<ListedTest>> {
     let lines = || stdout.lines().map(|line| line.trim_end_matches('\r'));
-    if !lines().any(|line| line.starts_with(LIST_MARKER)) {
+    if !lines().any(|line| list_indent(line).is_some()) {
         let output: Vec<&str> = stdout
             .lines()
             .map(str::trim)
@@ -53,17 +66,19 @@ pub fn parse_list_tests(stdout: &str) -> Result<Vec<ListedTest>> {
     let mut tests = Vec::new();
     let mut earlier_lists: HashSet<&str> = HashSet::new();
     let mut this_list: Vec<&str> = Vec::new();
-    let mut in_list = false;
+    let mut indent: Option<&str> = None;
     let mut markers = 0usize;
     let mut tests_before_last_marker = 0usize;
     for line in lines() {
-        if line.starts_with(LIST_MARKER) {
+        if let Some(list_indent) = list_indent(line) {
             markers += 1;
             tests_before_last_marker = tests.len();
             earlier_lists.extend(this_list.drain(..));
-            in_list = true;
-        } else if in_list
-            && let Some(display_name) = line.strip_prefix("    ")
+            indent = Some(list_indent);
+        } else if indent == Some("  ") && line.is_empty() {
+            indent = None;
+        } else if let Some(indent) = indent
+            && let Some(display_name) = line.strip_prefix(indent)
             && !display_name.trim().is_empty()
             && !earlier_lists.contains(display_name)
         {

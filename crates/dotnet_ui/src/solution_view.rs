@@ -2271,6 +2271,22 @@ pub(crate) fn active_solution_worktree(
         })
 }
 
+/// The selected worktree and its solution files, or `None` when it has none: no other worktree
+/// stands in for it. The first visible worktree counts as selected while none is.
+pub(crate) fn selected_solution_worktree(
+    project: &Project,
+    cx: &App,
+) -> Option<(WorktreeId, Snapshot, Vec<String>)> {
+    let worktree = ordered_visible_worktrees(project, cx).into_iter().next()?;
+    let worktree = worktree.read(cx);
+    let snapshot = worktree.snapshot();
+    let files: Vec<String> = find_solution_files(&root_file_names(&snapshot))
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    (!files.is_empty()).then(|| (worktree.id(), snapshot, files))
+}
+
 /// Opens a project file in the editor without going through the panel's `OpenedEntry` event.
 pub fn open_project_file(
     workspace: &WeakEntity<Workspace>,
