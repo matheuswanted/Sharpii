@@ -435,18 +435,18 @@ mod tests {
 
     #[test]
     fn the_bundled_binary_sits_in_the_app_resources_on_macos_and_beside_the_exe_elsewhere() {
-        let bundled = bundled_binary_for(Path::new("/Apps/Zedi Sharpi.app/Contents/MacOS/zed"));
+        let bundled = bundled_binary_for(Path::new("/Apps/Sharpii.app/Contents/MacOS/zed"));
         if cfg!(target_os = "macos") {
             assert_eq!(
                 bundled,
                 Path::new(
-                    "/Apps/Zedi Sharpi.app/Contents/MacOS/../Resources/sharpdbg/SharpDbg.Cli.dll"
+                    "/Apps/Sharpii.app/Contents/MacOS/../Resources/sharpdbg/SharpDbg.Cli.dll"
                 )
             );
         } else {
             assert_eq!(
                 bundled,
-                Path::new("/Apps/Zedi Sharpi.app/Contents/MacOS/sharpdbg/SharpDbg.Cli.dll")
+                Path::new("/Apps/Sharpii.app/Contents/MacOS/sharpdbg/SharpDbg.Cli.dll")
             );
         }
     }

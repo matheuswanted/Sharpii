@@ -304,17 +304,17 @@ function BuildInstaller {
             $appAppxFullName = "ZedIndustries.Zed.Nightly_1.0.0.0_neutral__japxn1gcva8rg"
         }
         "dev" {
-            # dotnet-fork: Zedi Sharpi installs beside Zed instead of replacing a Zed Dev install.
+            # dotnet-fork: Sharpii installs beside Zed instead of replacing a Zed Dev install.
             $appId = "{{4430E93B-BCCE-4F96-9C27-4D5C52E783B8}"
             $appIconName = "app-icon-dev"
-            $appName = "Zedi Sharpi"
-            $appDisplayName = "Zedi Sharpi"
-            $appSetupName = "Zedi-Sharpi-$Architecture"
+            $appName = "Sharpii"
+            $appDisplayName = "Sharpii"
+            $appSetupName = "Sharpii-$Architecture"
             # The mutex name here should match the mutex name in crates\zed\src\zed\windows_only_instance.rs
-            $appMutex = "Zedi-Sharpi-Dev-Instance-Mutex"
+            $appMutex = "Sharpii-Dev-Instance-Mutex"
             $appExeName = "Zed"
-            $regValueName = "ZediSharpi"
-            $appUserId = "ZediSharpi.Dev"
+            $regValueName = "Sharpii"
+            $appUserId = "Sharpii.Dev"
             $appShellNameShort = "Z&edi Sharpi"
             $appAppxFullName = "ZedIndustries.Zed.Dev_1.0.0.0_neutral__japxn1gcva8rg"
         }

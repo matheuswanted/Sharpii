@@ -290,8 +290,8 @@ repl = { workspace = true, features = ["test-support"] }
 
 [package.metadata.bundle-dev]
 icon = ["resources/app-icon-dev@2x.png", "resources/app-icon-dev.png"]
-identifier = "io.github.matheuswanted.ZediSharpi"
-name = "Zedi Sharpi"
+identifier = "io.github.matheuswanted.Sharpii"
+name = "Sharpii"
 category = "Developer Tool"
 osx_minimum_system_version = "12.0"
 osx_info_plist_exts = ["resources/info/*"]
