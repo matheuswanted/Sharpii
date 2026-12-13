@@ -41,7 +41,9 @@ function Get-VSArch {
 }
 
 Push-Location
-& "C:\Program Files\Microsoft Visual Studio\2022\Community\Common7\Tools\Launch-VsDevShell.ps1" -Arch (Get-VSArch -Arch $Architecture) -HostArch (Get-VSArch -Arch $OSArchitecture)
+# dotnet-fork: find whichever Visual Studio edition is installed (Community, Build Tools, ...).
+$vsInstallPath = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+& "$vsInstallPath\Common7\Tools\Launch-VsDevShell.ps1" -Arch (Get-VSArch -Arch $Architecture) -HostArch (Get-VSArch -Arch $OSArchitecture)
 Pop-Location
 
 $target = "$Architecture-pc-windows-msvc"
@@ -204,8 +206,11 @@ function MakeAppx {
         "preview" {
             $manifestFile = "$env:ZED_WORKSPACE\crates\explorer_command_injector\AppxManifest-Preview.xml"
         }
-        default {
+        "nightly" {
             $manifestFile = "$env:ZED_WORKSPACE\crates\explorer_command_injector\AppxManifest-Nightly.xml"
+        }
+        default {
+            $manifestFile = "$env:ZED_WORKSPACE\crates\explorer_command_injector\AppxManifest-Sharpii.xml"
         }
     }
     Copy-Item -Path "$manifestFile" -Destination "$innoDir\make_appx\AppxManifest.xml"
@@ -235,8 +240,11 @@ function DownloadConpty {
 function CollectFiles {
     Move-Item -Path "$innoDir\zed_explorer_command_injector.appx" -Destination "$innoDir\appx\zed_explorer_command_injector.appx" -Force
     Move-Item -Path "$innoDir\zed_explorer_command_injector.dll" -Destination "$innoDir\appx\zed_explorer_command_injector.dll" -Force
-    Move-Item -Path "$innoDir\cli.exe" -Destination "$innoDir\bin\zed.exe" -Force
-    Move-Item -Path "$innoDir\zed.sh" -Destination "$innoDir\bin\zed" -Force
+    # dotnet-fork: Sharpii's command-line tool is sharpii, as on macOS, so Zed's `zed` on PATH is left alone.
+    $cliName = if ($channel -eq "dev") { "sharpii" } else { "zed" }
+    Move-Item -Path "$innoDir\cli.exe" -Destination "$innoDir\bin\$cliName.exe" -Force
+    (Get-Content "$innoDir\zed.sh" -Raw).Replace('$ZED_PATH/zed.exe', "`$ZED_PATH/$cliName.exe") | Set-Content -Path "$innoDir\bin\$cliName" -NoNewline
+    Remove-Item -Path "$innoDir\zed.sh" -Force
     Move-Item -Path "$innoDir\auto_update_helper.exe" -Destination "$innoDir\tools\auto_update_helper.exe" -Force
     # dotnet-fork: the debugger looks for SharpDbg in a sharpdbg folder beside Zed.exe first.
     if (-not $env:SHARPDBG_DIST -or -not (Test-Path "$env:SHARPDBG_DIST\SharpDbg.Cli.dll")) {
@@ -315,8 +323,8 @@ function BuildInstaller {
             $appExeName = "Zed"
             $regValueName = "Sharpii"
             $appUserId = "Sharpii.Dev"
-            $appShellNameShort = "Z&edi Sharpi"
-            $appAppxFullName = "ZedIndustries.Zed.Dev_1.0.0.0_neutral__japxn1gcva8rg"
+            $appShellNameShort = "Sharp&ii"
+            $appAppxFullName = "Sharpii.Dev_1.0.0.0_neutral__japxn1gcva8rg"
         }
         default {
             Write-Error "can't bundle installer for $channel."
@@ -328,6 +336,10 @@ function BuildInstaller {
     # Currently, we are using Windows 2022 runner.
     # Windows runner 2025 doesn't have iscc in PATH for now, https://github.com/actions/runner-images/issues/11228
     $innoSetupPath = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+    # dotnet-fork: winget installs Inno Setup for the current user only.
+    if (-not (Test-Path $innoSetupPath)) {
+        $innoSetupPath = "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
+    }
 
     $definitions = @{
         "AppId"          = $appId
@@ -345,6 +357,10 @@ function BuildInstaller {
         "Version"        = "$env:RELEASE_VERSION"
         "SourceDir"      = "$env:ZED_WORKSPACE"
         "AppxFullName"   = $appAppxFullName
+    }
+    if ($channel -eq "dev") {
+        $definitions["AppPublisher"] = "Sharpii"
+        $definitions["AppPublisherURL"] = "https://github.com/matheuswanted/Sharpii"
     }
 
     $defs = @()
@@ -400,7 +416,7 @@ if ($buildSuccess) {
     Write-Output "Build successful"
     if ($Install) {
         Write-Output "Installing Zed..."
-        Start-Process -FilePath "$env:ZED_WORKSPACE/target/ZedEditorUserSetup-x64-$env:RELEASE_VERSION.exe"
+        Start-Process -FilePath "$env:ZED_WORKSPACE/target/$appSetupName.exe"
     }
     exit 0
 }

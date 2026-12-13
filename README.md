@@ -1,3 +1,5 @@
+> [!IMPORTANT]
+> Remove this line to confirm you've reviewed this PR before submitting.
 <p align="center">
   <img src="docs/sharpii/logo.svg" alt="Sharpii logo" width="160">
 </p>
@@ -20,7 +22,23 @@ It is a personal project and is not affiliated with Zed Industries.
 
 ## Install
 
-Sharpii runs on macOS with Apple Silicon. There is no Intel, Windows or Linux build yet.
+Sharpii runs on macOS with Apple Silicon and on Windows x64. There is no Intel Mac or Linux build yet.
+
+### Windows
+
+> [!WARNING]
+> The installer is not code signed. Windows SmartScreen warns about it; choose "More info", then "Run anyway".
+
+1. Download `Sharpii-<version>-x86_64.exe` from the [releases](https://github.com/matheuswanted/Sharpii/releases) and run it. It installs for your user only and does not replace Zed.
+2. Install the [.NET SDK](https://dotnet.microsoft.com/download). Builds, tests, templates and the debugger use it.
+3. Open Sharpii and install the C# extension (Extensions, search "C#"). It provides the Roslyn language server.
+4. The installer adds the `sharpii` command to your PATH. Then `sharpii path\to\solution` opens a folder.
+
+The debugger (SharpDbg) is installed with the app; there is nothing else to install for it.
+
+Sharpii shares Zed's settings folder (`%APPDATA%\Zed`), so your Zed settings, keymap and extensions apply.
+
+### macOS
 
 > [!WARNING]
 > The macOS app is not signed with an Apple Developer ID and is not notarized. macOS refuses to open it until you allow it yourself (step 3).

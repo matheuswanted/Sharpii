@@ -2,10 +2,17 @@
 AppId={#AppId}
 AppName={#AppName}
 AppVerName={#AppDisplayName}
-AppPublisher=Zed Industries
-AppPublisherURL=https://www.zed.dev/
-AppSupportURL=https://www.zed.dev/
-AppUpdatesURL=https://www.zed.dev/
+; dotnet-fork: Sharpii is not published by Zed Industries; bundle-windows.ps1 passes its own publisher.
+#ifndef AppPublisher
+#define AppPublisher "Zed Industries"
+#endif
+#ifndef AppPublisherURL
+#define AppPublisherURL "https://www.zed.dev/"
+#endif
+AppPublisher={#AppPublisher}
+AppPublisherURL={#AppPublisherURL}
+AppSupportURL={#AppPublisherURL}
+AppUpdatesURL={#AppPublisherURL}
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
 DisableReadyPage=yes
