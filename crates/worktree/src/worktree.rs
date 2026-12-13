@@ -4751,6 +4751,13 @@ impl BackgroundScanner {
                     log::trace!("adding path prefix {:?}", request.path);
 
                     let did_scan = self.forcibly_load_paths(std::slice::from_ref(&request.path)).await;
+                    // dotnet-fork:
+                    {
+                        let mut state = self.state.lock().await;
+                        if !did_scan && state.snapshot.entry_for_path(&request.path).is_none() {
+                            state.path_prefixes_to_scan.insert(request.path.clone());
+                        }
+                    }
                     if did_scan {
                         let abs_path =
                         {

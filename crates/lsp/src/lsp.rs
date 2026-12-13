@@ -509,6 +509,15 @@ pub const SEMANTIC_TOKEN_MODIFIERS: &[SemanticTokenModifier] = &[
     SemanticTokenModifier::new("constant"),
 ];
 
+// dotnet-fork: lsp-types has no `workspace.textDocumentContent` client capability (LSP 3.18).
+enum InitializeWithTextDocumentContent {}
+
+impl request::Request for InitializeWithTextDocumentContent {
+    type Params = Value;
+    type Result = InitializeResult;
+    const METHOD: &'static str = request::Initialize::METHOD;
+}
+
 impl LanguageServer {
     /// Starts a language server process.
     /// A request_timeout of zero or Duration::MAX indicates an indefinite timeout.
@@ -1177,8 +1186,19 @@ impl LanguageServer {
         cx: &App,
     ) -> Task<Result<Arc<Self>>> {
         cx.background_spawn(async move {
+            // dotnet-fork:
+            let mut params = serde_json::to_value(params)?;
+            if let Some(workspace) = params
+                .pointer_mut("/capabilities/workspace")
+                .and_then(Value::as_object_mut)
+            {
+                workspace.insert(
+                    "textDocumentContent".to_string(),
+                    json!({ "dynamicRegistration": false }),
+                );
+            }
             let response = self
-                .request::<request::Initialize>(params, timeout)
+                .request::<InitializeWithTextDocumentContent>(params, timeout)
                 .await
                 .into_response()
                 .with_context(|| {

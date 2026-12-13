@@ -64,6 +64,10 @@ pub fn lsp_formatting_options(settings: &LanguageSettings) -> lsp::FormattingOpt
 }
 
 pub fn file_path_to_lsp_url(path: &Path) -> Result<lsp::Uri> {
+    // dotnet-fork:
+    if let Some(uri) = crate::lsp_store::server_documents::server_uri_for_copy(path) {
+        return Ok(uri);
+    }
     match lsp::Uri::from_file_path(path) {
         Ok(url) => Ok(url),
         Err(()) => anyhow::bail!("Invalid file path provided to LSP request: {path:?}"),
@@ -1988,11 +1992,19 @@ pub async fn location_links_from_lsp(
     let (_, language_server) = language_server_for_buffer(&lsp_store, &buffer, server_id, &mut cx)?;
     let mut definitions = Vec::new();
     for (origin_range, target_uri, target_range) in unresolved_links {
-        let target_buffer_handle = lsp_store
+        // dotnet-fork:
+        let target_buffer_handle = match lsp_store
             .update(&mut cx, |this, cx| {
-                this.open_local_buffer_via_lsp(target_uri, language_server.server_id(), cx)
+                this.open_local_buffer_via_lsp(target_uri.clone(), language_server.server_id(), cx)
             })
-            .await?;
+            .await
+        {
+            Ok(buffer) => buffer,
+            Err(error) => {
+                log::warn!("skipping location {target_uri}: {error:#}");
+                continue;
+            }
+        };
 
         cx.update(|cx| {
             let origin_location = origin_range.map(|origin_range| {
@@ -2314,15 +2326,23 @@ impl LspCommand for GetReferences {
 
         if let Some(locations) = locations {
             for lsp_location in locations {
-                let target_buffer_handle = lsp_store
+                // dotnet-fork:
+                let target_buffer_handle = match lsp_store
                     .update(&mut cx, |lsp_store, cx| {
                         lsp_store.open_local_buffer_via_lsp(
-                            lsp_location.uri,
+                            lsp_location.uri.clone(),
                             language_server.server_id(),
                             cx,
                         )
                     })
-                    .await?;
+                    .await
+                {
+                    Ok(buffer) => buffer,
+                    Err(error) => {
+                        log::warn!("skipping reference {}: {error:#}", lsp_location.uri);
+                        continue;
+                    }
+                };
 
                 target_buffer_handle
                     .clone()

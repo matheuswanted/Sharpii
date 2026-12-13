@@ -23,6 +23,8 @@ pub mod log_store;
 pub mod lsp_ext_command;
 pub mod rust_analyzer_ext;
 mod semantic_tokens;
+// dotnet-fork:
+pub(crate) mod server_documents;
 pub mod vue_language_server_ext;
 
 use self::code_lens::CodeLensData;
@@ -1333,6 +1335,23 @@ impl LocalLspStore {
                         })?;
                         Ok(())
                     }
+                }
+            })
+            .detach();
+
+        // dotnet-fork:
+        language_server
+            .on_request::<server_documents::TextDocumentContentRefresh, _, _>({
+                let lsp_store = lsp_store.clone();
+                move |params, cx| {
+                    let result = lsp_store.update(cx, |lsp_store, cx| {
+                        if server_documents::has_copy(&params.uri) {
+                            lsp_store
+                                .write_server_document_copy(server_id, params.uri, cx)
+                                .detach_and_log_err(cx);
+                        }
+                    });
+                    async move { result }
                 }
             })
             .detach();
@@ -3628,7 +3647,8 @@ impl LocalLspStore {
             None => return Vec::new(),
         };
 
-        let Ok(file_url) = lsp::Uri::from_file_path(old_path.as_path()) else {
+        // dotnet-fork:
+        let Ok(file_url) = file_path_to_lsp_url(old_path.as_path()) else {
             return Vec::new();
         };
         self.unregister_buffer_from_language_servers(buffer, &file_url, cx)
@@ -4585,6 +4605,11 @@ impl LocalLspStore {
         language_server_id: LanguageServerId,
         cx: &mut Context<LspStore>,
     ) {
+        // dotnet-fork:
+        let is_roslyn = matches!(
+            self.language_servers.get(&language_server_id),
+            Some(LanguageServerState::Running { server, .. }) if server.name().0.as_ref() == "roslyn"
+        );
         let watched = self
             .language_server_watched_paths
             .entry(language_server_id)
@@ -4601,9 +4626,21 @@ impl LocalLspStore {
                         .entry(worktree_id)
                         .or_default()
                         .add(registration_id, glob);
+                    // dotnet-fork: Roslyn reloads a project and re-reads its generated sources
+                    // (`project.assets.json`, `*.GlobalUsings.g.cs`) from the gitignored `obj/`.
+                    let intermediate_output = if is_roslyn && pattern.contains("**") {
+                        RelPath::from_unix_str("obj")
+                            .log_err()
+                            .map(|obj| literal_prefix.join(obj).as_rel_path().into_arc())
+                    } else {
+                        None
+                    };
                     worktree.update(cx, |worktree, _| {
                         if let Some(tree) = worktree.as_local_mut() {
                             tree.add_path_prefix_to_scan(literal_prefix);
+                            if let Some(intermediate_output) = intermediate_output {
+                                tree.add_path_prefix_to_scan(intermediate_output);
+                            }
                         }
                     });
                 }
@@ -10245,7 +10282,8 @@ impl LspStore {
         let buffer = buffer.read(cx);
         let file = File::from_dyn(buffer.file())?;
         let abs_path = file.as_local()?.abs_path(cx);
-        let uri = lsp::Uri::from_file_path(&abs_path)
+        // dotnet-fork:
+        let uri = file_path_to_lsp_url(&abs_path)
             .ok()
             .with_context(|| format!("Failed to convert path to URI: {}", abs_path.display()))
             .log_err()?;
@@ -10873,8 +10911,8 @@ impl LspStore {
                 path: relative_path,
             };
 
-            let document_uri = lsp::Uri::from_file_path(abs_path)
-                .map_err(|()| anyhow!("Failed to convert buffer path {abs_path:?} to lsp Uri"))?;
+            // dotnet-fork:
+            let document_uri = file_path_to_lsp_url(abs_path)?;
             if let Some(buffer_handle) = self.buffer_store.read(cx).get_by_path(&project_path) {
                 let snapshot = buffer_handle.read(cx).snapshot();
                 let buffer = buffer_handle.read(cx);
@@ -11094,7 +11132,8 @@ impl LspStore {
                 Ok(abs_path) => abs_path,
                 Err(err) => return Task::ready(Err(err)),
             };
-            let symbol_uri = if let Ok(uri) = lsp::Uri::from_file_path(symbol_abs_path) {
+            // dotnet-fork:
+            let symbol_uri = if let Ok(uri) = file_path_to_lsp_url(&symbol_abs_path) {
                 uri
             } else {
                 return Task::ready(Err(anyhow!("invalid symbol path")));
@@ -11118,9 +11157,18 @@ impl LspStore {
             let current_scheme = abs_path.scheme().to_owned();
             // Uri is immutable, so we can't modify the scheme
 
-            let abs_path = abs_path
-                .to_file_path_ext(path_style)
-                .map_err(|()| anyhow!("can't convert URI to path"))?;
+            // dotnet-fork:
+            let file_path = abs_path.to_file_path_ext(path_style);
+            let is_server_document = file_path.is_err() && abs_path.scheme() != "file";
+            let abs_path = if is_server_document {
+                lsp_store
+                    .update(cx, |lsp_store, cx| {
+                        lsp_store.write_server_document_copy(language_server_id, abs_path, cx)
+                    })?
+                    .await?
+            } else {
+                file_path.map_err(|()| anyhow!("can't convert URI to path"))?
+            };
             let p = abs_path.clone();
             let yarn_worktree = lsp_store
                 .update(cx, move |lsp_store, cx| match lsp_store.as_local() {
@@ -11220,6 +11268,12 @@ impl LspStore {
                     if is_read_only {
                         buffer.set_capability(Capability::ReadOnly, cx);
                     }
+                });
+            }
+            // dotnet-fork:
+            if is_server_document {
+                buffer.update(cx, |buffer, cx| {
+                    buffer.set_capability(Capability::ReadOnly, cx)
                 });
             }
             Ok(buffer)
@@ -12622,6 +12676,28 @@ impl LspStore {
             }
             Some(())
         });
+    }
+
+    // dotnet-fork:
+    fn write_server_document_copy(
+        &self,
+        server_id: LanguageServerId,
+        uri: lsp::Uri,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<PathBuf>> {
+        let Some(server) = self.language_server_for_id(server_id) else {
+            return Task::ready(Err(anyhow!("language server not found")));
+        };
+        let Some(local) = self.as_local() else {
+            return Task::ready(Err(anyhow!("not a local project")));
+        };
+        let fs = local.fs.clone();
+        let timeout = ProjectSettings::get_global(cx)
+            .global_lsp_settings
+            .get_request_timeout();
+        cx.background_spawn(async move {
+            server_documents::write_copy(&server, fs.as_ref(), uri, timeout).await
+        })
     }
 
     pub fn language_server_for_id(&self, id: LanguageServerId) -> Option<Arc<LanguageServer>> {
@@ -14343,9 +14419,10 @@ impl LspStore {
                 let buffer_id = buffer.remote_id();
                 if local.registered_buffers.contains_key(&buffer_id) {
                     let abs_path = file.abs_path(cx);
-                    let uri = match lsp::Uri::from_file_path(&abs_path) {
+                    // dotnet-fork:
+                    let uri = match file_path_to_lsp_url(&abs_path) {
                         Ok(uri) => uri,
-                        Err(()) => {
+                        Err(_) => {
                             log::error!("failed to convert path to URI: {:?}", abs_path);
                             continue;
                         }
@@ -19519,6 +19596,386 @@ mod tests {
                 "// header comment\nusing System;\nusing System.Text;\n\nnamespace App;\nclass Program {}\n"
             );
         });
+    }
+
+    #[gpui::test]
+    async fn test_roslyn_hears_about_changes_in_the_gitignored_obj_folders(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            let settings_store = SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            release_channel::init(Version::new(0, 0, 0), cx);
+        });
+        let fs = fs::FakeFs::new(cx.executor());
+        fs.insert_tree(
+            util::path!("/the-root"),
+            serde_json::json!({
+                ".gitignore": "[Bb]in/\n[Oo]bj/\n",
+                "App": {
+                    "App.csproj": "",
+                    "Program.cs": "",
+                    "bin": { "Debug": { "App.dll": "" } },
+                    "obj": { "project.assets.json": "" },
+                },
+                "Lib": {
+                    "Lib.csproj": "",
+                    "Lib.cs": "",
+                },
+            }),
+        )
+        .await;
+        let project = Project::test(fs.clone(), [util::path!("/the-root").as_ref()], cx).await;
+        let languages = project.read_with(cx, |project, _| project.languages().clone());
+        languages.add(Arc::new(language::Language::new(
+            language::LanguageConfig {
+                name: "CSharp".into(),
+                matcher: language::LanguageMatcher {
+                    path_suffixes: vec!["cs".into()],
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            },
+            None,
+        )));
+        let mut fake_servers = languages.register_fake_lsp(
+            "CSharp",
+            language::FakeLspAdapter {
+                name: "roslyn",
+                ..language::FakeLspAdapter::default()
+            },
+        );
+        let (_buffer, _lsp_handle) = project
+            .update(cx, |project, cx| {
+                project.open_local_buffer_with_lsp(util::path!("/the-root/App/Program.cs"), cx)
+            })
+            .await
+            .expect("open buffer");
+        let fake_server = fake_servers.next().await.expect("start roslyn server");
+        cx.run_until_parked();
+
+        // Real: the watchers Roslyn LS 5.14 registers for each project of vs-payables-service.
+        let project_watcher = |project_folder: &str| lsp::FileSystemWatcher {
+            glob_pattern: lsp::GlobPattern::Relative(lsp::RelativePattern {
+                base_uri: lsp::OneOf::Right(
+                    lsp::Uri::from_file_path(project_folder).expect("project folder uri"),
+                ),
+                pattern: "{**/*.csproj,**/*.cs,**/*.cshtml,**/*.razor,**/*.editorconfig,**/*.json}"
+                    .to_string(),
+            }),
+            kind: None,
+        };
+        fake_server
+            .request::<lsp::request::RegisterCapability>(
+                lsp::RegistrationParams {
+                    registrations: vec![lsp::Registration {
+                        id: "watchers".to_string(),
+                        method: "workspace/didChangeWatchedFiles".to_string(),
+                        register_options: serde_json::to_value(
+                            lsp::DidChangeWatchedFilesRegistrationOptions {
+                                watchers: vec![
+                                    project_watcher(util::path!("/the-root/App")),
+                                    project_watcher(util::path!("/the-root/Lib")),
+                                ],
+                            },
+                        )
+                        .ok(),
+                    }],
+                },
+                DEFAULT_LSP_REQUEST_TIMEOUT,
+            )
+            .await
+            .into_response()
+            .expect("register watchers");
+        let file_changes = Arc::new(Mutex::new(Vec::new()));
+        fake_server.handle_notification::<lsp::notification::DidChangeWatchedFiles, _>({
+            let file_changes = file_changes.clone();
+            move |params, _| file_changes.lock().extend(params.changes)
+        });
+        cx.run_until_parked();
+
+        fs.save(
+            util::path!("/the-root/App/obj/project.assets.json").as_ref(),
+            &"{}".into(),
+            Default::default(),
+        )
+        .await
+        .expect("restore App");
+        fs.create_dir(util::path!("/the-root/Lib/obj").as_ref())
+            .await
+            .expect("create Lib/obj");
+        fs.create_file(
+            util::path!("/the-root/Lib/obj/project.assets.json").as_ref(),
+            Default::default(),
+        )
+        .await
+        .expect("restore Lib");
+        fs.create_file(
+            util::path!("/the-root/App/bin/Debug/App.json").as_ref(),
+            Default::default(),
+        )
+        .await
+        .expect("build App");
+        cx.run_until_parked();
+
+        let mut changed = file_changes
+            .lock()
+            .iter()
+            .map(|change| (change.uri.clone(), change.typ))
+            .collect::<Vec<_>>();
+        changed.sort_by(|left, right| left.0.cmp(&right.0));
+        changed.dedup();
+        let uri = |path: &str| lsp::Uri::from_file_path(path).expect("uri");
+        assert_eq!(
+            changed,
+            vec![
+                (
+                    uri(util::path!("/the-root/App/obj/project.assets.json")),
+                    lsp::FileChangeType::CHANGED
+                ),
+                (
+                    uri(util::path!("/the-root/Lib/obj/project.assets.json")),
+                    lsp::FileChangeType::CREATED
+                ),
+            ]
+        );
+    }
+
+    // Real: what Roslyn LS 5.14 returns for `IExampleRepository` in vs-payables-service, with the
+    // `assemblyPath` query parameter left out.
+    const GENERATED_IMPOSTER_URI: &str = "roslyn-source-generated://656d5c01-0311-4fc9-8a42-99fdedda1dd7/VendorSmart.AccountsPayable.Service.Application.Examples.IExampleRepositoryImposter.g.cs?documentId=dc5f1821-2e0a-2eea-6aa6-c47c3ed8e001&hintName=VendorSmart.AccountsPayable.Service.Application.Examples.IExampleRepositoryImposter.g.cs&assemblyName=Imposter.CodeGenerator&assemblyVersion=1.0.13.0&typeName=Imposter.CodeGenerator.CodeGenerator.ImposterGenerator";
+
+    // Real: the first lines Roslyn LS 5.14 generates for `IExampleRepository`, before and after
+    // adding `Task ProbeAsync();` to it.
+    const GENERATED_IMPOSTER_BEFORE: &str = "// <auto-generated />\n#nullable enable\n#pragma warning disable\nusing global::System;\nusing global::System.Linq;\nusing global::System.Collections.Generic;\nusing global::System.Threading.Tasks;\nusing global::System.Diagnostics;\nusing global::System.Runtime.CompilerServices;\nusing global::Imposter.Abstractions;\nusing global::System.Collections.Concurrent;\nusing global::VendorSmart.AccountsPayable.Service.Application.Examples;\n\nnamespace VendorSmart.AccountsPayable.Service.Application.Examples\n{\n\t[global::System.CodeDom.Compiler.GeneratedCode(\"Imposter.CodeGenerator\", \"1.0.13.0\")]\n\tpublic sealed class IExampleRepositoryImposter : global::Imposter.Abstractions.IHaveImposterInstance<global::VendorSmart.AccountsPayable.Service.Application.Examples.IExampleRepository>, IExampleRepositoryImposter.IExampleRepositorySetup\n\t{\n\t\tprivate readonly GetAsyncMethodImposter _getAsyncMethodImposter;\n\t\tprivate readonly AddAsyncMethodImposter _addAsyncMethodImposter;\n\t\tprivate readonly SaveChangesAsyncMethodImposter _saveChangesAsyncMethodImposter;\n\t\tprivate readonly GetAsyncMethodInvocationHistoryCollection _getAsyncMethodInvocationHistoryCollection = new GetAsyncMethodInvocationHistoryCollection();\n\t\tprivate readonly AddAsyncMethodInvocationHistoryCollection _addAsyncMethodInvocationHistoryCollection = new AddAsyncMethodInvocationHistoryCollection();\n\t\tprivate readonly SaveChangesAsyncMethodInvocationHistoryCollection _saveChangesAsyncMethodInvocationHistoryCollection = new SaveChangesAsyncMethodInvocationHistoryCollection();\n";
+    const GENERATED_IMPOSTER_AFTER: &str = "// <auto-generated />\n#nullable enable\n#pragma warning disable\nusing global::System;\nusing global::System.Linq;\nusing global::System.Collections.Generic;\nusing global::System.Threading.Tasks;\nusing global::System.Diagnostics;\nusing global::System.Runtime.CompilerServices;\nusing global::Imposter.Abstractions;\nusing global::System.Collections.Concurrent;\nusing global::VendorSmart.AccountsPayable.Service.Application.Examples;\n\nnamespace VendorSmart.AccountsPayable.Service.Application.Examples\n{\n\t[global::System.CodeDom.Compiler.GeneratedCode(\"Imposter.CodeGenerator\", \"1.0.13.0\")]\n\tpublic sealed class IExampleRepositoryImposter : global::Imposter.Abstractions.IHaveImposterInstance<global::VendorSmart.AccountsPayable.Service.Application.Examples.IExampleRepository>, IExampleRepositoryImposter.IExampleRepositorySetup\n\t{\n\t\tprivate readonly GetAsyncMethodImposter _getAsyncMethodImposter;\n\t\tprivate readonly AddAsyncMethodImposter _addAsyncMethodImposter;\n\t\tprivate readonly SaveChangesAsyncMethodImposter _saveChangesAsyncMethodImposter;\n\t\tprivate readonly ProbeAsyncMethodImposter _probeAsyncMethodImposter;\n\t\tprivate readonly GetAsyncMethodInvocationHistoryCollection _getAsyncMethodInvocationHistoryCollection = new GetAsyncMethodInvocationHistoryCollection();\n\t\tprivate readonly AddAsyncMethodInvocationHistoryCollection _addAsyncMethodInvocationHistoryCollection = new AddAsyncMethodInvocationHistoryCollection();\n\t\tprivate readonly SaveChangesAsyncMethodInvocationHistoryCollection _saveChangesAsyncMethodInvocationHistoryCollection = new SaveChangesAsyncMethodInvocationHistoryCollection();\n\t\tprivate readonly ProbeAsyncMethodInvocationHistoryCollection _probeAsyncMethodInvocationHistoryCollection = new ProbeAsyncMethodInvocationHistoryCollection();\n";
+
+    async fn open_example_repository_interface(
+        cx: &mut gpui::TestAppContext,
+    ) -> (
+        Entity<Project>,
+        Entity<Buffer>,
+        OpenLspBufferHandle,
+        lsp::FakeLanguageServer,
+    ) {
+        cx.update(|cx| {
+            let settings_store = SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            release_channel::init(Version::new(0, 0, 0), cx);
+        });
+        let fs = fs::FakeFs::new(cx.executor());
+        fs.insert_tree(
+            util::path!("/the-root"),
+            serde_json::json!({
+                "Application": {
+                    "Examples": {
+                        "IExampleRepository.cs": "namespace VendorSmart.AccountsPayable.Service.Application.Examples;\n\npublic interface IExampleRepository\n{\n    Task<Example?> GetAsync(Guid id);\n    Task AddAsync(Example example);\n    Task SaveChangesAsync();\n}\n",
+                    },
+                },
+                "Infrastructure": {
+                    "Database": {
+                        "ExampleRepository.cs": "using VendorSmart.AccountsPayable.Service.Application.Examples;\n\nnamespace VendorSmart.AccountsPayable.Service.Infrastructure.Database;\n\npublic class ExampleRepository(AppDbContext dbContext) : IExampleRepository\n{\n    private readonly AppDbContext _dbContext = dbContext;\n\n    public async Task<Example?> GetAsync(Guid id)\n    {\n        return await _dbContext.Examples.FindAsync(id);\n    }\n\n    public async Task AddAsync(Example example)\n    {\n        await _dbContext.Examples.AddAsync(example);\n    }\n\n    public async Task SaveChangesAsync()\n    {\n        await _dbContext.SaveChangesAsync();\n    }\n}\n",
+                    },
+                },
+            }),
+        )
+        .await;
+        let project = Project::test(fs, [util::path!("/the-root").as_ref()], cx).await;
+        let languages = project.read_with(cx, |project, _| project.languages().clone());
+        languages.add(Arc::new(language::Language::new(
+            language::LanguageConfig {
+                name: "CSharp".into(),
+                matcher: language::LanguageMatcher {
+                    path_suffixes: vec!["cs".into()],
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            },
+            None,
+        )));
+        let mut fake_servers = languages.register_fake_lsp(
+            "CSharp",
+            language::FakeLspAdapter {
+                name: "roslyn",
+                capabilities: lsp::ServerCapabilities {
+                    references_provider: Some(lsp::OneOf::Left(true)),
+                    implementation_provider: Some(lsp::ImplementationProviderCapability::Simple(
+                        true,
+                    )),
+                    ..lsp::ServerCapabilities::default()
+                },
+                ..language::FakeLspAdapter::default()
+            },
+        );
+        let (buffer, lsp_handle) = project
+            .update(cx, |project, cx| {
+                project.open_local_buffer_with_lsp(
+                    util::path!("/the-root/Application/Examples/IExampleRepository.cs"),
+                    cx,
+                )
+            })
+            .await
+            .expect("open buffer");
+        let fake_server = fake_servers.next().await.expect("start roslyn server");
+        cx.run_until_parked();
+        (project, buffer, lsp_handle, fake_server)
+    }
+
+    // Real: the two places Roslyn LS 5.14 reports for `IExampleRepository`.
+    fn example_repository_locations() -> Vec<lsp::Location> {
+        vec![
+            lsp::Location {
+                uri: GENERATED_IMPOSTER_URI
+                    .parse::<lsp::Uri>()
+                    .expect("generated uri"),
+                range: lsp::Range::new(lsp::Position::new(1368, 8), lsp::Position::new(1368, 8)),
+            },
+            lsp::Location {
+                uri: lsp::Uri::from_file_path(util::path!(
+                    "/the-root/Infrastructure/Database/ExampleRepository.cs"
+                ))
+                .expect("file uri"),
+                range: lsp::Range::new(lsp::Position::new(4, 13), lsp::Position::new(4, 13)),
+            },
+        ]
+    }
+
+    #[gpui::test]
+    async fn test_generated_code_opens_read_only_and_uses_the_server_address_until_closed(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (project, buffer, _lsp_handle, fake_server) =
+            open_example_repository_interface(cx).await;
+        let generated_text = Arc::new(Mutex::new(GENERATED_IMPOSTER_BEFORE.to_string()));
+        fake_server.set_request_handler::<server_documents::TextDocumentContent, _, _>({
+            let generated_text = generated_text.clone();
+            move |_, _| {
+                let text = generated_text.lock().clone();
+                async move { Ok(server_documents::TextDocumentContentResult { text }) }
+            }
+        });
+        fake_server.set_request_handler::<lsp::request::GotoImplementation, _, _>(|_, _| async {
+            Ok(Some(lsp::GotoDefinitionResponse::Array(
+                example_repository_locations(),
+            )))
+        });
+        let opened = Arc::new(Mutex::new(Vec::new()));
+        fake_server.handle_notification::<lsp::notification::DidOpenTextDocument, _>({
+            let opened = opened.clone();
+            move |params, _| opened.lock().push(params.text_document.uri.to_string())
+        });
+        let changed = Arc::new(Mutex::new(Vec::new()));
+        fake_server.handle_notification::<lsp::notification::DidChangeTextDocument, _>({
+            let changed = changed.clone();
+            move |params, _| changed.lock().push(params.text_document.uri.to_string())
+        });
+        let closed = Arc::new(Mutex::new(Vec::new()));
+        fake_server.handle_notification::<lsp::notification::DidCloseTextDocument, _>({
+            let closed = closed.clone();
+            move |params, _| closed.lock().push(params.text_document.uri.to_string())
+        });
+
+        let implementations = project
+            .update(cx, |project, cx| {
+                project.implementations(&buffer, Point::new(2, 20), cx)
+            })
+            .await
+            .expect("implementations")
+            .expect("implementations");
+        cx.run_until_parked();
+
+        let targets = implementations
+            .iter()
+            .map(|link| {
+                link.target.buffer.read_with(cx, |buffer, cx| {
+                    (
+                        buffer.file().map(|file| file.file_name(cx).to_string()),
+                        buffer.read_only(),
+                    )
+                })
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            targets,
+            vec![
+                (
+                    Some(
+                        "VendorSmart.AccountsPayable.Service.Application.Examples.IExampleRepositoryImposter.g.cs"
+                            .to_string()
+                    ),
+                    true
+                ),
+                (Some("ExampleRepository.cs".to_string()), false),
+            ]
+        );
+        let generated = implementations[0].target.buffer.clone();
+        let generated_lsp_handle = project.update(cx, |project, cx| {
+            project.register_buffer_with_language_servers(&generated, cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            generated.read_with(cx, |buffer, _| buffer.text()),
+            GENERATED_IMPOSTER_BEFORE
+        );
+        assert_eq!(*opened.lock(), vec![GENERATED_IMPOSTER_URI.to_string()]);
+
+        *generated_text.lock() = GENERATED_IMPOSTER_AFTER.to_string();
+        fake_server
+            .request::<server_documents::TextDocumentContentRefresh>(
+                server_documents::TextDocumentContentParams {
+                    uri: GENERATED_IMPOSTER_URI
+                        .parse::<lsp::Uri>()
+                        .expect("generated uri"),
+                },
+                DEFAULT_LSP_REQUEST_TIMEOUT,
+            )
+            .await
+            .into_response()
+            .expect("refresh");
+        cx.run_until_parked();
+
+        assert_eq!(
+            generated.read_with(cx, |buffer, _| buffer.text()),
+            GENERATED_IMPOSTER_AFTER
+        );
+        assert_eq!(*changed.lock(), vec![GENERATED_IMPOSTER_URI.to_string()]);
+
+        cx.update(|_| drop(generated_lsp_handle));
+        cx.run_until_parked();
+
+        assert_eq!(*closed.lock(), vec![GENERATED_IMPOSTER_URI.to_string()]);
+    }
+
+    #[gpui::test]
+    async fn test_references_skip_locations_the_server_cannot_open(cx: &mut gpui::TestAppContext) {
+        let (project, buffer, _lsp_handle, fake_server) =
+            open_example_repository_interface(cx).await;
+        fake_server.set_request_handler::<server_documents::TextDocumentContent, _, _>(
+            |_, _| async { Err(anyhow!("Unhandled method workspace/textDocumentContent")) },
+        );
+        fake_server.set_request_handler::<lsp::request::References, _, _>(|_, _| async {
+            Ok(Some(example_repository_locations()))
+        });
+
+        let references = project
+            .update(cx, |project, cx| {
+                project.references(&buffer, Point::new(2, 20), cx)
+            })
+            .await
+            .expect("references")
+            .expect("references");
+
+        let files = references
+            .iter()
+            .map(|location| {
+                location.buffer.read_with(cx, |buffer, cx| {
+                    buffer.file().map(|file| file.file_name(cx).to_string())
+                })
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(files, vec![Some("ExampleRepository.cs".to_string())]);
     }
 
     fn inlay_hint_for_test(position: Anchor, label: &str) -> InlayHint {
