@@ -699,9 +699,51 @@ mod tests {
         std::fs::remove_file(path.as_ref()).ok();
 
         assert_eq!(monochrome_sprites, 0);
-        // Rasterized at twice the size it covers on a display at 100% scaling, not at a
-        // fixed size, and drawn on whole pixels although its layout position isn't.
-        assert_eq!((tile_size.width.0, tile_size.height.0), (32, 32));
+        // Rasterized for the size it covers on a display at 100% scaling, not at a fixed
+        // size, and drawn on whole pixels although its layout position isn't.
+        assert_eq!((tile_size.width.0, tile_size.height.0), (16, 16));
+        assert_eq!(
+            (
+                sprite_bounds.origin.x.0,
+                sprite_bounds.origin.y.0,
+                sprite_bounds.size.width.0,
+                sprite_bounds.size.height.0,
+            ),
+            (10., 4., 16., 16.)
+        );
+    }
+
+    struct StillSvgView;
+
+    impl Render for StillSvgView {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .pl(px(10.4))
+                .pt(px(3.7))
+                .child(svg().data(SQUARE_SVG).size(px(16.)).text_color(red()))
+        }
+    }
+
+    #[crate::test]
+    fn test_still_svg_mask_is_supersampled_into_its_device_size(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| StillSvgView);
+        let window_handle = cx.window_handle();
+        cx.simulate_window_scale_factor_change(window_handle, 1.0);
+        cx.run_until_parked();
+
+        let (sprite_bounds, tile_size) = cx.update(|window, cx| {
+            window.refresh();
+            window.simulate_next_frame(cx);
+            let sprite = window
+                .rendered_frame
+                .scene
+                .monochrome_sprites
+                .last()
+                .expect("the SVG should be painted as a mask");
+            (sprite.bounds, sprite.tile.bounds.size)
+        });
+
+        assert_eq!((tile_size.width.0, tile_size.height.0), (16, 16));
         assert_eq!(
             (
                 sprite_bounds.origin.x.0,

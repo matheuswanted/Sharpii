@@ -319,8 +319,52 @@ impl SvgRenderer {
         }
     }
 
-    /// dotnet-fork: rasterizes an SVG with its own colors at `params.size`, as the
-    /// straight-alpha BGRA pixels a polychrome atlas tile holds.
+    /// dotnet-fork: rasterizes an SVG's alpha mask for `params.size` device pixels,
+    /// supersampled like [`Self::render_polychrome`], for an SVG drawn without resampling.
+    pub(crate) fn render_supersampled_alpha_mask(
+        &self,
+        params: &RenderSvgParams,
+        bytes: Option<&[u8]>,
+    ) -> Result<Option<(Size<DevicePixels>, Vec<u8>)>> {
+        anyhow::ensure!(!params.size.is_zero(), "can't render at a zero size");
+
+        let asset_bytes;
+        let bytes = match bytes {
+            Some(bytes) => bytes,
+            None => match self.asset_source.load(&params.path)? {
+                Some(bytes) => {
+                    asset_bytes = bytes;
+                    &*asset_bytes
+                }
+                None => return Ok(None),
+            },
+        };
+
+        let factor = SVG_SUPERSAMPLING;
+        let supersampled_size = params
+            .size
+            .map(|pixels| DevicePixels(pixels.0.saturating_mul(factor as i32)));
+        let pixmap = self.render_pixmap(bytes, SvgSize::Size(supersampled_size))?;
+        let (pixels, size) = downsample_premultiplied_rgba(
+            pixmap.data(),
+            pixmap.width() as usize,
+            pixmap.height() as usize,
+            factor,
+        );
+        let alpha_mask = pixels.chunks_exact(4).map(|pixel| pixel[3]).collect();
+        Ok(Some((
+            Size::new(DevicePixels(size.0 as i32), DevicePixels(size.1 as i32)),
+            alpha_mask,
+        )))
+    }
+
+    /// dotnet-fork: rasterizes an SVG with its own colors for `params.size` device pixels,
+    /// as the straight-alpha BGRA pixels a polychrome atlas tile holds.
+    ///
+    /// The SVG is rasterized at [`SVG_SUPERSAMPLING`] times that size and each
+    /// block of pixels is averaged into one, which is what a HiDPI display does to the
+    /// whole window. Rasterized at the size it covers, the one-pixel strokes of an icon
+    /// theme come out as hard steps on a display at 100% scaling.
     pub(crate) fn render_polychrome(
         &self,
         params: &RenderSvgParams,
@@ -328,22 +372,68 @@ impl SvgRenderer {
     ) -> Result<Option<(Size<DevicePixels>, Vec<u8>)>> {
         anyhow::ensure!(!params.size.is_zero(), "can't render at a zero size");
 
-        let pixmap = self.render_pixmap(bytes, SvgSize::Size(params.size))?;
-        let size = Size::new(
-            DevicePixels(pixmap.width() as i32),
-            DevicePixels(pixmap.height() as i32),
+        let factor = SVG_SUPERSAMPLING;
+        let supersampled_size = params
+            .size
+            .map(|pixels| DevicePixels(pixels.0.saturating_mul(factor as i32)));
+        let pixmap = self.render_pixmap(bytes, SvgSize::Size(supersampled_size))?;
+        let (mut pixels, size) = downsample_premultiplied_rgba(
+            pixmap.data(),
+            pixmap.width() as usize,
+            pixmap.height() as usize,
+            factor,
         );
-        let mut pixels = pixmap.take();
         for pixel in pixels.chunks_exact_mut(4) {
             swap_rgba_pa_to_bgra(pixel);
         }
-        Ok(Some((size, pixels)))
+        Ok(Some((
+            Size::new(DevicePixels(size.0 as i32), DevicePixels(size.1 as i32)),
+            pixels,
+        )))
     }
 
     fn render_pixmap(&self, bytes: &[u8], size: SvgSize) -> Result<Pixmap, usvg::Error> {
         let tree = usvg::Tree::from_data(bytes, &self.usvg_options)?;
         rasterize_tree(&tree, size)
     }
+}
+
+/// dotnet-fork: how many pixels per side a supersampled SVG is rasterized with for each
+/// device pixel it covers. 4 matches a HiDPI display, where the SVG is rasterized at
+/// twice the window's 2x scale and the display halves the window again.
+pub const SVG_SUPERSAMPLING: usize = 4;
+
+/// Averages each `factor` by `factor` block of premultiplied RGBA pixels into one,
+/// returning the pixels and their width and height. A partial block at the right or
+/// bottom edge counts its missing pixels as transparent.
+fn downsample_premultiplied_rgba(
+    pixels: &[u8],
+    width: usize,
+    height: usize,
+    factor: usize,
+) -> (Vec<u8>, (usize, usize)) {
+    let output_width = width.div_ceil(factor);
+    let output_height = height.div_ceil(factor);
+    let block_area = (factor * factor) as u32;
+    let mut output = vec![0u8; output_width * output_height * 4];
+    for output_y in 0..output_height {
+        for output_x in 0..output_width {
+            let mut sums = [0u32; 4];
+            for y in output_y * factor..((output_y + 1) * factor).min(height) {
+                for x in output_x * factor..((output_x + 1) * factor).min(width) {
+                    let start = (y * width + x) * 4;
+                    for (sum, value) in sums.iter_mut().zip(&pixels[start..start + 4]) {
+                        *sum += u32::from(*value);
+                    }
+                }
+            }
+            let start = (output_y * output_width + output_x) * 4;
+            for (target, sum) in output[start..start + 4].iter_mut().zip(sums) {
+                *target = ((sum + block_area / 2) / block_area) as u8;
+            }
+        }
+    }
+    (output, (output_width, output_height))
 }
 
 fn rasterize_tree(tree: &usvg::Tree, size: SvgSize) -> Result<Pixmap, usvg::Error> {
@@ -574,6 +664,46 @@ mod tests {
     const IBM_PLEX_REGULAR: &[u8] =
         include_bytes!("../../../assets/fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf");
     const LILEX_REGULAR: &[u8] = include_bytes!("../../../assets/fonts/lilex/Lilex-Regular.ttf");
+
+    #[test]
+    fn downsampling_averages_each_block_and_pads_partial_ones_with_transparency() {
+        // A 3x2 image of opaque white, opaque black and premultiplied half-transparent
+        // red pixels, averaged in 2x2 blocks into a 2x1 image.
+        #[rustfmt::skip]
+        let pixels: [u8; 24] = [
+            255, 255, 255, 255,   0, 0, 0, 255,   128, 0, 0, 128,
+              0,   0,   0, 255, 255, 255, 255, 255,   128, 0, 0, 128,
+        ];
+        let (output, size) = downsample_premultiplied_rgba(&pixels, 3, 2, 2);
+        assert_eq!(size, (2, 1));
+        assert_eq!(output, [128, 128, 128, 255, 64, 0, 0, 64]);
+    }
+
+    #[test]
+    fn polychrome_svg_is_supersampled_into_the_requested_device_size() -> Result<()> {
+        let renderer = SvgRenderer::new(Arc::new(()));
+        // A one-unit-wide vertical stroke at x = 0.25..1.25 of a 4-unit SVG, rendered
+        // into 4 device pixels: it covers three quarters of the first pixel and a quarter
+        // of the second, which supersampling turns into partial coverage, not hard edges.
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect x="0.25" width="1" height="4" fill="red"/></svg>"#;
+        let params = RenderSvgParams {
+            path: "polychrome-test".into(),
+            size: Size::new(DevicePixels(4), DevicePixels(4)),
+        };
+        let (size, pixels) = renderer
+            .render_polychrome(&params, svg)?
+            .expect("the SVG should render");
+        assert_eq!(size, Size::new(DevicePixels(4), DevicePixels(4)));
+        let alpha = |x: usize| pixels[x * 4 + 3];
+        assert!((185..=195).contains(&alpha(0)), "{}", alpha(0));
+        assert!((60..=70).contains(&alpha(1)), "{}", alpha(1));
+        assert_eq!((alpha(2), alpha(3)), (0, 0));
+        // Straight-alpha BGRA keeps the stroke red at its partial edge, give or take
+        // rounding when the alpha is taken back out.
+        assert_eq!(&pixels[4..6], &[0, 0]);
+        assert!(pixels[6] >= 250, "{}", pixels[6]);
+        Ok(())
+    }
 
     #[test]
     fn renders_parsed_svg_at_requested_size() -> Result<()> {

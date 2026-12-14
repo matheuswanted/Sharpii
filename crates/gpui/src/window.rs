@@ -4123,7 +4123,9 @@ impl Window {
                 let scale_factor = self.scale_factor;
                 self.sprite_atlas.remove_where(&mut |key| match key {
                     AtlasKey::Glyph(params) => params.scale_factor != scale_factor,
-                    AtlasKey::Svg(_) | AtlasKey::PolychromeSvg(_) => true,
+                    AtlasKey::Svg(_)
+                    | AtlasKey::SupersampledSvg(_)
+                    | AtlasKey::PolychromeSvg(_) => true,
                     AtlasKey::Image(_) => false,
                 });
                 self.last_atlas_scale_factor = scale_factor;
@@ -5751,22 +5753,40 @@ impl Window {
         let element_opacity = self.element_opacity();
         let bounds = self.snap_bounds(bounds);
 
+        // dotnet-fork: an SVG that isn't transformed is supersampled into the device size it
+        // covers and drawn without resampling, as a HiDPI display does to the whole window.
+        // A transformed one keeps a tile at twice its size for the GPU to resample as it
+        // rotates or scales it.
+        let supersampled = animation.is_none() && transformation == TransformationMatrix::unit();
+        let tile_scale = if supersampled {
+            1.
+        } else {
+            SMOOTH_SVG_SCALE_FACTOR
+        };
         let params = RenderSvgParams {
             path,
-            size: bounds.size.map(|pixels| {
-                DevicePixels::from((pixels.0 * SMOOTH_SVG_SCALE_FACTOR).ceil() as i32)
-            }),
+            size: bounds
+                .size
+                .map(|pixels| DevicePixels::from((pixels.0 * tile_scale).ceil() as i32)),
+        };
+        let key = if supersampled {
+            AtlasKey::SupersampledSvg(params.clone())
+        } else {
+            AtlasKey::Svg(params.clone())
         };
 
-        let Some(tile) =
-            self.sprite_atlas
-                .get_or_insert_with(params.clone().into(), &mut || {
-                    let Some((size, bytes)) = cx.svg_renderer.render_alpha_mask(&params, data)?
-                    else {
-                        return Ok(None);
-                    };
-                    Ok(Some((size, Cow::Owned(bytes))))
-                })?
+        let Some(tile) = self.sprite_atlas.get_or_insert_with(key, &mut || {
+            let rendered = if supersampled {
+                cx.svg_renderer
+                    .render_supersampled_alpha_mask(&params, data)?
+            } else {
+                cx.svg_renderer.render_alpha_mask(&params, data)?
+            };
+            let Some((size, bytes)) = rendered else {
+                return Ok(None);
+            };
+            Ok(Some((size, Cow::Owned(bytes))))
+        })?
         else {
             return Ok(());
         };
@@ -5774,13 +5794,13 @@ impl Window {
         let svg_bounds = Bounds {
             origin: bounds.center()
                 - Point::new(
-                    ScaledPixels(tile.bounds.size.width.0 as f32 / SMOOTH_SVG_SCALE_FACTOR / 2.),
-                    ScaledPixels(tile.bounds.size.height.0 as f32 / SMOOTH_SVG_SCALE_FACTOR / 2.),
+                    ScaledPixels(tile.bounds.size.width.0 as f32 / tile_scale / 2.),
+                    ScaledPixels(tile.bounds.size.height.0 as f32 / tile_scale / 2.),
                 ),
             size: tile
                 .bounds
                 .size
-                .map(|value| ScaledPixels(value.0 as f32 / SMOOTH_SVG_SCALE_FACTOR)),
+                .map(|value| ScaledPixels(value.0 as f32 / tile_scale)),
         };
         let final_bounds = svg_bounds
             .map_origin(|value| ScaledPixels(round_half_toward_zero(value.0)))
@@ -5808,10 +5828,10 @@ impl Window {
 
     /// dotnet-fork: paints an SVG with its own colors, such as an icon theme's icon.
     ///
-    /// Like [`Self::paint_svg`], and unlike an `img` of the same file, it is rasterized
-    /// for the window's scale and the bounds it is painted at, and placed on whole device
-    /// pixels. An image is rasterized at a fixed size and resampled to fit, which blurs
-    /// thin strokes on a display at 100% scaling.
+    /// Unlike an `img` of the same file, it is rasterized for the window's scale and the
+    /// bounds it is painted at, supersampled as on a HiDPI display, and placed on whole
+    /// device pixels. An image is rasterized at a fixed size and resampled to fit, which
+    /// blurs thin strokes on a display at 100% scaling.
     ///
     /// This method should only be called as part of the paint phase of element drawing.
     pub fn paint_polychrome_svg(
@@ -5827,11 +5847,13 @@ impl Window {
         let element_opacity = self.element_opacity();
         let bounds = self.snap_bounds(bounds);
 
+        // The tile is rasterized at the device size it covers and drawn without resampling;
+        // `render_polychrome` supersamples it.
         let params = RenderSvgParams {
             path,
-            size: bounds.size.map(|pixels| {
-                DevicePixels::from((pixels.0 * SMOOTH_SVG_SCALE_FACTOR).ceil() as i32)
-            }),
+            size: bounds
+                .size
+                .map(|pixels| DevicePixels::from(pixels.0.ceil() as i32)),
         };
 
         let Some(tile) = self.sprite_atlas.get_or_insert_with(
@@ -5850,13 +5872,10 @@ impl Window {
         let svg_bounds = Bounds {
             origin: bounds.center()
                 - Point::new(
-                    ScaledPixels(tile.bounds.size.width.0 as f32 / SMOOTH_SVG_SCALE_FACTOR / 2.),
-                    ScaledPixels(tile.bounds.size.height.0 as f32 / SMOOTH_SVG_SCALE_FACTOR / 2.),
+                    ScaledPixels(tile.bounds.size.width.0 as f32 / 2.),
+                    ScaledPixels(tile.bounds.size.height.0 as f32 / 2.),
                 ),
-            size: tile
-                .bounds
-                .size
-                .map(|value| ScaledPixels(value.0 as f32 / SMOOTH_SVG_SCALE_FACTOR)),
+            size: tile.bounds.size.map(|value| ScaledPixels(value.0 as f32)),
         };
         let final_bounds = svg_bounds
             .map_origin(|value| ScaledPixels(round_half_toward_zero(value.0)))

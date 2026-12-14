@@ -1843,6 +1843,9 @@ pub fn get_gamma_correction_ratios(gamma: f32) -> [f32; 4] {
 pub enum AtlasKey {
     Glyph(RenderGlyphParams),
     Svg(RenderSvgParams),
+    /// dotnet-fork: an SVG mask supersampled into the device size it is drawn at, for an
+    /// SVG that isn't transformed.
+    SupersampledSvg(RenderSvgParams),
     /// dotnet-fork: an SVG drawn with its own colors, such as an icon theme's icon.
     PolychromeSvg(RenderSvgParams),
     Image(RenderImageParams),
@@ -1861,7 +1864,7 @@ impl AtlasKey {
                     AtlasTextureKind::Monochrome
                 }
             }
-            AtlasKey::Svg(_) => AtlasTextureKind::Monochrome,
+            AtlasKey::Svg(_) | AtlasKey::SupersampledSvg(_) => AtlasTextureKind::Monochrome,
             AtlasKey::PolychromeSvg(_) | AtlasKey::Image(_) => AtlasTextureKind::Polychrome,
         }
     }
