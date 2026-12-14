@@ -1,5 +1,3 @@
-> [!IMPORTANT]
-> Remove this line to confirm you've reviewed this PR before submitting.
 <p align="center">
   <img src="docs/sharpii/logo.svg" alt="Sharpii logo" width="160">
 </p>
@@ -111,6 +109,65 @@ Create projects and solutions from the installed `dotnet new` templates.
 - HTTP endpoints: find an endpoint by route, and click the URL of an `HttpClient` call to go to its handler.
 - Roslyn refactorings and Fix All in the right-click menu, Organize Imports, built-in C# snippets.
 - Source-generated files open as read-only buffers.
+
+## Theme, icons and font
+
+Sharpii uses Zed's themes and extensions. This is the setup I use:
+
+- Theme: [Catppuccin](https://github.com/catppuccin/zed) (Mocha). Extensions > search "Catppuccin".
+- Icons: [Catppuccin Icons](https://github.com/catppuccin/zed-icons). Extensions > search "Catppuccin Icons".
+- Font: [Maple Mono NF](https://github.com/subframe7536/maple-font).
+
+![Sharpii with Catppuccin Mocha and Maple Mono](docs/sharpii/theme.png)
+
+The matching part of `settings.json`, with the font sizes and the syntax colours I override on Catppuccin Mocha (italic parameters, mint methods, lilac enums):
+
+```json
+{
+  "theme": {
+    "mode": "dark",
+    "light": "One Light",
+    "dark": "Catppuccin Mocha"
+  },
+  "icon_theme": {
+    "mode": "light",
+    "light": "Catppuccin Mocha",
+    "dark": "Catppuccin Macchiato"
+  },
+  "buffer_font_family": "Maple Mono NF",
+  "buffer_font_fallbacks": [
+    "Maple Mono NF",
+    "JetBrainsMono Nerd Font Mono",
+    "Menlo",
+    "Monaco",
+    "Courier New"
+  ],
+  "buffer_font_weight": 400.0,
+  "buffer_font_size": 13.0,
+  "ui_font_size": 16,
+  "agent_ui_font_family": "Maple Mono NF",
+  "agent_ui_font_size": 15.0,
+  "theme_overrides": {
+    "Catppuccin Mocha": {
+      "syntax": {
+        "variable.parameter": {
+          "color": "#CDD6F4",
+          "font_style": "italic"
+        },
+        "function.method": {
+          "color": "#93E2D5"
+        },
+        "enum": {
+          "color": "#E2BFFF"
+        },
+        "enum.value": {
+          "color": "#E2BFFF"
+        }
+      }
+    }
+  }
+}
+```
 
 ## Building
 
