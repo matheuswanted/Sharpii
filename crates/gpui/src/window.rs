@@ -4123,7 +4123,7 @@ impl Window {
                 let scale_factor = self.scale_factor;
                 self.sprite_atlas.remove_where(&mut |key| match key {
                     AtlasKey::Glyph(params) => params.scale_factor != scale_factor,
-                    AtlasKey::Svg(_) => true,
+                    AtlasKey::Svg(_) | AtlasKey::PolychromeSvg(_) => true,
                     AtlasKey::Image(_) => false,
                 });
                 self.last_atlas_scale_factor = scale_factor;
@@ -5802,6 +5802,76 @@ impl Window {
                 .insert_animated_sprite(sprite, animation),
             None => self.next_frame.scene.insert_primitive(sprite),
         }
+
+        Ok(())
+    }
+
+    /// dotnet-fork: paints an SVG with its own colors, such as an icon theme's icon.
+    ///
+    /// Like [`Self::paint_svg`], and unlike an `img` of the same file, it is rasterized
+    /// for the window's scale and the bounds it is painted at, and placed on whole device
+    /// pixels. An image is rasterized at a fixed size and resampled to fit, which blurs
+    /// thin strokes on a display at 100% scaling.
+    ///
+    /// This method should only be called as part of the paint phase of element drawing.
+    pub fn paint_polychrome_svg(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        path: SharedString,
+        data: &[u8],
+        opacity: f32,
+        cx: &App,
+    ) -> Result<()> {
+        self.invalidator.debug_assert_paint();
+
+        let element_opacity = self.element_opacity();
+        let bounds = self.snap_bounds(bounds);
+
+        let params = RenderSvgParams {
+            path,
+            size: bounds.size.map(|pixels| {
+                DevicePixels::from((pixels.0 * SMOOTH_SVG_SCALE_FACTOR).ceil() as i32)
+            }),
+        };
+
+        let Some(tile) = self.sprite_atlas.get_or_insert_with(
+            AtlasKey::PolychromeSvg(params.clone()),
+            &mut || {
+                let Some((size, bytes)) = cx.svg_renderer.render_polychrome(&params, data)? else {
+                    return Ok(None);
+                };
+                Ok(Some((size, Cow::Owned(bytes))))
+            },
+        )?
+        else {
+            return Ok(());
+        };
+        let content_mask = self.snapped_content_mask();
+        let svg_bounds = Bounds {
+            origin: bounds.center()
+                - Point::new(
+                    ScaledPixels(tile.bounds.size.width.0 as f32 / SMOOTH_SVG_SCALE_FACTOR / 2.),
+                    ScaledPixels(tile.bounds.size.height.0 as f32 / SMOOTH_SVG_SCALE_FACTOR / 2.),
+                ),
+            size: tile
+                .bounds
+                .size
+                .map(|value| ScaledPixels(value.0 as f32 / SMOOTH_SVG_SCALE_FACTOR)),
+        };
+        let final_bounds = svg_bounds
+            .map_origin(|value| ScaledPixels(round_half_toward_zero(value.0)))
+            .map_size(|size| size.ceil());
+
+        self.next_frame.scene.insert_primitive(PolychromeSprite {
+            order: 0,
+            pad: 0,
+            grayscale: false.into(),
+            bounds: final_bounds,
+            content_mask,
+            corner_radii: Corners::default(),
+            tile,
+            opacity: element_opacity * opacity,
+        });
 
         Ok(())
     }

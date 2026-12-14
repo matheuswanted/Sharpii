@@ -7,7 +7,7 @@ use std::time::Duration;
 
 pub use decorated_icon::*;
 use gpui::{
-    AnimationElement, AnyElement, Hsla, ImgResourceLoader, IntoElement, Rems, Resource,
+    AnimationElement, AnyElement, Hsla, ImgResourceLoader, IntoElement, Rems, Resource, SvgAsset,
     TimedTransformation, Transformation, img, svg,
 };
 pub use icon_decoration::*;
@@ -200,7 +200,11 @@ impl Icon {
 
     pub fn preload(&self, cx: &mut App) {
         if let IconSource::External(path) = &self.source {
-            drop(cx.fetch_asset::<ImgResourceLoader>(&Resource::Path(path.clone())));
+            if is_svg_file(path) {
+                drop(cx.fetch_asset::<SvgAsset>(&external_svg_path(path)));
+            } else {
+                drop(cx.fetch_asset::<ImgResourceLoader>(&Resource::Path(path.clone())));
+            }
         }
     }
 
@@ -232,6 +236,15 @@ impl Icon {
     }
 }
 
+fn is_svg_file(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("svg"))
+}
+
+fn external_svg_path(path: &Path) -> SharedString {
+    SharedString::from(path.to_string_lossy().into_owned())
+}
+
 impl Transformable for Icon {
     fn transform(mut self, transformation: Transformation) -> Self {
         self.transformation = transformation;
@@ -251,6 +264,17 @@ impl RenderOnce for Icon {
         let svg = match self.source {
             IconSource::Embedded(path) => svg().path(path),
             IconSource::ExternalSvg(path) => svg().external_path(path),
+            // dotnet-fork: an icon theme's SVG is rasterized for the display like a built-in
+            // icon, keeping its colors. As an `img` it was rasterized at a fixed size and
+            // resampled, which blurred thin strokes on a display at 100% scaling.
+            IconSource::External(path) if is_svg_file(&path) => {
+                return svg()
+                    .external_path(external_svg_path(&path))
+                    .polychrome()
+                    .size(self.size)
+                    .flex_none()
+                    .into_any_element();
+            }
             IconSource::External(path) => {
                 return img(path)
                     .size(self.size)

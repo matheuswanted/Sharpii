@@ -23,6 +23,7 @@ pub struct Svg {
     external_path: Option<SharedString>,
     data: Option<Arc<[u8]>>,
     data_path: Option<SharedString>,
+    polychrome: bool,
 }
 
 /// Create a new SVG element.
@@ -35,6 +36,7 @@ pub fn svg() -> Svg {
         external_path: None,
         data: None,
         data_path: None,
+        polychrome: false,
     }
 }
 
@@ -48,6 +50,13 @@ impl Svg {
     /// Set the path to the SVG file for this element.
     pub fn external_path(mut self, path: impl Into<SharedString>) -> Self {
         self.external_path = Some(path.into());
+        self
+    }
+
+    /// dotnet-fork: paint an [`Self::external_path`] SVG with its own colors instead of as
+    /// a mask in the text color, such as an icon theme's icon. Transformations don't apply.
+    pub fn polychrome(mut self) -> Self {
+        self.polychrome = true;
         self
     }
 
@@ -188,8 +197,10 @@ impl Element for Svg {
                             )
                             .log_err();
                     }
-                } else if let Some((path, color)) =
-                    self.external_path.as_ref().zip(style.text.color)
+                } else if let Some(path) = self
+                    .external_path
+                    .as_ref()
+                    .filter(|_| self.polychrome || style.text.color.is_some())
                 {
                     let Some(bytes) = window
                         .use_asset::<SvgAsset>(path, cx)
@@ -198,17 +209,23 @@ impl Element for Svg {
                         return;
                     };
 
-                    window
-                        .paint_animated_svg(
-                            bounds,
-                            path.clone(),
-                            Some(&bytes),
-                            transformation,
-                            animation,
-                            color.opacity(alpha),
-                            cx,
-                        )
-                        .log_err();
+                    if self.polychrome {
+                        window
+                            .paint_polychrome_svg(bounds, path.clone(), &bytes, alpha, cx)
+                            .log_err();
+                    } else if let Some(color) = style.text.color {
+                        window
+                            .paint_animated_svg(
+                                bounds,
+                                path.clone(),
+                                Some(&bytes),
+                                transformation,
+                                animation,
+                                color.opacity(alpha),
+                                cx,
+                            )
+                            .log_err();
+                    }
                 } else if let Some((path, color)) = self.path.as_ref().zip(style.text.color) {
                     window
                         .paint_animated_svg(
@@ -531,7 +548,9 @@ impl From<Transformation> for TimedTransformation {
     }
 }
 
-enum SvgAsset {}
+/// Loads the bytes of an SVG file for [`Svg::external_path`].
+// dotnet-fork: public so icon themes can preload their icons.
+pub enum SvgAsset {}
 
 impl Asset for SvgAsset {
     type Source = SharedString;
@@ -629,6 +648,69 @@ mod tests {
             })
         };
         (pose_after, renders)
+    }
+
+    struct PolychromeSvgView {
+        path: crate::SharedString,
+    }
+
+    impl Render for PolychromeSvgView {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div().pl(px(10.4)).pt(px(3.7)).child(
+                svg()
+                    .external_path(self.path.clone())
+                    .polychrome()
+                    .size(px(16.)),
+            )
+        }
+    }
+
+    #[crate::test]
+    fn test_polychrome_svg_is_rasterized_for_the_display_and_snapped(cx: &mut TestAppContext) {
+        let path = std::env::temp_dir().join(format!(
+            "gpui-polychrome-svg-test-{}.svg",
+            std::process::id()
+        ));
+        std::fs::write(&path, SQUARE_SVG).unwrap();
+        let path = crate::SharedString::from(path.to_string_lossy().into_owned());
+
+        let (_, cx) = cx.add_window_view({
+            let path = path.clone();
+            move |_, _| PolychromeSvgView { path }
+        });
+        let window_handle = cx.window_handle();
+        cx.simulate_window_scale_factor_change(window_handle, 1.0);
+        cx.run_until_parked();
+
+        let (sprite_bounds, tile_size, monochrome_sprites) = cx.update(|window, cx| {
+            window.refresh();
+            window.simulate_next_frame(cx);
+            let scene = &window.rendered_frame.scene;
+            let sprite = scene
+                .polychrome_sprites
+                .last()
+                .expect("the SVG should be painted with its own colors");
+            (
+                sprite.bounds,
+                sprite.tile.bounds.size,
+                scene.monochrome_sprites.len(),
+            )
+        });
+        std::fs::remove_file(path.as_ref()).ok();
+
+        assert_eq!(monochrome_sprites, 0);
+        // Rasterized at twice the size it covers on a display at 100% scaling, not at a
+        // fixed size, and drawn on whole pixels although its layout position isn't.
+        assert_eq!((tile_size.width.0, tile_size.height.0), (32, 32));
+        assert_eq!(
+            (
+                sprite_bounds.origin.x.0,
+                sprite_bounds.origin.y.0,
+                sprite_bounds.size.width.0,
+                sprite_bounds.size.height.0,
+            ),
+            (10., 4., 16., 16.)
+        );
     }
 
     #[crate::test]
